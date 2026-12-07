@@ -1,0 +1,9 @@
+{
+  "name": "compass",
+  "templateRevision": "3a049f30d96635feda09a238736b8fe62acd600c",
+  "templateDirty": false,
+  "sourcePacket": "https://github.com/nathanvale/compass",
+  "codingStandardsBlockSha256": "113808b401f32e86b529a9b5896a0680dafcf23c4b52b7e06182cd35dc9c5df2",
+  "checkRoutesBlockSha256": "429fddc173152eb63e86bd65be9dfd9ea903dea61812ea3fb4b5182edcdd9091",
+  "namingRoutesBlockSha256": "1f55f958f00e0fe448c3fbac33f2e288e4630ac3b9b19555b087ed828d038f43"
+}
