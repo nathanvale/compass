@@ -6,6 +6,7 @@ import { portalAdapter } from "../src/portal-adapter.ts";
 import { readFeedText } from "../src/portal-window.ts";
 import { RedactedSession } from "../src/rules.ts";
 import { portalSessionProbe } from "../src/session-adapter.ts";
+import { threePageFixture } from "./support/feed-fixture.ts";
 import {
   exampleOrigin,
   runEnvelope,
@@ -16,6 +17,11 @@ import {
 } from "./support/session-fixture.ts";
 import { testFolder } from "./support/test-folder.ts";
 
+const browserConfig = {
+  kind: "browser-cookie-only",
+  portalOrigin: exampleOrigin,
+} as const;
+const feedListJson = ["feed", "list", "--json"] as const;
 const tempFolders: string[] = [];
 const servers: Array<ReturnType<typeof Bun.serve>> = [];
 
@@ -50,6 +56,7 @@ function setupFeedCli(options: {
   readonly storeSession?: boolean;
   readonly handler: (request: Request) => Response | Promise<Response>;
   readonly timeoutMilliseconds?: number;
+  readonly maxFeedPages?: number;
 }) {
   const root = createTempFolder("compass-feed-");
   const configDir =
@@ -69,103 +76,19 @@ function setupFeedCli(options: {
       timeoutMilliseconds: options.timeoutMilliseconds ?? 5_000,
     }),
     readStdin: () => Promise.resolve(""),
+    ...(options.maxFeedPages === undefined
+      ? {}
+      : { maxFeedPages: options.maxFeedPages }),
   });
   return { root, configDir, stateDir, cli };
 }
-
-const threePageFixture = [
-  [
-    {
-      id: 105,
-      title: "After Window",
-      content: "<p>Too new</p>",
-      createdTimestamp: "2026-12-06T12:00:00Z",
-      userName: "Principal",
-      priority: false,
-      isRead: false,
-      tags: ["General"],
-      attachments: [],
-    },
-    {
-      id: 104,
-      title: "At Exact Until",
-      content: "<p>Excluded by half-open upper bound</p>",
-      createdTimestamp: "2026-12-05T00:00:00Z",
-      userName: "Office",
-      priority: false,
-      isRead: true,
-      tags: [],
-      attachments: [],
-    },
-  ],
-  [
-    {
-      id: 103,
-      title: "Swim Carnival",
-      content:
-        "<p>Bring <b>bathers</b> &amp; towel.<br/>Starts&nbsp;at 9&#39;am &ndash; pool.</p><script>alert(1)</script>",
-      createdTimestamp: "2026-12-04T09:30:00Z",
-      userName: "Sport Coordinator",
-      priority: true,
-      isRead: false,
-      tags: ["Sport", { name: "Year 4" }],
-      attachments: [
-        {
-          id: 501,
-          name: "Permission Slip.pdf",
-          path: "/Services/FileDownload/FileRequestHandler?FileDownloadType=2&file=501",
-          type: 2,
-        },
-        {
-          id: 502,
-          name: "Pool Map.png",
-          path: "/Services/FileDownload/FileRequestHandler?FileDownloadType=1&file=502",
-          type: 1,
-        },
-        {
-          id: 503,
-          name: "Extra.bin",
-          path: "/Services/FileDownload/FileRequestHandler?FileDownloadType=9&file=503",
-          type: 9,
-        },
-      ],
-    },
-    {
-      id: 102,
-      title: "At Exact Since",
-      content: "<div>Included by half-open lower bound</div>",
-      createdTimestamp: "2026-12-02T00:00:00Z",
-      userName: "Class Teacher",
-      priority: false,
-      isRead: true,
-      tags: ["Class"],
-      attachments: [],
-    },
-  ],
-  [
-    {
-      id: 101,
-      title: "Before Window",
-      content: "<p>Older than since</p>",
-      createdTimestamp: "2026-12-01T23:59:59Z",
-      userName: "Office",
-      priority: false,
-      isRead: true,
-      tags: [],
-      attachments: [],
-    },
-  ],
-] as const;
 
 describe("compass feed list", () => {
   test("pages across 3 loopback pages with exact [since, until) half-open bounds and writes 0 files", async () => {
     const requestedStarts: number[] = [];
     const seenCookies: string[] = [];
     const { configDir, stateDir, cli } = setupFeedCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: async (request) => {
         seenCookies.push(request.headers.get("cookie") ?? "");
         const body: unknown = await request.json();
@@ -281,10 +204,7 @@ describe("compass feed list", () => {
     ).toBe("Hello world - 'ok'\nNext");
 
     const { cli } = setupFeedCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: () =>
         Response.json(
           {
@@ -327,10 +247,7 @@ describe("compass feed list", () => {
 
   test("refuses invalid --limit, invalid timestamps, and since >= until", async () => {
     const { cli } = setupFeedCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: () => Response.json({ d: [] }, { status: 200 }),
     });
 
@@ -391,11 +308,7 @@ describe("compass feed list", () => {
     const missingConfig = setupFeedCli({
       handler: () => Response.json({ d: [] }, { status: 200 }),
     });
-    const configResult = await runFullEnvelope(missingConfig.cli, [
-      "feed",
-      "list",
-      "--json",
-    ]);
+    const configResult = await runFullEnvelope(missingConfig.cli, feedListJson);
     expect(configResult.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
@@ -403,36 +316,28 @@ describe("compass feed list", () => {
     expect(configResult.message).toContain("Repair:");
 
     const missingSession = setupFeedCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       storeSession: false,
       handler: () => Response.json({ d: [] }, { status: 200 }),
     });
-    const missingResult = await runFullEnvelope(missingSession.cli, [
-      "feed",
-      "list",
-      "--json",
-    ]);
+    const missingResult = await runFullEnvelope(
+      missingSession.cli,
+      feedListJson,
+    );
     expect(missingResult.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_SESSION_MISSING",
     });
 
     const browserExpired = setupFeedCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: () =>
         new Response(`Unauthorized ${syntheticCookie}`, { status: 401 }),
     });
-    const browserResult = await runFullEnvelope(browserExpired.cli, [
-      "feed",
-      "list",
-      "--json",
-    ]);
+    const browserResult = await runFullEnvelope(
+      browserExpired.cli,
+      feedListJson,
+    );
     expect(browserResult.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT",
@@ -453,15 +358,130 @@ describe("compass feed list", () => {
           headers: { location: "/login.aspx" },
         }),
     });
-    const onePasswordResult = await runFullEnvelope(onePasswordExpired.cli, [
-      "feed",
-      "list",
-      "--json",
-    ]);
+    const onePasswordResult = await runFullEnvelope(
+      onePasswordExpired.cli,
+      feedListJson,
+    );
     expect(onePasswordResult.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
     });
     expect(onePasswordResult.message).toContain("compass session refresh");
+  });
+
+  test("redacts reflected Session cookie in 200 OK FeedItem fields", async () => {
+    const { cli } = setupFeedCli({
+      portalJson: browserConfig,
+      handler: () =>
+        Response.json({
+          d: [
+            {
+              id: 301,
+              title: `Feed ${syntheticCookie}`,
+              content: `<p>Body ${syntheticCookie}</p>`,
+              createdTimestamp: "2026-12-04T09:30:00Z",
+              userName: `Author ${syntheticCookie}`,
+              tags: [
+                `Tag ${syntheticCookie}`,
+                { name: `L ${syntheticCookie}` },
+              ],
+              attachments: [
+                {
+                  id: 601,
+                  name: `Doc ${syntheticCookie}.pdf`,
+                  path: "/Services/FileDownload/FileRequestHandler?file=601",
+                  type: 2,
+                },
+              ],
+            },
+          ],
+        }),
+    });
+    const envelope = await runFullEnvelope(cli, feedListJson);
+    expect(envelope.result).toMatchObject({
+      exitCode: 0,
+      causeCode: "SUCCESS_UNCHANGED",
+      data: {
+        items: [
+          {
+            title: "Feed [REDACTED]",
+            bodyText: "Body [REDACTED]",
+            bodyHtml: "<p>Body [REDACTED]</p>",
+            authorName: "Author [REDACTED]",
+            tags: ["Tag [REDACTED]", "L [REDACTED]"],
+            attachments: [{ name: "Doc [REDACTED].pdf" }],
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(envelope)).not.toContain(syntheticCookie);
+  });
+
+  test("refuses FeedItem with missing title, Attachment with missing name, and truncated paging", async () => {
+    const missingTitle = setupFeedCli({
+      portalJson: browserConfig,
+      handler: () =>
+        Response.json({
+          d: [{ id: 302, createdTimestamp: "2026-12-04T09:30:00Z" }],
+        }),
+    });
+    expect(await runEnvelope(missingTitle.cli, feedListJson)).toMatchObject({
+      exitCode: 75,
+      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+    });
+
+    const missingAttachmentName = setupFeedCli({
+      portalJson: browserConfig,
+      handler: () =>
+        Response.json({
+          d: [
+            {
+              id: 303,
+              title: "Valid Title",
+              createdTimestamp: "2026-12-04T09:30:00Z",
+              attachments: [
+                {
+                  id: 602,
+                  name: "  ",
+                  path: "/Services/FileDownload/FileRequestHandler?file=602",
+                },
+              ],
+            },
+          ],
+        }),
+    });
+    expect(
+      await runEnvelope(missingAttachmentName.cli, feedListJson),
+    ).toMatchObject({
+      exitCode: 75,
+      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+    });
+
+    const truncated = setupFeedCli({
+      portalJson: browserConfig,
+      maxFeedPages: 2,
+      handler: async (request) => {
+        const body: unknown = await request.json();
+        const start =
+          typeof body === "object" && body !== null
+            ? Number(Reflect.get(body, "start"))
+            : 0;
+        return Response.json({
+          d: [
+            {
+              id: 400 + start,
+              title: `Page Item ${String(start)}`,
+              createdTimestamp: "2026-12-04T09:30:00Z",
+            },
+          ],
+        });
+      },
+    });
+    const truncatedResult = await runFullEnvelope(truncated.cli, feedListJson);
+    expect(truncatedResult.result).toMatchObject({
+      exitCode: 75,
+      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+    });
+    expect(truncatedResult.message).toContain("maximum page limit");
   });
 });

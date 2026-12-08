@@ -19,6 +19,7 @@ export type PortalReadSetup = {
   readonly configFolder: RuleCheck<string>;
   readonly sessionAdapter: SessionAdapter;
   readonly portal: PortalAdapter;
+  readonly maxFeedPages?: number;
 };
 
 const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
@@ -235,6 +236,9 @@ export function buildFeedCommands(setup: PortalReadSetup) {
         limit,
         window: windowResult.value,
         signal: context.signal,
+        ...(setup.maxFeedPages === undefined
+          ? {}
+          : { maxPages: setup.maxFeedPages }),
       });
       if (fetched.kind !== "ok") {
         const refusal = portalReadRefusal(

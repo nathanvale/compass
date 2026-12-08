@@ -15,7 +15,7 @@ import {
   portalRuleWords,
 } from "./portal-refusal.ts";
 import { formatPortalText, readFeedText } from "./portal-window.ts";
-import type { RuleCheck } from "./rules.ts";
+import type { RedactedSession, RuleCheck } from "./rules.ts";
 import { AlertId, redactedSessionText } from "./rules.ts";
 
 const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
@@ -63,17 +63,19 @@ function readNullableAlertText(
   return { ok: true, value: trimmed.length === 0 ? null : trimmed };
 }
 
-function parseAlert(raw: unknown): RuleCheck<PortalAlert> {
+function parseAlert(
+  raw: unknown,
+  session: RedactedSession,
+): RuleCheck<PortalAlert> {
   const idResult = AlertId.parse(
     readPortalRecord(raw, ["alertId", "id", "Id", "AlertItemId"]),
   );
   if (!idResult.ok) return idResult;
-  const titleResult = readPortalText(raw, [
-    "title",
-    "Title",
-    "heading",
-    "Heading",
-  ]);
+  const titleResult = readPortalText(
+    raw,
+    ["title", "Title", "heading", "Heading"],
+    "present",
+  );
   if (!titleResult.ok) return titleResult;
   const htmlResult = readPortalText(raw, [
     "body",
@@ -96,17 +98,24 @@ function parseAlert(raw: unknown): RuleCheck<PortalAlert> {
       "isDismissible",
       "IsDismissible",
     ]) === true;
+  const bodyHtml = redactedSessionText(htmlResult.value, session);
   return {
     ok: true,
     value: {
       alertId: idResult.value.value,
-      title: titleResult.value,
-      bodyText: readFeedText(htmlResult.value),
-      bodyHtml: htmlResult.value,
+      title: redactedSessionText(titleResult.value, session),
+      bodyText: redactedSessionText(readFeedText(bodyHtml), session),
+      bodyHtml,
       isWarning,
       dismissible,
-      linkText: linkTextResult.value,
-      linkUrl: linkUrlResult.value,
+      linkText:
+        linkTextResult.value === null
+          ? null
+          : redactedSessionText(linkTextResult.value, session),
+      linkUrl:
+        linkUrlResult.value === null
+          ? null
+          : redactedSessionText(linkUrlResult.value, session),
     },
   };
 }
@@ -239,7 +248,7 @@ export function buildAlertCommands(setup: PortalReadSetup) {
       }
       const alerts: PortalAlert[] = [];
       for (const rawAlert of listed.items) {
-        const parsed = parseAlert(rawAlert);
+        const parsed = parseAlert(rawAlert, loaded.session);
         if (!parsed.ok) {
           const refusal = portalReadRefusal(
             {

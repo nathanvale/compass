@@ -60,6 +60,7 @@ type CliSetup = {
   readonly refreshAdapter?: CredentialRefreshAdapter;
   readonly securityExecutable?: string | null;
   readonly onePasswordExecutable?: string | null;
+  readonly maxFeedPages?: number;
 };
 
 export function buildCli(options: CliSetup) {
@@ -103,6 +104,9 @@ export function buildCli(options: CliSetup) {
     configFolder: options.configFolder,
     sessionAdapter,
     portal,
+    ...(options.maxFeedPages === undefined
+      ? {}
+      : { maxFeedPages: options.maxFeedPages }),
   };
   const feedList = buildFeedCommands(portalReadSetup);
   const alertList = buildAlertCommands(portalReadSetup);

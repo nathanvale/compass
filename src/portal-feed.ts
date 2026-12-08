@@ -84,12 +84,18 @@ export function readPortalRecord(
 export function readPortalText(
   raw: unknown,
   keys: readonly string[],
+  mode: "optional" | "present" = "optional",
 ): RuleCheck<string> {
   const value = readPortalRecord(raw, keys);
-  if (value === undefined || value === null) return { ok: true, value: "" };
+  if (mode === "present") {
+    if (typeof value !== "string" || value.trim().length === 0)
+      return fail(`Expected non-empty text for ${keys[0] ?? "field"}.`);
+    return succeed(value.trim());
+  }
+  if (value === undefined || value === null) return succeed("");
   if (typeof value !== "string")
-    return { ok: false, reason: `Expected text for ${keys[0] ?? "field"}.` };
-  return { ok: true, value };
+    return fail(`Expected text for ${keys[0] ?? "field"}.`);
+  return succeed(value);
 }
 
 function parseAttachmentKind(raw: unknown): FeedAttachmentKind {
@@ -115,7 +121,10 @@ function parseAttachmentKind(raw: unknown): FeedAttachmentKind {
   return "unknown";
 }
 
-function parseAttachment(raw: unknown): RuleCheck<FeedAttachment> {
+function parseAttachment(
+  raw: unknown,
+  session: RedactedSession,
+): RuleCheck<FeedAttachment> {
   const idResult = AttachmentId.parse(
     readPortalRecord(raw, [
       "attachmentId",
@@ -130,47 +139,49 @@ function parseAttachment(raw: unknown): RuleCheck<FeedAttachment> {
     readPortalRecord(raw, ["path", "Path", "url", "Url", "downloadPath"]),
   );
   if (!pathResult.ok) return pathResult;
-  const nameResult = readPortalText(raw, [
-    "name",
-    "Name",
-    "fileName",
-    "FileName",
-  ]);
+  const nameResult = readPortalText(
+    raw,
+    ["name", "Name", "fileName", "FileName"],
+    "present",
+  );
   if (!nameResult.ok) return nameResult;
   return succeed({
     attachmentId: idResult.value.value,
     locator: `compass:v1:attachment:${idResult.value.value}`,
-    name: nameResult.value,
+    name: redactedSessionText(nameResult.value, session),
     path: pathResult.value.value,
     kind: parseAttachmentKind(raw),
   });
 }
 
-function parseTags(raw: unknown): readonly string[] {
+function parseTags(raw: unknown, session: RedactedSession): readonly string[] {
   const field = readPortalRecord(raw, ["tags", "Tags"]);
   if (!Array.isArray(field)) return [];
   const tags: string[] = [];
   for (const entry of field) {
     if (typeof entry === "string" && entry.trim().length > 0) {
-      tags.push(entry.trim());
+      tags.push(redactedSessionText(entry.trim(), session));
     } else if (asRecordObject(entry) !== null) {
       const label = readPortalRecord(entry, ["name", "Name", "label", "Label"]);
       if (typeof label === "string" && label.trim().length > 0) {
-        tags.push(label.trim());
+        tags.push(redactedSessionText(label.trim(), session));
       }
     }
   }
   return tags;
 }
 
-function parseAttachments(raw: unknown): RuleCheck<readonly FeedAttachment[]> {
+function parseAttachments(
+  raw: unknown,
+  session: RedactedSession,
+): RuleCheck<readonly FeedAttachment[]> {
   const field = readPortalRecord(raw, ["attachments", "Attachments"]);
   if (field === undefined || field === null) return succeed([]);
   if (!Array.isArray(field))
     return fail("Feed item attachments must be an array.");
   const parsed: FeedAttachment[] = [];
   for (const entry of field) {
-    const item = parseAttachment(entry);
+    const item = parseAttachment(entry, session);
     if (!item.ok) return item;
     parsed.push(item.value);
   }
@@ -196,12 +207,13 @@ function parseFeedReadState(raw: unknown): "read" | "unread" {
 
 function parseFeedItem(
   raw: unknown,
+  session: RedactedSession,
 ): RuleCheck<{ readonly item: FeedItem; readonly occurredMs: number }> {
   const idResult = FeedItemId.parse(
     readPortalRecord(raw, ["feedItemId", "id", "Id", "NewsItemId"]),
   );
   if (!idResult.ok) return idResult;
-  const titleResult = readPortalText(raw, ["title", "Title"]);
+  const titleResult = readPortalText(raw, ["title", "Title"], "present");
   if (!titleResult.ok) return titleResult;
   const htmlResult = readPortalText(raw, [
     "itemContent",
@@ -232,22 +244,23 @@ function parseFeedItem(
     "Feed item timestamp",
   );
   if (!occurredResult.ok) return occurredResult;
-  const attachmentsResult = parseAttachments(raw);
+  const attachmentsResult = parseAttachments(raw, session);
   if (!attachmentsResult.ok) return attachmentsResult;
+  const bodyHtml = redactedSessionText(htmlResult.value, session);
 
   return succeed({
     occurredMs: occurredResult.value.epochMs,
     item: {
       feedItemId: idResult.value.value,
       locator: `compass:v1:feed:${idResult.value.value}`,
-      title: titleResult.value,
-      bodyText: readFeedText(htmlResult.value),
-      bodyHtml: htmlResult.value,
+      title: redactedSessionText(titleResult.value, session),
+      bodyText: redactedSessionText(readFeedText(bodyHtml), session),
+      bodyHtml,
       occurred: occurredResult.value.iso,
-      authorName: authorResult.value,
+      authorName: redactedSessionText(authorResult.value, session),
       priority: parseFeedPriority(raw),
       readState: parseFeedReadState(raw),
-      tags: parseTags(raw),
+      tags: parseTags(raw, session),
       attachments: attachmentsResult.value,
     },
   });
@@ -282,31 +295,32 @@ type FeedPageStep =
     }
   | { readonly ok: false; readonly reason: string };
 
-function collectFeedPage(
-  rawItems: readonly unknown[],
-  seenIds: Set<number>,
-  matched: FeedItem[],
-  limit: number,
-  window: FeedWindow,
-): FeedPageStep {
+function collectFeedPage(input: {
+  readonly rawItems: readonly unknown[];
+  readonly seenIds: Set<number>;
+  readonly matched: FeedItem[];
+  readonly limit: number;
+  readonly window: FeedWindow;
+  readonly session: RedactedSession;
+}): FeedPageStep {
   let addedOnPage = 0;
   let passedSince = false;
-  for (const rawItem of rawItems) {
-    const parsed = parseFeedItem(rawItem);
+  for (const rawItem of input.rawItems) {
+    const parsed = parseFeedItem(rawItem, input.session);
     if (!parsed.ok) return parsed;
-    if (seenIds.has(parsed.value.item.feedItemId)) continue;
-    seenIds.add(parsed.value.item.feedItemId);
+    if (input.seenIds.has(parsed.value.item.feedItemId)) continue;
+    input.seenIds.add(parsed.value.item.feedItemId);
     addedOnPage += 1;
     if (
-      window.sinceMs !== null &&
+      input.window.sinceMs !== null &&
       parsed.value.item.priority === "normal" &&
-      parsed.value.occurredMs < window.sinceMs
+      parsed.value.occurredMs < input.window.sinceMs
     ) {
       passedSince = true;
     }
-    if (checkFeedWindow(parsed.value.occurredMs, window)) {
-      matched.push(parsed.value.item);
-      if (matched.length >= limit) break;
+    if (checkFeedWindow(parsed.value.occurredMs, input.window)) {
+      input.matched.push(parsed.value.item);
+      if (input.matched.length >= input.limit) break;
     }
   }
   return { ok: true, addedOnPage, passedSince };
@@ -367,13 +381,16 @@ export async function readFeedItems(request: {
   readonly limit: number;
   readonly window: FeedWindow;
   readonly signal: AbortSignal;
+  readonly maxPages?: number;
 }): Promise<FeedReadOutcome> {
+  const pageLimit = request.maxPages ?? maxFeedPages;
   const matched: FeedItem[] = [];
   const seenIds = new Set<number>();
   let start = 0;
   let pagesFetched = 0;
+  let stoppedNaturally = false;
 
-  while (pagesFetched < maxFeedPages && matched.length < request.limit) {
+  while (pagesFetched < pageLimit && matched.length < request.limit) {
     const listed = await readPortalFeed({
       portal: request.portal,
       origin: request.origin,
@@ -384,13 +401,14 @@ export async function readFeedItems(request: {
     });
     if (listed.kind !== "list") return listed;
     pagesFetched += 1;
-    const step = collectFeedPage(
-      listed.items,
+    const step = collectFeedPage({
+      rawItems: listed.items,
       seenIds,
       matched,
-      request.limit,
-      request.window,
-    );
+      limit: request.limit,
+      window: request.window,
+      session: request.session,
+    });
     if (!step.ok) {
       return {
         kind: "unavailable",
@@ -404,8 +422,22 @@ export async function readFeedItems(request: {
       step.passedSince ||
       step.addedOnPage === 0 ||
       reachedTotal
-    )
+    ) {
+      stoppedNaturally = true;
       break;
+    }
+  }
+
+  if (
+    pagesFetched >= pageLimit &&
+    matched.length < request.limit &&
+    !stoppedNaturally
+  ) {
+    return {
+      kind: "unavailable",
+      reason:
+        "Portal feed exceeded the maximum page limit before completing the requested window.",
+    };
   }
 
   return {

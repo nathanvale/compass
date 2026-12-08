@@ -18,6 +18,11 @@ import { testFolder } from "./support/test-folder.ts";
 setDefaultTimeout(30_000);
 
 const repoRoot = join(import.meta.dir, "..");
+const browserConfig = {
+  kind: "browser-cookie-only",
+  portalOrigin: exampleOrigin,
+} as const;
+const alertListJson = ["alert", "list", "--json"] as const;
 const tempFolders: string[] = [];
 const servers: Array<ReturnType<typeof Bun.serve>> = [];
 
@@ -75,10 +80,7 @@ function setupAlertCli(options: {
 describe("compass alert list and bounded portal client", () => {
   test("alert list parses active Alerts, emits clean text and JSON, and writes 0 files", async () => {
     const { stateDir, cli } = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: (request) => {
         expect(new URL(request.url).pathname).toBe(
           "/Services/Newsfeed.svc/GetMyAlerts",
@@ -171,10 +173,7 @@ describe("compass alert list and bounded portal client", () => {
     expect(JSON.stringify(expiredResult)).not.toContain(syntheticCookie);
 
     const serverError = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: () =>
         new Response(`Server error ${syntheticCookie}`, { status: 503 }),
     });
@@ -196,10 +195,7 @@ describe("compass alert list and bounded portal client", () => {
     let chunksSent = 0;
     const chunkPayload = new Uint8Array(256 * 1024).fill(65);
     const { cli } = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: () => {
         const stream = new ReadableStream<Uint8Array>({
           pull(controller) {
@@ -235,10 +231,7 @@ describe("compass alert list and bounded portal client", () => {
 
   test("stalled loopback server aborts within timeout with exit 75 and subprocess self-exits without leaked timers", async () => {
     const { cli } = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       timeoutMilliseconds: 120,
       handler: (request) =>
         new Promise<Response>((_resolve, reject) => {
@@ -281,10 +274,7 @@ describe("compass alert list and bounded portal client", () => {
     servers.push(stalledServer);
 
     const workspace = createTempFolder("compass-timeout-subproc-");
-    const configDir = writeSecureConfig(workspace, {
-      kind: "browser-cookie-only",
-      portalOrigin: exampleOrigin,
-    });
+    const configDir = writeSecureConfig(workspace, browserConfig);
     const harnessPath = join(workspace, "timeout-harness.ts");
     writeFileSync(
       harnessPath,
@@ -338,47 +328,85 @@ describe("compass alert list and bounded portal client", () => {
 
   test("refuses malformed JSON and invalid payload IDs as TRANSIENT_COMPASS_PORTAL_UNAVAILABLE", async () => {
     const malformed = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: () => new Response("not-json{", { status: 200 }),
     });
-    const malformedResult = await runEnvelope(malformed.cli, [
-      "alert",
-      "list",
-      "--json",
-    ]);
+    const malformedResult = await runEnvelope(malformed.cli, alertListJson);
     expect(malformedResult).toMatchObject({
       exitCode: 75,
       causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
     });
 
     const invalidId = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: () =>
         Response.json({ d: [{ id: -5, title: "Bad ID" }] }, { status: 200 }),
     });
-    const invalidIdResult = await runEnvelope(invalidId.cli, [
-      "alert",
-      "list",
-      "--json",
-    ]);
+    const invalidIdResult = await runEnvelope(invalidId.cli, alertListJson);
     expect(invalidIdResult).toMatchObject({
+      exitCode: 75,
+      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+    });
+
+    const missingTitle = setupAlertCli({
+      portalJson: browserConfig,
+      handler: () =>
+        Response.json({ d: [{ id: 73, title: "   " }] }, { status: 200 }),
+    });
+    const missingTitleResult = await runEnvelope(
+      missingTitle.cli,
+      alertListJson,
+    );
+    expect(missingTitleResult).toMatchObject({
       exitCode: 75,
       causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
     });
   });
 
+  test("redacts reflected Session cookie in 200 OK Alert fields", async () => {
+    const { cli } = setupAlertCli({
+      portalJson: browserConfig,
+      handler: () =>
+        Response.json(
+          {
+            d: [
+              {
+                id: 74,
+                title: `Notice ${syntheticCookie}`,
+                body: `<p>Detail ${syntheticCookie}</p>`,
+                isWarning: false,
+                dismissible: true,
+                linkText: `Open ${syntheticCookie}`,
+                linkUrl: `/Alert/?c=${syntheticCookie}`,
+              },
+            ],
+          },
+          { status: 200 },
+        ),
+    });
+    const envelope = await runFullEnvelope(cli, ["alert", "list", "--json"]);
+    expect(envelope.result).toMatchObject({
+      exitCode: 0,
+      causeCode: "SUCCESS_UNCHANGED",
+      data: {
+        alerts: [
+          {
+            alertId: 74,
+            title: "Notice [REDACTED]",
+            bodyText: "Detail [REDACTED]",
+            bodyHtml: "<p>Detail [REDACTED]</p>",
+            linkText: "Open [REDACTED]",
+            linkUrl: "/Alert/?c=[REDACTED]",
+          },
+        ],
+      },
+    });
+    expect(JSON.stringify(envelope)).not.toContain(syntheticCookie);
+  });
+
   test("aborts mid-body 200 OK stream stalls as TRANSIENT_COMPASS_PORTAL_UNAVAILABLE", async () => {
     const stalled = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       timeoutMilliseconds: 80,
       handler: () =>
         new Response(
@@ -435,10 +463,7 @@ describe("compass alert list and bounded portal client", () => {
       ],
     ];
     const fixture = setupAlertCli({
-      portalJson: {
-        kind: "browser-cookie-only",
-        portalOrigin: exampleOrigin,
-      },
+      portalJson: browserConfig,
       handler: async (request) => {
         const body: unknown = JSON.parse(await request.text());
         const start: unknown =
