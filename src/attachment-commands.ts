@@ -5,7 +5,7 @@ import type {
   AttachmentAdapter,
   AttachmentDownloadOutcome,
 } from "./attachment-adapter.ts";
-import { readAttachmentState } from "./attachment-path.ts";
+import { checkAttachmentPath, readAttachmentState } from "./attachment-path.ts";
 import { readPortalSession } from "./portal-config.ts";
 import {
   buildPortalDownloadRules,
@@ -43,6 +43,77 @@ const stateUnavailableRepairText =
   "Check the local state folder permissions and disk space, then retry.";
 const partialDownloadRepairText =
   "Inspect the output folder and retry compass attachment download.";
+
+type ValidatedAttachmentInput =
+  | {
+      readonly ok: true;
+      readonly attachmentId: AttachmentId;
+      readonly downloadPath: DownloadPath;
+      readonly outputPath: string;
+    }
+  | {
+      readonly ok: false;
+      readonly causeCode:
+        | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
+        | "DOMAIN_COMPASS_PATH_REFUSED";
+      readonly record: ReturnType<typeof portalRefusalRecord>;
+    };
+
+function validateAttachmentInput(
+  stateFolder: RuleCheck<string>,
+  input: {
+    readonly "--attachment-id": number;
+    readonly "--path": string;
+    readonly "--out-dir": string;
+    readonly "--name"?: string | undefined;
+  },
+): ValidatedAttachmentInput {
+  if (!stateFolder.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      record: portalRefusalRecord(
+        stateFolder.reason,
+        stateUnavailableRepairText,
+      ),
+    };
+  }
+  const idResult = AttachmentId.parse(input["--attachment-id"]);
+  if (!idResult.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+      record: portalRefusalRecord(idResult.reason, pathRefusedRepairText),
+    };
+  }
+  const pathResult = DownloadPath.parse(input["--path"]);
+  if (!pathResult.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+      record: portalRefusalRecord(pathResult.reason, pathRefusedRepairText),
+    };
+  }
+  const pathCheck = checkAttachmentPath(
+    input["--out-dir"],
+    idResult.value,
+    pathResult.value,
+    input["--name"],
+  );
+  if (pathCheck.kind === "path-refused") {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+      record: portalRefusalRecord(pathCheck.reason, pathRefusedRepairText),
+    };
+  }
+  return {
+    ok: true,
+    attachmentId: idResult.value,
+    downloadPath: pathResult.value,
+    outputPath: pathCheck.outputPath,
+  };
+}
 
 export function buildAttachmentCommands(setup: AttachmentCommandsSetup) {
   return changing({
@@ -141,36 +212,11 @@ export function buildAttachmentCommands(setup: AttachmentCommandsSetup) {
       }),
     ],
     run: async (input, context) => {
-      if (!setup.stateFolder.ok) {
+      const validated = validateAttachmentInput(setup.stateFolder, input);
+      if (!validated.ok) {
         return context.result(
-          {
-            commandIdentity: identity,
-            causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-          },
-          portalRefusalRecord(
-            setup.stateFolder.reason,
-            stateUnavailableRepairText,
-          ),
-        );
-      }
-      const idResult = AttachmentId.parse(input["--attachment-id"]);
-      if (!idResult.ok) {
-        return context.result(
-          {
-            commandIdentity: identity,
-            causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
-          },
-          portalRefusalRecord(idResult.reason, pathRefusedRepairText),
-        );
-      }
-      const pathResult = DownloadPath.parse(input["--path"]);
-      if (!pathResult.ok) {
-        return context.result(
-          {
-            commandIdentity: identity,
-            causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
-          },
-          portalRefusalRecord(pathResult.reason, pathRefusedRepairText),
+          { commandIdentity: identity, causeCode: validated.causeCode },
+          validated.record,
         );
       }
       const loaded = await readPortalSession(setup, context.programs);
@@ -186,20 +232,27 @@ export function buildAttachmentCommands(setup: AttachmentCommandsSetup) {
       };
       const outcome = await setup.state.transaction(
         context.state,
-        portalStateRequest(identity, loaded.config.portalOrigin.value, {
-          attachmentId: String(idResult.value.value),
-        }),
+        portalStateRequest(
+          identity,
+          loaded.config.portalOrigin.value,
+          validated.outputPath,
+          {
+            attachmentId: String(validated.attachmentId.value),
+          },
+        ),
         async (transaction) => {
+          let writeRecorded = false;
           const downloaded = await setup.attachments.download({
             origin: loaded.config.portalOrigin,
             session: loaded.session,
-            attachmentId: idResult.value,
-            downloadPath: pathResult.value,
+            attachmentId: validated.attachmentId,
+            downloadPath: validated.downloadPath,
             outputFolder: input["--out-dir"],
             ...(input["--name"] === undefined ? {} : { name: input["--name"] }),
             signal: context.signal,
             commitWrite: async (commit, outputPath) => {
               let confirmed = false;
+              writeRecorded = true;
               await transaction.record(
                 "attachment.write",
                 () => {
@@ -214,7 +267,7 @@ export function buildAttachmentCommands(setup: AttachmentCommandsSetup) {
               return confirmed;
             },
           });
-          if (downloaded.kind === "already-present") {
+          if (downloaded.kind === "already-present" && !writeRecorded) {
             await transaction.record(
               "attachment.write",
               () => Promise.resolve(true),
@@ -251,6 +304,22 @@ export function buildAttachmentCommands(setup: AttachmentCommandsSetup) {
         );
       }
       if (result.kind === "already-present") {
+        if (outcome.proof.transactionState !== "completed") {
+          return context.result(
+            {
+              commandIdentity: identity,
+              causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
+            },
+            {
+              message: formatPortalRefusalText(
+                `Attachment ${String(result.attachmentId)} presence could not be confirmed on disk.`,
+                partialDownloadRepairText,
+              ),
+              data: null,
+              transaction: outcome.proof,
+            },
+          );
+        }
         return context.result(
           { commandIdentity: identity, causeCode: completed },
           {

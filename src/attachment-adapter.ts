@@ -3,8 +3,9 @@ import {
   closeSync,
   constants,
   fsyncSync,
+  linkSync,
+  lstatSync,
   openSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -74,6 +75,29 @@ type StreamWriteOutcome =
   | { readonly ok: true; readonly sizeBytes: number }
   | { readonly ok: false; readonly reason: string };
 
+type CommitOutcome =
+  | { readonly kind: "downloaded" }
+  | { readonly kind: "already-present" }
+  | { readonly kind: "path-refused"; readonly reason: string };
+
+type AtomicWriteOutcome =
+  | { readonly kind: "downloaded"; readonly sizeBytes: number }
+  | { readonly kind: "already-present" }
+  | { readonly kind: "path-refused"; readonly reason: string }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+function errorCode(error: unknown): string | undefined {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !Object.hasOwn(error, "code")
+  ) {
+    return undefined;
+  }
+  const code: unknown = Reflect.get(error, "code");
+  return typeof code === "string" ? code : undefined;
+}
+
 function abortReason(
   timeoutSignal: AbortSignal,
   callerSignal: AbortSignal,
@@ -97,12 +121,7 @@ function fsyncFolder(folderPath: string): void {
     dirFd = openSync(folderPath, constants.O_RDONLY);
     fsyncSync(dirFd);
   } catch (error) {
-    const code: unknown =
-      typeof error === "object" &&
-      error !== null &&
-      Object.hasOwn(error, "code")
-        ? Reflect.get(error, "code")
-        : undefined;
+    const code = errorCode(error);
     if (code !== "EINVAL" && code !== "EBADF" && code !== "EPERM") throw error;
   } finally {
     if (dirFd !== null) {
@@ -121,6 +140,52 @@ function removeTempPath(tempPath: string): void {
   } catch {
     void 0;
   }
+}
+
+async function cancelUnreadBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => undefined);
+}
+
+function inspectExistingTarget(outputPath: string): CommitOutcome {
+  try {
+    const stat = lstatSync(outputPath, { throwIfNoEntry: false });
+    if (stat !== undefined && stat.isSymbolicLink()) {
+      return {
+        kind: "path-refused",
+        reason: "Target attachment path must not be a symlink.",
+      };
+    }
+    if (stat !== undefined && stat.isFile()) {
+      return { kind: "already-present" };
+    }
+    return {
+      kind: "path-refused",
+      reason: "Target attachment path is not a regular file.",
+    };
+  } catch {
+    return {
+      kind: "path-refused",
+      reason: `Could not inspect attachment path ${outputPath}.`,
+    };
+  }
+}
+
+function commitTempToTarget(
+  tempPath: string,
+  outputPath: string,
+  outputFolder: string,
+): CommitOutcome {
+  try {
+    linkSync(tempPath, outputPath);
+  } catch (error) {
+    if (errorCode(error) === "EEXIST") {
+      return inspectExistingTarget(outputPath);
+    }
+    throw error;
+  }
+  unlinkSync(tempPath);
+  fsyncFolder(outputFolder);
+  return { kind: "downloaded" };
 }
 
 async function streamBodyToFd(input: {
@@ -183,6 +248,47 @@ async function streamBodyToFd(input: {
   }
 }
 
+function closeFdQuietly(fd: number | null): void {
+  if (fd === null) return;
+  try {
+    closeSync(fd);
+  } catch {
+    void 0;
+  }
+}
+
+async function commitAttachmentWrite(input: {
+  readonly tempPath: string;
+  readonly outputPath: string;
+  readonly outputFolder: string;
+  readonly sizeBytes: number;
+  readonly commitWrite?: AttachmentDownloadRequest["commitWrite"];
+}): Promise<AtomicWriteOutcome> {
+  let commitResult: CommitOutcome = { kind: "downloaded" };
+  const commit = (): void => {
+    commitResult = commitTempToTarget(
+      input.tempPath,
+      input.outputPath,
+      input.outputFolder,
+    );
+  };
+  if (input.commitWrite === undefined) {
+    commit();
+    return commitResult.kind === "downloaded"
+      ? { kind: "downloaded", sizeBytes: input.sizeBytes }
+      : commitResult;
+  }
+  const confirmed = await input.commitWrite(commit, input.outputPath);
+  if (commitResult.kind !== "downloaded") return commitResult;
+  if (!confirmed) {
+    return {
+      kind: "unavailable",
+      reason: "Attachment write could not be confirmed on disk.",
+    };
+  }
+  return { kind: "downloaded", sizeBytes: input.sizeBytes };
+}
+
 async function writeAtomicAttachment(input: {
   readonly response: Response;
   readonly attachmentId: AttachmentId;
@@ -193,21 +299,25 @@ async function writeAtomicAttachment(input: {
   readonly timeoutSignal: AbortSignal;
   readonly callerSignal: AbortSignal;
   readonly commitWrite?: AttachmentDownloadRequest["commitWrite"];
-}): Promise<StreamWriteOutcome> {
+}): Promise<AtomicWriteOutcome> {
   const folderReady = buildAttachmentFolder(input.outputFolder);
-  if (!folderReady.ok) return { ok: false, reason: folderReady.reason };
+  if (!folderReady.ok) {
+    await cancelUnreadBody(input.response);
+    return { kind: "unavailable", reason: folderReady.reason };
+  }
   const tempPath = join(
     input.outputFolder,
     `.compass-tmp-${String(input.attachmentId.value)}-${randomUUID()}`,
   );
   let fd: number | null = null;
-  let committed = false;
+  let streamStarted = false;
   try {
     fd = openSync(
       tempPath,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
       0o600,
     );
+    streamStarted = true;
     const streamed = await streamBodyToFd({
       response: input.response,
       fd,
@@ -216,40 +326,31 @@ async function writeAtomicAttachment(input: {
       timeoutSignal: input.timeoutSignal,
       callerSignal: input.callerSignal,
     });
-    if (!streamed.ok) return streamed;
+    if (!streamed.ok) {
+      return { kind: "unavailable", reason: streamed.reason };
+    }
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    const commit = (): void => {
-      renameSync(tempPath, input.outputPath);
-      fsyncFolder(input.outputFolder);
-      committed = true;
-    };
-    if (input.commitWrite !== undefined) {
-      const confirmed = await input.commitWrite(commit, input.outputPath);
-      if (!confirmed)
-        return {
-          ok: false,
-          reason: "Attachment write could not be confirmed on disk.",
-        };
-    } else {
-      commit();
-    }
-    return { ok: true, sizeBytes: streamed.sizeBytes };
+    return await commitAttachmentWrite({
+      tempPath,
+      outputPath: input.outputPath,
+      outputFolder: input.outputFolder,
+      sizeBytes: streamed.sizeBytes,
+      ...(input.commitWrite === undefined
+        ? {}
+        : { commitWrite: input.commitWrite }),
+    });
   } catch {
-    return {
-      ok: false,
-      reason: abortReason(input.timeoutSignal, input.callerSignal),
-    };
+    if (!streamStarted) await cancelUnreadBody(input.response);
+    const reason =
+      input.timeoutSignal.aborted || input.callerSignal.aborted
+        ? abortReason(input.timeoutSignal, input.callerSignal)
+        : "Could not write Attachment to disk.";
+    return { kind: "unavailable", reason };
   } finally {
-    if (fd !== null) {
-      try {
-        closeSync(fd);
-      } catch {
-        void 0;
-      }
-    }
-    if (!committed) removeTempPath(tempPath);
+    closeFdQuietly(fd);
+    removeTempPath(tempPath);
   }
 }
 
@@ -340,7 +441,21 @@ export function attachmentAdapter(
           callerSignal: request.signal,
           commitWrite: request.commitWrite,
         });
-        if (!written.ok) {
+        if (written.kind === "already-present") {
+          return {
+            kind: "already-present",
+            locator,
+            attachmentId: request.attachmentId.value,
+            outputPath: pathCheck.outputPath,
+          };
+        }
+        if (written.kind === "path-refused") {
+          return {
+            kind: "path-refused",
+            reason: redactedSessionText(written.reason, request.session),
+          };
+        }
+        if (written.kind === "unavailable") {
           return {
             kind: "unavailable",
             reason: redactedSessionText(written.reason, request.session),

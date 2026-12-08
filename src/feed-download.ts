@@ -362,10 +362,15 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
       };
       const outcome = await setup.state.transaction(
         context.state,
-        portalStateRequest(identity, loaded.config.portalOrigin.value, {
-          outDir: folderCheck.value,
-          itemCount: String(loaded.items.length),
-        }),
+        portalStateRequest(
+          identity,
+          loaded.config.portalOrigin.value,
+          folderCheck.value,
+          {
+            outDir: folderCheck.value,
+            itemCount: String(loaded.items.length),
+          },
+        ),
         async (transaction) => {
           await transaction.record(
             "attachment.write",
@@ -424,6 +429,22 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
           },
           {
             message: formatPartialFailureMessage(summary),
+            data: null,
+            transaction: outcome.proof,
+          },
+        );
+      }
+      if (outcome.proof.transactionState !== "completed") {
+        return context.result(
+          {
+            commandIdentity: identity,
+            causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
+          },
+          {
+            message: formatPortalRefusalText(
+              "Feed download completion could not be confirmed on disk.",
+              partialDownloadRepairText,
+            ),
             data: null,
             transaction: outcome.proof,
           },

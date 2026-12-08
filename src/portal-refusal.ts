@@ -305,14 +305,15 @@ export function buildPortalDownloadRules<
 export function portalStateRequest(
   command: string,
   portalOrigin: string,
+  outputTarget: string,
   facts: Readonly<Record<string, string>>,
 ) {
   return {
     command,
     scope: {
-      resources: [{ resource: "portal", key: portalOrigin }],
+      resources: [{ resource: "attachment-output", path: outputTarget }],
     },
-    facts: { portalOrigin, ...facts },
+    facts: { portalOrigin, outputTarget, ...facts },
     supersedeUnresolved: true,
   } as const;
 }

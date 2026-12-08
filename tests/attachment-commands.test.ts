@@ -237,17 +237,10 @@ describe("compass attachment download", () => {
     const hostile401 = setupAttachmentCli({
       handler: () => new Response(`Denied ${syntheticCookie}`, { status: 401 }),
     });
-    const res401 = await runFullEnvelope(hostile401.cli, [
-      "attachment",
-      "download",
-      "--attachment-id",
-      "501",
-      "--path",
-      sampleDownloadPath,
-      "--out-dir",
-      hostile401.outDir,
-      "--json",
-    ]);
+    const res401 = await runFullEnvelope(
+      hostile401.cli,
+      downloadArgs(hostile401.outDir),
+    );
     expect(res401.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT",
@@ -257,17 +250,10 @@ describe("compass attachment download", () => {
     const hostile500 = setupAttachmentCli({
       handler: () => new Response(`Error ${syntheticCookie}`, { status: 500 }),
     });
-    const res500 = await runFullEnvelope(hostile500.cli, [
-      "attachment",
-      "download",
-      "--attachment-id",
-      "501",
-      "--path",
-      sampleDownloadPath,
-      "--out-dir",
-      hostile500.outDir,
-      "--json",
-    ]);
+    const res500 = await runFullEnvelope(
+      hostile500.cli,
+      downloadArgs(hostile500.outDir),
+    );
     expect(res500.result).toMatchObject({
       exitCode: 75,
       causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
@@ -282,7 +268,7 @@ describe("compass feed download", () => {
     let maxInFlight = 0;
     let attachmentRequests = 0;
     const { outDir, cli } = setupAttachmentCli({
-      handler: (request) => {
+      handler: async (request) => {
         const pathname = new URL(request.url).pathname;
         if (pathname === "/Services/Feed.svc/GetFeedItems") {
           return Response.json({
@@ -316,9 +302,33 @@ describe("compass feed download", () => {
         attachmentRequests += 1;
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
-        const body = `bytes-for-${new URL(request.url).searchParams.get("file") ?? ""}`;
-        inFlight -= 1;
-        return new Response(body, { status: 200 });
+        const fileId = new URL(request.url).searchParams.get("file") ?? "";
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        let released = false;
+        const release = (): void => {
+          if (!released) {
+            released = true;
+            inFlight -= 1;
+          }
+        };
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode("bytes-for-"));
+            await new Promise<void>((resolve) => {
+              setImmediate(resolve);
+            });
+            controller.enqueue(encoder.encode(fileId));
+            controller.close();
+            release();
+          },
+          cancel() {
+            release();
+          },
+        });
+        return new Response(stream, { status: 200 });
       },
     });
 
