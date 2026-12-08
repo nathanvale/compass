@@ -1,10 +1,18 @@
-import { commands } from "./commands.ts";
-import { contractFor, runProcess } from "agent-cli-kernel";
+import { runProcess } from "agent-cli-kernel";
+import { buildCli } from "./commands.ts";
+import { configFolderPath, portalFolderPath } from "./portal-config.ts";
+import { portalSessionProbe } from "./session-adapter.ts";
 
-const contract = contractFor({
-  cli: "compass",
-  commands,
-  installedAddons: [],
-});
+async function readStdinText(): Promise<string> {
+  return await Bun.stdin.text();
+}
 
-await runProcess(contract)(process.argv.slice(2));
+if (import.meta.main) {
+  const { contract, setup } = buildCli({
+    configFolder: configFolderPath(process.env),
+    stateFolder: portalFolderPath(process.env),
+    probeSession: portalSessionProbe(fetch),
+    readStdin: readStdinText,
+  });
+  await runProcess(contract, setup)(process.argv.slice(2));
+}

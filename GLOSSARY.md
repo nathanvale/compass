@@ -11,4 +11,68 @@ Use `_Avoid_:` for words a name must refuse.
 
 ### Domain words
 
+**Portal**:
+A school's Compass Education website, identified by its HTTPS **Portal origin** in local configuration.
+_Avoid_: Site, tenant, host
+
+**Portal origin**:
+The validated HTTPS origin (`https://<hostname>`) of one **Portal** in local configuration, with no path, query, fragment, or embedded credentials.
+_Avoid_: Base URL, site URL
+
+**Session**:
+An active Compass Education login cookie kept in local secret storage for one **Portal**; see also **Refresh mode** and **Redacted session**.
+_Avoid_: Token, auth, login state
+
+**Redacted session**:
+An opaque boundary wrapper that holds a **Session** cookie in a private field so string conversion, JSON serialization, and inspection always emit `[REDACTED]`.
+_Avoid_: Raw cookie, secret string
+
+**Credential label**:
+A plain local name that stands in for a 1Password item reference so vault and item IDs never enter the repository; see also **Credential map**.
+_Avoid_: Vault name, 1Password item ID, secret ref
+
+**Credential map**:
+A private local mapping outside the repository that resolves each **Credential label** to its 1Password item ID.
+_Avoid_: Secrets file, vault config
+
+**Refresh mode**:
+How `compass` renews a **Session** through 1Password: either **Touch ID mode** or **No-touch mode**.
+_Avoid_: Auth mode, login method
+
+**Touch ID mode**:
+A kind of **Refresh mode** that renews a **Session** through the local 1Password desktop app with user-present approval.
+_Avoid_: Interactive mode, desktop mode
+
+**No-touch mode**:
+A kind of **Refresh mode** that renews a **Session** unattended through a scoped 1Password service account without a Touch ID prompt.
+_Avoid_: Headless mode, auto-login
+
+**Feed**:
+The chronological stream of notices on a **Portal**, made up of **Feed items**.
+_Avoid_: Newsfeed, timeline, stream
+
+**Feed item**:
+A school or class notice published on a **Portal** **Feed**, which may carry **Attachments**; see also **Source locator**.
+_Avoid_: Post, news item, notice
+
+**Window**:
+A half-open time span (`since` inclusive, `until` exclusive) over which **Feed items** are queried.
+_Avoid_: Range, period, interval
+
+**Alert**:
+An actionable banner on a **Portal**, such as a payment reminder or an attendance note request.
+_Avoid_: Warning, banner, notification
+
+**Attachment**:
+A downloadable document or image linked to a **Feed item**, identified by its attachment ID and **Download path** on the **Portal**; see also **Source locator**.
+_Avoid_: File, asset, media
+
+**Download path**:
+A validated relative path under `/Services/FileDownload/` on a **Portal** that addresses one **Attachment**.
+_Avoid_: File path, URL, endpoint
+
+**Source locator**:
+A versioned, lasting identifier for one **Feed item** or **Attachment** built from the **Portal** item's own ID, never from a list position or local path, matching the `agent-wiki-core` source locator contract.
+_Avoid_: Link, URL, pointer
+
 ## Words that need a qualifier

@@ -1,0 +1,282 @@
+export type RuleCheck<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly reason: string };
+
+export type RefreshMode = "touch-id" | "no-touch";
+
+type SourceLocator = `compass:v1:${"feed" | "attachment"}:${number}`;
+
+const inspectSymbol = Symbol.for("nodejs.util.inspect.custom");
+const redactedLabel = "[REDACTED]";
+const controlCharacterPattern = /\p{Cc}/u;
+
+function fail(reason: string): RuleCheck<never> {
+  return { ok: false, reason };
+}
+
+function succeed<T>(value: T): RuleCheck<T> {
+  return { ok: true, value };
+}
+
+function readOwnField(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  if (!Object.hasOwn(value, key)) return undefined;
+  return new Map(Object.entries(value)).get(key);
+}
+
+function parsePositiveInteger(raw: unknown, label: string): RuleCheck<number> {
+  if (typeof raw === "number") {
+    return Number.isSafeInteger(raw) && raw > 0
+      ? succeed(raw)
+      : fail(`${label} must be a positive safe integer.`);
+  }
+  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw)) {
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) && parsed > 0
+      ? succeed(parsed)
+      : fail(`${label} must be a positive safe integer.`);
+  }
+  return fail(`${label} must be a positive safe integer.`);
+}
+
+export class PortalOrigin {
+  readonly #origin: string;
+  readonly value: string;
+  readonly toString: () => string;
+  readonly toJSON: () => string;
+
+  private constructor(origin: string) {
+    this.#origin = origin;
+    this.value = origin;
+    this.toString = (): string => this.#origin;
+    this.toJSON = (): string => this.#origin;
+  }
+
+  static readonly parse = (raw: unknown): RuleCheck<PortalOrigin> => {
+    if (typeof raw !== "string")
+      return fail("Portal origin must be a non-empty HTTPS origin.");
+    if (controlCharacterPattern.test(raw))
+      return fail("Portal origin must not contain control characters.");
+    const trimmed = raw.trim();
+    if (trimmed.length === 0)
+      return fail("Portal origin must be a non-empty HTTPS origin.");
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return fail("Portal origin is not a valid HTTPS origin.");
+    }
+    if (parsed.protocol !== "https:")
+      return fail("Portal origin must use the https protocol.");
+    if (parsed.username.length > 0 || parsed.password.length > 0)
+      return fail("Portal origin must not include credentials.");
+    if (
+      (parsed.pathname !== "/" && parsed.pathname.length > 0) ||
+      parsed.search.length > 0 ||
+      parsed.hash.length > 0
+    )
+      return fail("Portal origin must not include a path, query, or fragment.");
+    return succeed(new PortalOrigin(parsed.origin));
+  };
+}
+
+export class DownloadPath {
+  readonly #path: string;
+  readonly value: string;
+  readonly toString: () => string;
+  readonly toJSON: () => string;
+
+  private constructor(path: string) {
+    this.#path = path;
+    this.value = path;
+    this.toString = (): string => this.#path;
+    this.toJSON = (): string => this.#path;
+  }
+
+  static readonly parse = (raw: unknown): RuleCheck<DownloadPath> => {
+    if (typeof raw !== "string")
+      return fail("Download path must be a relative Compass download path.");
+    if (
+      !raw.startsWith("/Services/FileDownload/") ||
+      raw.startsWith("//") ||
+      raw.includes("\\") ||
+      controlCharacterPattern.test(raw)
+    )
+      return fail("Download path must start with /Services/FileDownload/.");
+    const pathOnly = raw.split("?")[0] ?? "";
+    const segments = pathOnly.split("/");
+    if (segments.some((segment) => segment === ".."))
+      return fail("Download path must not contain parent directory segments.");
+    return succeed(new DownloadPath(raw));
+  };
+}
+
+export class FeedItemId {
+  readonly #id: number;
+  readonly value: number;
+  readonly toSourceLocator: () => SourceLocator;
+
+  private constructor(id: number) {
+    this.#id = id;
+    this.value = id;
+    this.toSourceLocator = (): SourceLocator => `compass:v1:feed:${this.#id}`;
+  }
+
+  static readonly parse = (raw: unknown): RuleCheck<FeedItemId> => {
+    const parsed = parsePositiveInteger(raw, "Feed item ID");
+    return parsed.ok ? succeed(new FeedItemId(parsed.value)) : parsed;
+  };
+}
+
+export class AttachmentId {
+  readonly #id: number;
+  readonly value: number;
+  readonly toSourceLocator: () => SourceLocator;
+
+  private constructor(id: number) {
+    this.#id = id;
+    this.value = id;
+    this.toSourceLocator = (): SourceLocator =>
+      `compass:v1:attachment:${this.#id}`;
+  }
+
+  static readonly parse = (raw: unknown): RuleCheck<AttachmentId> => {
+    const parsed = parsePositiveInteger(raw, "Attachment ID");
+    return parsed.ok ? succeed(new AttachmentId(parsed.value)) : parsed;
+  };
+}
+
+export class AlertId {
+  readonly #id: number;
+  readonly value: number;
+
+  private constructor(id: number) {
+    this.#id = id;
+    this.value = this.#id;
+  }
+
+  static readonly parse = (raw: unknown): RuleCheck<AlertId> => {
+    const parsed = parsePositiveInteger(raw, "Alert ID");
+    return parsed.ok ? succeed(new AlertId(parsed.value)) : parsed;
+  };
+}
+
+export class RedactedSession {
+  readonly #cookie: string;
+  readonly reveal: () => string;
+  readonly toString: () => string;
+  readonly toJSON: () => string;
+  readonly valueOf: () => string;
+  readonly [inspectSymbol]: () => string;
+
+  private constructor(cookie: string) {
+    this.#cookie = cookie;
+    this.reveal = (): string => this.#cookie;
+    this.toString = (): string => redactedLabel;
+    this.toJSON = (): string => redactedLabel;
+    this.valueOf = (): string => redactedLabel;
+    this[inspectSymbol] = (): string => redactedLabel;
+  }
+
+  static readonly parse = (raw: unknown): RuleCheck<RedactedSession> => {
+    if (typeof raw !== "string")
+      return fail("Session cookie must be a non-empty string.");
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || controlCharacterPattern.test(trimmed))
+      return fail(
+        "Session cookie must be non-empty and free of control characters.",
+      );
+    return succeed(new RedactedSession(trimmed));
+  };
+}
+
+export type PortalConfig =
+  | {
+      readonly kind: "browser-cookie-only";
+      readonly portalOrigin: PortalOrigin;
+    }
+  | {
+      readonly kind: "one-password";
+      readonly portalOrigin: PortalOrigin;
+      readonly credentialLabel: string;
+      readonly refreshMode: RefreshMode;
+    };
+
+function parseRefreshMode(raw: unknown): RuleCheck<RefreshMode> {
+  if (raw === "touch-id" || raw === "no-touch") return succeed(raw);
+  return fail("Refresh mode must be touch-id or no-touch.");
+}
+
+function parseCredentialLabel(raw: unknown): RuleCheck<string> {
+  if (typeof raw !== "string")
+    return fail("Credential label must be a non-empty string.");
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || controlCharacterPattern.test(trimmed))
+    return fail("Credential label must be a non-empty string.");
+  return succeed(trimmed);
+}
+
+export function readPortalConfig(raw: unknown): RuleCheck<PortalConfig> {
+  const kind = readOwnField(raw, "kind");
+  const originResult = PortalOrigin.parse(readOwnField(raw, "portalOrigin"));
+  if (!originResult.ok) return originResult;
+  if (kind === "browser-cookie-only") {
+    return succeed({
+      kind: "browser-cookie-only",
+      portalOrigin: originResult.value,
+    });
+  }
+  if (kind === "one-password") {
+    const labelResult = parseCredentialLabel(
+      readOwnField(raw, "credentialLabel"),
+    );
+    if (!labelResult.ok) return labelResult;
+    const modeResult = parseRefreshMode(readOwnField(raw, "refreshMode"));
+    if (!modeResult.ok) return modeResult;
+    return succeed({
+      kind: "one-password",
+      portalOrigin: originResult.value,
+      credentialLabel: labelResult.value,
+      refreshMode: modeResult.value,
+    });
+  }
+  return fail(
+    "Portal config kind must be browser-cookie-only or one-password.",
+  );
+}
+
+export function readCredentialMap(
+  raw: unknown,
+): RuleCheck<ReadonlyMap<string, string>> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return fail("Credential map must be a JSON object.");
+  const map = new Map<string, string>();
+  for (const [key, value] of Object.entries(raw)) {
+    const label = parseCredentialLabel(key);
+    if (!label.ok) return label;
+    if (
+      typeof value !== "string" ||
+      value.trim().length === 0 ||
+      controlCharacterPattern.test(value)
+    )
+      return fail(
+        `Credential map entry for ${label.value} must be a non-empty string.`,
+      );
+    map.set(label.value, value.trim());
+  }
+  return succeed(map);
+}
+
+export function redactedSessionText(
+  text: string,
+  session: RedactedSession,
+): string {
+  const secret = session.reveal();
+  if (secret.length === 0) return text;
+  const encoded = encodeURIComponent(secret);
+  const withoutRaw = text.split(secret).join(redactedLabel);
+  return encoded === secret
+    ? withoutRaw
+    : withoutRaw.split(encoded).join(redactedLabel);
+}
