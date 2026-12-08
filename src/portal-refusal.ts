@@ -1,5 +1,6 @@
 import type { CauseTable } from "agent-cli-kernel";
 import { commonCauses } from "agent-cli-kernel";
+import type { PortalConfig } from "./rules.ts";
 
 const nextRefusalRow = {
   outcome: "refused",
@@ -27,6 +28,7 @@ export const portalRefusalMap = {
   DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT: nextRefusalRow,
   DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_INPUT_EMPTY: nextRefusalRow,
+  DOMAIN_COMPASS_WINDOW_INVALID: nextRefusalRow,
   DOMAIN_COMPASS_HELD: handoffRefusalRow,
   DOMAIN_COMPASS_UNRESOLVED: handoffRefusalRow,
   DOMAIN_COMPASS_STATE_UNAVAILABLE: handoffRefusalRow,
@@ -92,4 +94,42 @@ export function portalRefusalRecord(message: string, repairAction: string) {
     data: null,
     effects: noActionRecord,
   } as const;
+}
+
+function sessionPortalRefusal(config: PortalConfig) {
+  if (config.kind === "browser-cookie-only") {
+    return {
+      causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT" as const,
+      record: portalRefusalRecord(
+        `Stored Session for ${config.portalOrigin.value} is expired.`,
+        "Sign in to the Portal in a browser and pipe the active cookie into compass session import.",
+      ),
+    };
+  }
+  return {
+    causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED" as const,
+    record: portalRefusalRecord(
+      `Stored Session for ${config.portalOrigin.value} is expired.`,
+      "Run compass session refresh to renew the expired Session.",
+    ),
+  };
+}
+
+export function portalReadRefusal(
+  outcome:
+    | { readonly kind: "expired" }
+    | { readonly kind: "unavailable"; readonly reason: string },
+  config: PortalConfig,
+  unavailableRepairText: string,
+) {
+  if (outcome.kind === "expired") return sessionPortalRefusal(config);
+  return {
+    causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE" as const,
+    record: {
+      message: formatPortalRefusalText(outcome.reason, unavailableRepairText),
+      data: null,
+      effects: noActionRecord,
+      retryDelayMilliseconds: 2_000,
+    },
+  };
 }

@@ -1,9 +1,12 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize } from "node:path";
+import type { ProgramsCapability } from "agent-cli-kernel";
 import { xdgBaseFolder } from "agent-cli-kernel/xdg-base";
-import type { PortalConfig, RuleCheck } from "./rules.ts";
+import { portalRefusalRecord } from "./portal-refusal.ts";
+import type { PortalConfig, RedactedSession, RuleCheck } from "./rules.ts";
 import { readCredentialMap, readPortalConfig } from "./rules.ts";
+import type { SessionAdapter } from "./session-adapter.ts";
 
 const configDirEnv = "COMPASS_CONFIG_DIR";
 const stateDirEnv = "COMPASS_STATE_DIR";
@@ -125,4 +128,53 @@ export function readCredentialMapLabel(
       `Credential label ${credentialLabel} is not present in 1password.json.`,
     );
   return { ok: true, value: entry };
+}
+
+type PortalSessionRead =
+  | {
+      readonly ok: true;
+      readonly config: PortalConfig;
+      readonly session: RedactedSession;
+    }
+  | {
+      readonly ok: false;
+      readonly causeCode:
+        | "DOMAIN_COMPASS_CONFIG_MISSING"
+        | "DOMAIN_COMPASS_SESSION_MISSING";
+      readonly record: ReturnType<typeof portalRefusalRecord>;
+    };
+
+export async function readPortalSession(
+  setup: {
+    readonly configFolder: RuleCheck<string>;
+    readonly sessionAdapter: SessionAdapter;
+  },
+  programs: ProgramsCapability,
+): Promise<PortalSessionRead> {
+  const loaded = readPortalConfigFolder(setup.configFolder);
+  if (!loaded.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
+      record: portalRefusalRecord(
+        loaded.reason,
+        "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.",
+      ),
+    };
+  }
+  const session = await setup.sessionAdapter.read(
+    loaded.value.portalOrigin,
+    programs,
+  );
+  if (session === null) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_SESSION_MISSING",
+      record: portalRefusalRecord(
+        `No Session is stored in Keychain for ${loaded.value.portalOrigin.value}.`,
+        "Run compass session import to store a Session cookie in Keychain.",
+      ),
+    };
+  }
+  return { ok: true, config: loaded.value, session };
 }

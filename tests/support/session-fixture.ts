@@ -55,7 +55,7 @@ export function createMemorySessionAdapter(options?: {
 
 export function startLoopbackPortal(
   servers: Array<ReturnType<typeof Bun.serve>>,
-  handler: (request: Request) => Response,
+  handler: (request: Request) => Response | Promise<Response>,
 ): PortalRequest {
   const server = Bun.serve({
     hostname: "127.0.0.1",

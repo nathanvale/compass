@@ -4,6 +4,10 @@ import type { ParsedPath, commonCauses } from "agent-cli-kernel";
 import { command, contractFor } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
+import { buildAlertCommands } from "./alert-commands.ts";
+import { buildFeedCommands } from "./feed-commands.ts";
+import type { PortalAdapter } from "./portal-adapter.ts";
+import { portalAdapter } from "./portal-adapter.ts";
 import {
   noActionRecord,
   noActionRequest,
@@ -50,6 +54,7 @@ type CliSetup = {
   readonly configFolder: RuleCheck<string>;
   readonly stateFolder: RuleCheck<string>;
   readonly probeSession: PortalProbe;
+  readonly portal?: PortalAdapter;
   readonly readStdin: () => Promise<string>;
   readonly sessionAdapter?: SessionAdapter;
   readonly refreshAdapter?: CredentialRefreshAdapter;
@@ -93,9 +98,25 @@ export function buildCli(options: CliSetup) {
     probeSession: options.probeSession,
     state,
   });
+  const portal = options.portal ?? portalAdapter({ fetchFn: fetch });
+  const portalReadSetup = {
+    configFolder: options.configFolder,
+    sessionAdapter,
+    portal,
+  };
+  const feedList = buildFeedCommands(portalReadSetup);
+  const alertList = buildAlertCommands(portalReadSetup);
   const contract = contractFor({
     cli: "compass",
-    commands: [status, sessionStatus, sessionImport, sessionRefresh, pending],
+    commands: [
+      status,
+      sessionStatus,
+      sessionImport,
+      sessionRefresh,
+      pending,
+      feedList,
+      alertList,
+    ],
     causes: portalRefusalMap,
     state: state.descriptor,
     installedAddons: ["state", "programs"],
