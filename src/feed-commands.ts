@@ -1,7 +1,8 @@
-import type { commonCauses } from "agent-cli-kernel";
+import type { ProgramsCapability, commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { readPortalSession } from "./portal-config.ts";
+import type { FeedItem } from "./portal-feed.ts";
 import { readFeedItems } from "./portal-feed.ts";
 import {
   noActionRecord,
@@ -11,8 +12,9 @@ import {
   portalRefusalRecord,
   portalRuleWords,
 } from "./portal-refusal.ts";
+import type { FeedWindow } from "./portal-window.ts";
 import { formatPortalText, readFeedWindow } from "./portal-window.ts";
-import type { RuleCheck } from "./rules.ts";
+import type { PortalConfig, RedactedSession, RuleCheck } from "./rules.ts";
 import type { SessionAdapter } from "./session-adapter.ts";
 
 export type PortalReadSetup = {
@@ -69,6 +71,124 @@ function formatFeedLines(
     .join("\n");
 }
 
+export const feedWindowOptions = [
+  {
+    name: "--limit",
+    aliases: [],
+    summary:
+      "Maximum number of Feed items to return (positive integer, default 10).",
+    required: false,
+    repeatable: false,
+    value: { kind: "integer", minimum: 1, maximum: 500 },
+  },
+  {
+    name: "--since",
+    aliases: [],
+    summary:
+      "Inclusive ISO-8601 start timestamp for the Feed Window (with offset or Z).",
+    required: false,
+    repeatable: false,
+    value: {
+      kind: "string",
+      minLength: 1,
+      maxLength: 64,
+      choices: null,
+      pattern: null,
+    },
+  },
+  {
+    name: "--until",
+    aliases: [],
+    summary:
+      "Exclusive ISO-8601 end timestamp for the Feed Window (with offset or Z).",
+    required: false,
+    repeatable: false,
+    value: {
+      kind: "string",
+      minLength: 1,
+      maxLength: 64,
+      choices: null,
+      pattern: null,
+    },
+  },
+] as const;
+
+export async function readFeedWindowItems(input: {
+  readonly setup: PortalReadSetup;
+  readonly limit: number | undefined;
+  readonly since: string | undefined;
+  readonly until: string | undefined;
+  readonly programs: ProgramsCapability;
+  readonly signal: AbortSignal;
+  readonly unavailableRepair: string;
+}): Promise<
+  | {
+      readonly ok: true;
+      readonly config: PortalConfig;
+      readonly session: RedactedSession;
+      readonly limit: number;
+      readonly window: FeedWindow;
+      readonly items: readonly FeedItem[];
+    }
+  | {
+      readonly ok: false;
+      readonly causeCode:
+        | "DOMAIN_COMPASS_WINDOW_INVALID"
+        | "DOMAIN_COMPASS_CONFIG_MISSING"
+        | "DOMAIN_COMPASS_SESSION_MISSING"
+        | "DOMAIN_COMPASS_SESSION_EXPIRED"
+        | "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT"
+        | "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE";
+      readonly record:
+        | ReturnType<typeof portalRefusalRecord>
+        | {
+            readonly message: string;
+            readonly data: null;
+            readonly effects: typeof noActionRecord;
+            readonly retryDelayMilliseconds: number;
+          };
+    }
+> {
+  const limit = input.limit ?? defaultFeedLimit;
+  const windowResult = readFeedWindow(input.since, input.until);
+  if (!windowResult.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
+      record: portalRefusalRecord(windowResult.reason, windowInvalidRepairText),
+    };
+  }
+  const loaded = await readPortalSession(input.setup, input.programs);
+  if (!loaded.ok) return loaded;
+  const fetched = await readFeedItems({
+    portal: input.setup.portal,
+    origin: loaded.config.portalOrigin,
+    session: loaded.session,
+    limit,
+    window: windowResult.value,
+    signal: input.signal,
+    ...(input.setup.maxFeedPages === undefined
+      ? {}
+      : { maxPages: input.setup.maxFeedPages }),
+  });
+  if (fetched.kind !== "ok") {
+    const refusal = portalReadRefusal(
+      fetched,
+      loaded.config,
+      input.unavailableRepair,
+    );
+    return { ok: false, causeCode: refusal.causeCode, record: refusal.record };
+  }
+  return {
+    ok: true,
+    config: loaded.config,
+    session: loaded.session,
+    limit,
+    window: windowResult.value,
+    items: fetched.items,
+  };
+}
+
 export function buildFeedCommands(setup: PortalReadSetup) {
   const identity = "compass.feed.list";
   return command({
@@ -78,47 +198,7 @@ export function buildFeedCommands(setup: PortalReadSetup) {
       "List recent Feed items from the configured Portal without writing files.",
     input: {
       ...noActionRequest,
-      options: [
-        {
-          name: "--limit",
-          aliases: [],
-          summary:
-            "Maximum number of Feed items to return (positive integer, default 10).",
-          required: false,
-          repeatable: false,
-          value: { kind: "integer", minimum: 1, maximum: 500 },
-        },
-        {
-          name: "--since",
-          aliases: [],
-          summary:
-            "Inclusive ISO-8601 start timestamp for the Feed Window (with offset or Z).",
-          required: false,
-          repeatable: false,
-          value: {
-            kind: "string",
-            minLength: 1,
-            maxLength: 64,
-            choices: null,
-            pattern: null,
-          },
-        },
-        {
-          name: "--until",
-          aliases: [],
-          summary:
-            "Exclusive ISO-8601 end timestamp for the Feed Window (with offset or Z).",
-          required: false,
-          repeatable: false,
-          value: {
-            kind: "string",
-            minLength: 1,
-            maxLength: 64,
-            choices: null,
-            pattern: null,
-          },
-        },
-      ],
+      options: [...feedWindowOptions],
     },
     capabilities: { programs: true },
     stations: [
@@ -212,58 +292,34 @@ export function buildFeedCommands(setup: PortalReadSetup) {
       }),
     ],
     run: async (input, context) => {
-      const limit = input["--limit"] ?? defaultFeedLimit;
-      const windowResult = readFeedWindow(input["--since"], input["--until"]);
-      if (!windowResult.ok) {
-        return context.result(
-          {
-            commandIdentity: identity,
-            causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
-          },
-          portalRefusalRecord(windowResult.reason, windowInvalidRepairText),
-        );
-      }
-      const loaded = await readPortalSession(setup, context.programs);
-      if (!loaded.ok)
+      const loaded = await readFeedWindowItems({
+        setup,
+        limit: input["--limit"],
+        since: input["--since"],
+        until: input["--until"],
+        programs: context.programs,
+        signal: context.signal,
+        unavailableRepair: feedUnavailableRepairText,
+      });
+      if (!loaded.ok) {
         return context.result(
           { commandIdentity: identity, causeCode: loaded.causeCode },
           loaded.record,
-        );
-      const fetched = await readFeedItems({
-        portal: setup.portal,
-        origin: loaded.config.portalOrigin,
-        session: loaded.session,
-        limit,
-        window: windowResult.value,
-        signal: context.signal,
-        ...(setup.maxFeedPages === undefined
-          ? {}
-          : { maxPages: setup.maxFeedPages }),
-      });
-      if (fetched.kind !== "ok") {
-        const refusal = portalReadRefusal(
-          fetched,
-          loaded.config,
-          feedUnavailableRepairText,
-        );
-        return context.result(
-          { commandIdentity: identity, causeCode: refusal.causeCode },
-          refusal.record,
         );
       }
       return context.result(
         { commandIdentity: identity, causeCode: succeeded },
         {
-          message: formatFeedLines(fetched.items),
+          message: formatFeedLines(loaded.items),
           data: {
             portalOrigin: loaded.config.portalOrigin.value,
             window: {
-              since: windowResult.value.since,
-              until: windowResult.value.until,
+              since: loaded.window.since,
+              until: loaded.window.until,
             },
-            limit,
-            count: fetched.items.length,
-            items: fetched.items,
+            limit: loaded.limit,
+            count: loaded.items.length,
+            items: loaded.items,
           },
           effects: noActionRecord,
         },

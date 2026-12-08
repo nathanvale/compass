@@ -5,7 +5,11 @@ import { command, contractFor } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
 import { buildAlertCommands } from "./alert-commands.ts";
+import type { AttachmentAdapter } from "./attachment-adapter.ts";
+import { attachmentAdapter } from "./attachment-adapter.ts";
+import { buildAttachmentCommands } from "./attachment-commands.ts";
 import { buildFeedCommands } from "./feed-commands.ts";
+import { buildFeedDownloadCommand } from "./feed-download.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { portalAdapter } from "./portal-adapter.ts";
 import {
@@ -55,6 +59,7 @@ type CliSetup = {
   readonly stateFolder: RuleCheck<string>;
   readonly probeSession: PortalProbe;
   readonly portal?: PortalAdapter;
+  readonly attachments?: AttachmentAdapter;
   readonly readStdin: () => Promise<string>;
   readonly sessionAdapter?: SessionAdapter;
   readonly refreshAdapter?: CredentialRefreshAdapter;
@@ -100,6 +105,8 @@ export function buildCli(options: CliSetup) {
     state,
   });
   const portal = options.portal ?? portalAdapter({ fetchFn: fetch });
+  const attachments =
+    options.attachments ?? attachmentAdapter({ fetchFn: fetch });
   const portalReadSetup = {
     configFolder: options.configFolder,
     sessionAdapter,
@@ -110,6 +117,24 @@ export function buildCli(options: CliSetup) {
   };
   const feedList = buildFeedCommands(portalReadSetup);
   const alertList = buildAlertCommands(portalReadSetup);
+  const attachmentDownload = buildAttachmentCommands({
+    configFolder: options.configFolder,
+    stateFolder: options.stateFolder,
+    sessionAdapter,
+    attachments,
+    state,
+  });
+  const feedDownload = buildFeedDownloadCommand({
+    configFolder: options.configFolder,
+    stateFolder: options.stateFolder,
+    sessionAdapter,
+    portal,
+    attachments,
+    state,
+    ...(options.maxFeedPages === undefined
+      ? {}
+      : { maxFeedPages: options.maxFeedPages }),
+  });
   const contract = contractFor({
     cli: "compass",
     commands: [
@@ -120,6 +145,8 @@ export function buildCli(options: CliSetup) {
       pending,
       feedList,
       alertList,
+      attachmentDownload,
+      feedDownload,
     ],
     causes: portalRefusalMap,
     state: state.descriptor,

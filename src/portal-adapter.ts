@@ -118,6 +118,40 @@ function isExpiredStatus(status: number): boolean {
   return status === 401 || status === 403 || (status >= 300 && status < 400);
 }
 
+export async function checkPortalState(
+  response: Response,
+  session: RedactedSession,
+): Promise<
+  | { readonly ok: true }
+  | { readonly ok: false; readonly outcome: { readonly kind: "expired" } }
+  | {
+      readonly ok: false;
+      readonly outcome: {
+        readonly kind: "unavailable";
+        readonly reason: string;
+      };
+    }
+> {
+  if (isExpiredStatus(response.status)) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false, outcome: { kind: "expired" } };
+  }
+  if (response.status < 200 || response.status >= 300) {
+    await response.body?.cancel().catch(() => undefined);
+    return {
+      ok: false,
+      outcome: {
+        kind: "unavailable",
+        reason: redactedSessionText(
+          `Portal responded with HTTP ${String(response.status)}.`,
+          session,
+        ),
+      },
+    };
+  }
+  return { ok: true };
+}
+
 export function portalAdapter(setup: PortalAdapterSetup): PortalAdapter {
   const timeoutMilliseconds =
     setup.timeoutMilliseconds ?? defaultPortalTimeoutMilliseconds;
@@ -150,20 +184,8 @@ export function portalAdapter(setup: PortalAdapterSetup): PortalAdapter {
           },
         );
 
-        if (isExpiredStatus(response.status)) {
-          await response.body?.cancel().catch(() => undefined);
-          return { kind: "expired" };
-        }
-        if (response.status < 200 || response.status >= 300) {
-          await response.body?.cancel().catch(() => undefined);
-          return {
-            kind: "unavailable",
-            reason: redactedSessionText(
-              `Portal responded with HTTP ${String(response.status)}.`,
-              request.session,
-            ),
-          };
-        }
+        const checked = await checkPortalState(response, request.session);
+        if (!checked.ok) return checked.outcome;
 
         const read = await readBoundedText(
           response,
