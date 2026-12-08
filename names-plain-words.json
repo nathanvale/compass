@@ -1,1 +1,19 @@
-{ "words": [] }
+{
+  "words": [
+    {
+      "word": "domain",
+      "reason": "Fixed docs/agents/domain.md filename required by setup-matt-pocock-skills.",
+      "approved": "Nathan 2026-12-08 17:49 (docs PR #8)"
+    },
+    {
+      "word": "tracker",
+      "reason": "Fixed docs/agents/issue-tracker.md filename required by setup-matt-pocock-skills.",
+      "approved": "Nathan 2026-12-08 17:49 (docs PR #8)"
+    },
+    {
+      "word": "triage",
+      "reason": "Fixed docs/agents/triage-labels.md filename required by setup-matt-pocock-skills.",
+      "approved": "Nathan 2026-12-08 17:49 (docs PR #8)"
+    }
+  ]
+}
