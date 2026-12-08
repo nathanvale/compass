@@ -10,6 +10,7 @@ const stateDirEnv = "COMPASS_STATE_DIR";
 const requiredFolderMode = 0o700;
 const requiredEntryMode = 0o600;
 const modeMask = 0o777;
+const maxPrivateJsonBytes = 10 * 1024 * 1024;
 
 function fail(reason: string): RuleCheck<never> {
   return { ok: false, reason };
@@ -21,7 +22,7 @@ function readEnvironmentString(
 ): string | undefined {
   if (!Object.hasOwn(environment, key)) return undefined;
   const value = new Map(Object.entries(environment)).get(key);
-  return typeof value === "string" && value.length > 0 ? value : undefined;
+  return typeof value === "string" ? value : undefined;
 }
 
 export function configFolderPath(
@@ -29,7 +30,7 @@ export function configFolderPath(
 ): RuleCheck<string> {
   const override = readEnvironmentString(environment, configDirEnv);
   if (override !== undefined) {
-    if (!isAbsolute(override))
+    if (override.trim().length === 0 || !isAbsolute(override))
       return fail("COMPASS_CONFIG_DIR must be an absolute path.");
     return { ok: true, value: normalize(override) };
   }
@@ -43,21 +44,33 @@ export function configFolderPath(
 
 export function portalFolderPath(
   environment: Readonly<Record<string, string | undefined>>,
-): string {
+): RuleCheck<string> {
   const override = readEnvironmentString(environment, stateDirEnv);
-  if (override !== undefined && isAbsolute(override))
-    return normalize(override);
+  if (override !== undefined) {
+    if (override.trim().length === 0 || !isAbsolute(override))
+      return fail("COMPASS_STATE_DIR must be an absolute path.");
+    return { ok: true, value: normalize(override) };
+  }
   const base = xdgBaseFolder(environment, "state");
-  return base === undefined
-    ? join(tmpdir(), "compass-state")
-    : join(base, "compass");
+  return {
+    ok: true,
+    value:
+      base === undefined
+        ? join(tmpdir(), "compass-state")
+        : join(base, "compass"),
+  };
 }
 
 function readPrivateJson(
   configFolder: string,
   entryName: string,
 ): RuleCheck<unknown> {
-  const folderStat = lstatSync(configFolder, { throwIfNoEntry: false });
+  let folderStat: ReturnType<typeof lstatSync>;
+  try {
+    folderStat = lstatSync(configFolder, { throwIfNoEntry: false });
+  } catch {
+    return fail(`Could not inspect config folder at ${configFolder}.`);
+  }
   if (folderStat === undefined || !folderStat.isDirectory())
     return fail(`Config folder does not exist at ${configFolder}.`);
   const folderMode = folderStat.mode & modeMask;
@@ -66,7 +79,12 @@ function readPrivateJson(
       `Config folder must have mode 0700 (found 0${folderMode.toString(8)}).`,
     );
   const entryPath = join(configFolder, entryName);
-  const entryStat = lstatSync(entryPath, { throwIfNoEntry: false });
+  let entryStat: ReturnType<typeof lstatSync>;
+  try {
+    entryStat = lstatSync(entryPath, { throwIfNoEntry: false });
+  } catch {
+    return fail(`Could not inspect ${entryName} in ${configFolder}.`);
+  }
   if (entryStat === undefined || !entryStat.isFile())
     return fail(`Missing ${entryName} in ${configFolder}.`);
   const entryMode = entryStat.mode & modeMask;
@@ -74,6 +92,8 @@ function readPrivateJson(
     return fail(
       `${entryName} must have mode 0600 (found 0${entryMode.toString(8)}).`,
     );
+  if (entryStat.size > maxPrivateJsonBytes)
+    return fail(`${entryName} exceeds the 10 MiB local JSON size limit.`);
   try {
     const parsed: unknown = JSON.parse(readFileSync(entryPath, "utf8"));
     return { ok: true, value: parsed };

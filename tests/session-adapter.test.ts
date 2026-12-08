@@ -129,7 +129,7 @@ describe("session import, status, and guards", () => {
 
     const cli = buildCli({
       configFolder: { ok: true, value: configDir },
-      stateFolder: join(root, "state"),
+      stateFolder: { ok: true, value: join(root, "state") },
       sessionAdapter,
       probeSession: portalSessionProbe(loopbackFetch),
       readStdin: () => Promise.resolve(`${syntheticCookie}\n`),
@@ -175,7 +175,7 @@ describe("session import, status, and guards", () => {
     chmodSync(join(badFileModeDir, "portal.json"), 0o644);
     const badFileCli = buildCli({
       configFolder: { ok: true, value: badFileModeDir },
-      stateFolder: join(root, "state-1"),
+      stateFolder: { ok: true, value: join(root, "state-1") },
       sessionAdapter,
       probeSession,
       readStdin: () => Promise.resolve(""),
@@ -192,7 +192,7 @@ describe("session import, status, and guards", () => {
     chmodSync(badFolderModeDir, 0o755);
     const badFolderCli = buildCli({
       configFolder: { ok: true, value: badFolderModeDir },
-      stateFolder: join(root, "state-2"),
+      stateFolder: { ok: true, value: join(root, "state-2") },
       sessionAdapter,
       probeSession,
       readStdin: () => Promise.resolve(""),
@@ -210,7 +210,7 @@ describe("session import, status, and guards", () => {
     });
     const httpCli = buildCli({
       configFolder: { ok: true, value: httpOriginDir },
-      stateFolder: join(root, "state-3"),
+      stateFolder: { ok: true, value: join(root, "state-3") },
       sessionAdapter,
       probeSession,
       readStdin: () => Promise.resolve(""),
@@ -224,7 +224,7 @@ describe("session import, status, and guards", () => {
       configFolder: configFolderPath({
         COMPASS_CONFIG_DIR: "relative/config/path",
       }),
-      stateFolder: join(root, "state-4"),
+      stateFolder: { ok: true, value: join(root, "state-4") },
       sessionAdapter,
       probeSession,
       readStdin: () => Promise.resolve(""),
@@ -258,7 +258,7 @@ describe("session import, status, and guards", () => {
 
     const cli = buildCli({
       configFolder: { ok: true, value: configDir },
-      stateFolder: join(root, "state"),
+      stateFolder: { ok: true, value: join(root, "state") },
       sessionAdapter,
       probeSession: portalSessionProbe(loopbackFetch),
       readStdin: () => Promise.resolve(syntheticCookie),
@@ -307,7 +307,7 @@ describe("session refresh and pending", () => {
           refreshMode,
         },
         {
-          "parent-portal": "synthetic-placeholder-entry",
+          "parent-portal": "op://fixture-vault/fixture-item/cookie",
         },
       );
       const sessionAdapter = createMemorySessionAdapter();
@@ -327,7 +327,7 @@ describe("session refresh and pending", () => {
 
       const cli = buildCli({
         configFolder: { ok: true, value: configDir },
-        stateFolder: stateDir,
+        stateFolder: { ok: true, value: stateDir },
         sessionAdapter,
         refreshAdapter: fakeOnePassword,
         probeSession: portalSessionProbe(loopbackFetch),
@@ -378,7 +378,7 @@ describe("session refresh and pending", () => {
         refreshMode: "no-touch",
       },
       {
-        "other-label": "synthetic-placeholder-entry",
+        "other-label": "op://fixture-vault/fixture-item/cookie",
       },
     );
     const loopbackFetch = startLoopbackPortal(() =>
@@ -387,7 +387,7 @@ describe("session refresh and pending", () => {
 
     const missingLabelCli = buildCli({
       configFolder: { ok: true, value: configDir },
-      stateFolder: join(root, "state-1"),
+      stateFolder: { ok: true, value: join(root, "state-1") },
       sessionAdapter: createMemorySessionAdapter(),
       probeSession: portalSessionProbe(loopbackFetch),
       readStdin: () => Promise.resolve(""),
@@ -408,12 +408,12 @@ describe("session refresh and pending", () => {
         refreshMode: "no-touch",
       },
       {
-        "parent-portal": "synthetic-placeholder-entry",
+        "parent-portal": "op://fixture-vault/fixture-item/cookie",
       },
     );
     const liveNoTouchCli = buildCli({
       configFolder: { ok: true, value: liveNoTouchDir },
-      stateFolder: join(root, "state-2"),
+      stateFolder: { ok: true, value: join(root, "state-2") },
       sessionAdapter: createMemorySessionAdapter(),
       refreshAdapter: credentialRefreshAdapter(() => null),
       probeSession: portalSessionProbe(loopbackFetch),
@@ -435,7 +435,7 @@ describe("session refresh and pending", () => {
     }
   });
 
-  test("unconfirmed Keychain write is reported by pending and superseded by next session import", async () => {
+  test("unconfirmed Keychain write is reported by pending and blocks next session import as unresolved", async () => {
     const root = createTempFolder("compass-pending-");
     const configDir = writeSecureConfig(root, {
       kind: "browser-cookie-only",
@@ -448,7 +448,7 @@ describe("session refresh and pending", () => {
 
     const unconfirmedCli = buildCli({
       configFolder: { ok: true, value: configDir },
-      stateFolder: stateDir,
+      stateFolder: { ok: true, value: stateDir },
       sessionAdapter: createMemorySessionAdapter({ failReadBack: true }),
       probeSession: portalSessionProbe(loopbackFetch),
       readStdin: () => Promise.resolve(syntheticCookie),
@@ -463,33 +463,33 @@ describe("session refresh and pending", () => {
     });
 
     const pendingBefore = await runEnvelope(unconfirmedCli, ["pending"]);
+    const expectedUnfinished = [
+      {
+        commandIdentity: "compass.session.import",
+        portalOrigin: exampleOrigin,
+      },
+    ];
     expect(pendingBefore).toMatchObject({
       exitCode: 0,
       causeCode: "SUCCESS_UNCHANGED",
-      data: {
-        unfinished: [
-          {
-            commandIdentity: "compass.session.import",
-            portalOrigin: exampleOrigin,
-          },
-        ],
-      },
+      data: { unfinished: expectedUnfinished },
     });
 
     const healthyCli = buildCli({
       configFolder: { ok: true, value: configDir },
-      stateFolder: stateDir,
+      stateFolder: { ok: true, value: stateDir },
       sessionAdapter: createMemorySessionAdapter(),
       probeSession: portalSessionProbe(loopbackFetch),
       readStdin: () => Promise.resolve(syntheticCookie),
     });
     expect(await runEnvelope(healthyCli, ["session", "import"])).toMatchObject({
-      exitCode: 0,
-      causeCode: "SUCCESS_COMPLETED",
+      exitCode: 3,
+      outcome: "refused",
+      causeCode: "DOMAIN_COMPASS_UNRESOLVED",
     });
     expect(await runEnvelope(healthyCli, ["pending"])).toMatchObject({
       exitCode: 0,
-      data: { unfinished: [] },
+      data: { unfinished: expectedUnfinished },
     });
   });
 });

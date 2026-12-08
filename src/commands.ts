@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ParsedPath, commonCauses } from "agent-cli-kernel";
 import { command, contractFor } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
@@ -46,7 +48,7 @@ export const commands = [status] as const;
 
 type CliSetup = {
   readonly configFolder: RuleCheck<string>;
-  readonly stateFolder: string;
+  readonly stateFolder: RuleCheck<string>;
   readonly probeSession: PortalProbe;
   readonly readStdin: () => Promise<string>;
   readonly sessionAdapter?: SessionAdapter;
@@ -57,7 +59,9 @@ type CliSetup = {
 
 export function buildCli(options: CliSetup) {
   const state = stateAddon({
-    root: options.stateFolder,
+    root: options.stateFolder.ok
+      ? options.stateFolder.value
+      : join(tmpdir(), "compass-state-unavailable"),
     report: "compass.pending",
   });
   const executables: {
@@ -75,6 +79,7 @@ export function buildCli(options: CliSetup) {
     credentialRefreshAdapter(() => executables.onePassword);
   const [sessionStatus, sessionImport, pending] = buildSessionCommands({
     configFolder: options.configFolder,
+    stateFolder: options.stateFolder,
     sessionAdapter,
     probeSession: options.probeSession,
     readStdin: options.readStdin,
@@ -82,6 +87,7 @@ export function buildCli(options: CliSetup) {
   });
   const sessionRefresh = buildSessionRefreshCommands({
     configFolder: options.configFolder,
+    stateFolder: options.stateFolder,
     sessionAdapter,
     refreshAdapter,
     probeSession: options.probeSession,

@@ -59,6 +59,8 @@ describe("opaque boundary types", () => {
 
     for (const invalid of [
       "/Services/FileDownload/../secret",
+      "/Services/FileDownload/a/../b",
+      "/Services/FileDownload/a/..",
       "/Services/FileDownload/..#x",
       "/Services/FileDownload/%2e%2e/secret",
       "/Services/FileDownload/..%2fsecret",
@@ -151,12 +153,27 @@ describe("opaque boundary types", () => {
     ).toBe(false);
 
     const credMap = readCredentialMap({
-      "school-parent": "synthetic-item-label-placeholder",
+      "school-parent": "op://fixture-vault/fixture-item/cookie",
     });
     expect(credMap.ok).toBe(true);
     if (credMap.ok) {
       expect(credMap.value.get("school-parent")).toBe(
-        "synthetic-item-label-placeholder",
+        "op://fixture-vault/fixture-item/cookie",
+      );
+    }
+    for (const invalidEntry of [
+      "synthetic-item-label-placeholder",
+      "op://fixture-vault/fixture-item",
+      "op://fixture-vault//cookie",
+      "op://fixture-vault/fixture-item/section/cookie",
+      "-op://fixture-vault/fixture-item/cookie",
+      "op://fixture-vault/fixture-item/bad cookie",
+      " op://fixture-vault/fixture-item/cookie",
+      "op://fixture-vault/fixture-item/cookie\n",
+      "",
+    ]) {
+      expect(readCredentialMap({ "school-parent": invalidEntry }).ok).toBe(
+        false,
       );
     }
     expect(readCredentialMap([]).ok).toBe(false);

@@ -18,6 +18,7 @@ import { recordSessionAdapter } from "./session-adapter.ts";
 
 type SessionCommandsSetup = {
   readonly configFolder: RuleCheck<string>;
+  readonly stateFolder: RuleCheck<string>;
   readonly sessionAdapter: SessionAdapter;
   readonly probeSession: PortalProbe;
   readonly readStdin: () => Promise<string>;
@@ -34,7 +35,8 @@ type ImportPreparation =
       readonly ok: false;
       readonly causeCode:
         | "DOMAIN_COMPASS_CONFIG_MISSING"
-        | "DOMAIN_COMPASS_SESSION_INPUT_EMPTY";
+        | "DOMAIN_COMPASS_SESSION_INPUT_EMPTY"
+        | "DOMAIN_COMPASS_STATE_UNAVAILABLE";
       readonly message: string;
     };
 
@@ -42,10 +44,22 @@ const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
 const preconditionUnmet =
   "DOMAIN_PRECONDITION_UNMET" satisfies keyof typeof commonCauses;
+const configRepairText =
+  "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
+const configRepairGuidance = {
+  next: { kind: "instruction", text: configRepairText },
+} as const;
 
 async function prepareImport(
   setup: SessionCommandsSetup,
 ): Promise<ImportPreparation> {
+  if (!setup.stateFolder.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      message: setup.stateFolder.reason,
+    };
+  }
   const loaded = readPortalConfigFolder(setup.configFolder);
   if (!loaded.ok) {
     return {
@@ -95,14 +109,8 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
         trigger:
           "Local portal.json is missing, unreadable, has unsafe permissions, or has an invalid Portal origin.",
-        repairAction:
-          "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.",
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.",
-          },
-        },
+        repairAction: configRepairText,
+        guidance: configRepairGuidance,
         independentObservable: "compass.session.status:config-missing",
       }),
       station(portalRefusalMap, {
@@ -256,14 +264,8 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
         trigger:
           "Local portal.json is missing, unreadable, has unsafe permissions, or has an invalid Portal origin.",
-        repairAction:
-          "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.",
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.",
-          },
-        },
+        repairAction: configRepairText,
+        guidance: configRepairGuidance,
         independentObservable: "compass.session.import:config-missing",
       }),
       station(portalRefusalMap, {
@@ -394,7 +396,10 @@ function buildImportCommand(setup: SessionCommandsSetup) {
   });
 }
 
-function buildPendingCommand(state: ReturnType<typeof stateAddon>) {
+function buildPendingCommand(
+  state: ReturnType<typeof stateAddon>,
+  stateFolder: RuleCheck<string>,
+) {
   const identity = "compass.pending";
   return command({
     identity,
@@ -434,6 +439,12 @@ function buildPendingCommand(state: ReturnType<typeof stateAddon>) {
       }),
     ],
     run: async (_input, context) => {
+      if (!stateFolder.ok) {
+        return context.result(
+          { commandIdentity: identity, causeCode: preconditionUnmet },
+          portalRefusalRecord(stateFolder.reason),
+        );
+      }
       const report = state.report();
       if (!report.ok && report.reason !== "missing") {
         return context.result(
@@ -441,24 +452,32 @@ function buildPendingCommand(state: ReturnType<typeof stateAddon>) {
           portalRefusalRecord(`Local state journal is ${report.reason}.`),
         );
       }
-      const unfinished = report.ok
-        ? await Promise.all(
-            report.unfinished.map(async (entry) => {
-              const record = await state.history(entry.operationId);
-              const key = record.ok
-                ? record.history.scope.resources.find(
-                    (item) => item.resource === "portal",
-                  )?.keys[0]
-                : undefined;
-              return {
-                operationId: entry.operationId,
-                commandIdentity: entry.commandIdentity,
-                portalOrigin: key?.startsWith("key:") ? key.slice(4) : null,
-                effects: entry.effects,
-              };
-            }),
-          )
-        : [];
+      const unfinished: Array<{
+        readonly operationId: string;
+        readonly commandIdentity: string;
+        readonly portalOrigin: string | null;
+        readonly effects: readonly string[];
+      }> = [];
+      for (const entry of report.ok ? report.unfinished : []) {
+        const record = await state.history(entry.operationId);
+        if (!record.ok) {
+          return context.result(
+            { commandIdentity: identity, causeCode: preconditionUnmet },
+            portalRefusalRecord(
+              `Local state history for ${entry.operationId} is ${record.reason}.`,
+            ),
+          );
+        }
+        const key = record.history.scope.resources.find(
+          (item) => item.resource === "portal",
+        )?.keys[0];
+        unfinished.push({
+          operationId: entry.operationId,
+          commandIdentity: entry.commandIdentity,
+          portalOrigin: key?.startsWith("key:") ? key.slice(4) : null,
+          effects: entry.effects,
+        });
+      }
       return context.result(
         { commandIdentity: identity, causeCode: succeeded },
         {
@@ -475,6 +494,6 @@ export function buildSessionCommands(setup: SessionCommandsSetup) {
   return [
     buildStatusCommand(setup),
     buildImportCommand(setup),
-    buildPendingCommand(setup.state),
+    buildPendingCommand(setup.state, setup.stateFolder),
   ] as const;
 }

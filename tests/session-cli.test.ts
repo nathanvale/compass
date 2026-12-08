@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { git } from "./support/git-fixture.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 setDefaultTimeout(30_000);
@@ -28,6 +29,23 @@ function createTempFolder(prefix: string): string {
   const folder = testFolder(prefix);
   tempFolders.push(folder);
   return folder;
+}
+
+const compassOriginPattern = /[a-z0-9-]+\.compass\.education/gi;
+const onePasswordUriPattern = /\bop:\/\/[A-Za-z0-9_-]{2,}\/[A-Za-z0-9_-]{2,}/g;
+
+function collectPrivacyViolations(relativePath: string): string[] {
+  const fullPath = join(repoRoot, relativePath);
+  const stat = lstatSync(fullPath, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isFile()) return [];
+  const content = readFileSync(fullPath, "utf8");
+  const originViolations = (content.match(compassOriginPattern) ?? [])
+    .filter((match) => match.toLowerCase() !== "example-vic.compass.education")
+    .map((match) => `${relativePath}: non-example origin ${match}`);
+  const uriViolations = (content.match(onePasswordUriPattern) ?? [])
+    .filter((uri) => uri !== "op://fixture-vault/fixture-item")
+    .map((uri) => `${relativePath}: 1Password URI ${uri}`);
+  return [...originViolations, ...uriViolations];
 }
 
 describe("runtime hygiene and privacy", () => {
@@ -126,41 +144,11 @@ describe("runtime hygiene and privacy", () => {
   });
 
   test("tracked repository files contain zero real Compass school origins or 1Password vault/item URIs", () => {
-    const listed = Bun.spawnSync(["git", "ls-files"], {
-      cwd: repoRoot,
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 10_000,
-    });
-    expect(listed.exitCode).toBe(0);
-    const trackedFiles = listed.stdout
-      .toString()
+    const trackedFiles = git(repoRoot, "ls-files")
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
-
-    const compassOriginPattern = /[a-z0-9-]+\.compass\.education/gi;
-    const onePasswordUriPattern =
-      /\bop:\/\/[A-Za-z0-9_-]{2,}\/[A-Za-z0-9_-]{2,}/g;
-    const violations: string[] = [];
-
-    for (const relativePath of trackedFiles) {
-      const fullPath = join(repoRoot, relativePath);
-      const stat = lstatSync(fullPath, { throwIfNoEntry: false });
-      if (stat === undefined || !stat.isFile()) continue;
-      const content = readFileSync(fullPath, "utf8");
-      const origins = content.match(compassOriginPattern) ?? [];
-      for (const match of origins) {
-        if (match.toLowerCase() !== "example-vic.compass.education") {
-          violations.push(`${relativePath}: non-example origin ${match}`);
-        }
-      }
-      const opUris = content.match(onePasswordUriPattern) ?? [];
-      for (const uri of opUris) {
-        violations.push(`${relativePath}: 1Password URI ${uri}`);
-      }
-    }
-
+    const violations = trackedFiles.flatMap(collectPrivacyViolations);
     expect(violations).toEqual([]);
   });
 });

@@ -9,6 +9,8 @@ type SourceLocator = `compass:v1:${"feed" | "attachment"}:${number}`;
 const inspectSymbol = Symbol.for("nodejs.util.inspect.custom");
 const redactedLabel = "[REDACTED]";
 const controlCharacterPattern = /\p{Cc}/u;
+const whitespacePattern = /\s/;
+const credentialEntryPrefix = "op://";
 
 function fail(reason: string): RuleCheck<never> {
   return { ok: false, reason };
@@ -98,11 +100,14 @@ export class DownloadPath {
     if (typeof raw !== "string")
       return fail("Download path must be a relative Compass download path.");
     const downloadPrefix = "/Services/FileDownload/";
+    const rawPathname = raw.split("?")[0] ?? "";
+    const rawSegments = rawPathname.split("/");
     if (
       !raw.startsWith(downloadPrefix) ||
       raw.startsWith("//") ||
       raw.includes("\\") ||
       raw.includes("#") ||
+      rawSegments.includes("..") ||
       /%2e|%2f|%5c/i.test(raw) ||
       controlCharacterPattern.test(raw)
     )
@@ -258,6 +263,35 @@ export function readPortalConfig(raw: unknown): RuleCheck<PortalConfig> {
   );
 }
 
+export function readCredentialMapItem(
+  raw: unknown,
+  label: string,
+): RuleCheck<string> {
+  if (typeof raw !== "string")
+    return fail(
+      `Credential map entry for ${label} must be an op://<vault>/<item>/<field> reference.`,
+    );
+  if (
+    raw.length === 0 ||
+    raw.startsWith("-") ||
+    whitespacePattern.test(raw) ||
+    controlCharacterPattern.test(raw) ||
+    !raw.startsWith(credentialEntryPrefix)
+  )
+    return fail(
+      `Credential map entry for ${label} must be an op://<vault>/<item>/<field> reference without whitespace or control characters.`,
+    );
+  const segments = raw.slice(credentialEntryPrefix.length).split("/");
+  if (
+    segments.length !== 3 ||
+    segments.some((segment) => segment.length === 0 || segment.startsWith("-"))
+  )
+    return fail(
+      `Credential map entry for ${label} must have 3 non-empty segments (op://<vault>/<item>/<field>).`,
+    );
+  return succeed(raw);
+}
+
 export function readCredentialMap(
   raw: unknown,
 ): RuleCheck<ReadonlyMap<string, string>> {
@@ -267,15 +301,9 @@ export function readCredentialMap(
   for (const [key, value] of Object.entries(raw)) {
     const label = parseCredentialLabel(key);
     if (!label.ok) return label;
-    if (
-      typeof value !== "string" ||
-      value.trim().length === 0 ||
-      controlCharacterPattern.test(value)
-    )
-      return fail(
-        `Credential map entry for ${label.value} must be a non-empty string.`,
-      );
-    map.set(label.value, value.trim());
+    const entry = readCredentialMapItem(value, label.value);
+    if (!entry.ok) return entry;
+    map.set(label.value, entry.value);
   }
   return succeed(map);
 }

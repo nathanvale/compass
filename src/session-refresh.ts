@@ -29,6 +29,7 @@ import { recordSessionAdapter } from "./session-adapter.ts";
 
 type SessionRefreshSetup = {
   readonly configFolder: RuleCheck<string>;
+  readonly stateFolder: RuleCheck<string>;
   readonly sessionAdapter: SessionAdapter;
   readonly refreshAdapter: CredentialRefreshAdapter;
   readonly probeSession: PortalProbe;
@@ -48,6 +49,7 @@ type RefreshPreparation =
         | "DOMAIN_COMPASS_CONFIG_MISSING"
         | "DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE"
         | "DOMAIN_COMPASS_SESSION_EXPIRED"
+        | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
         | "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE";
       readonly message: string;
     };
@@ -60,6 +62,13 @@ async function prepareRefresh(
   programs: ProgramsCapability,
   signal: AbortSignal,
 ): Promise<RefreshPreparation> {
+  if (!setup.stateFolder.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      message: setup.stateFolder.reason,
+    };
+  }
   const loaded = readPortalConfigFolder(setup.configFolder);
   if (!loaded.ok || !setup.configFolder.ok) {
     return {

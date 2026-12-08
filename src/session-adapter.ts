@@ -1,5 +1,6 @@
 import type {
   ParsedPath,
+  ProgramResult,
   ProgramsCapability,
   RecordedEffect,
   StateCapability,
@@ -8,10 +9,15 @@ import type {
 import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import type { PortalOrigin, RefreshMode } from "./rules.ts";
-import { RedactedSession, redactedSessionText } from "./rules.ts";
+import {
+  RedactedSession,
+  readCredentialMapItem,
+  redactedSessionText,
+} from "./rules.ts";
 
 const keychainService = "compass.session";
 const encodedPrefix = "b64:";
+const canonicalBase64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
 const probeTimeoutMilliseconds = 10_000;
 
 export type SessionAdapter = {
@@ -54,19 +60,43 @@ export type PortalRequest = (
   init?: RequestInit,
 ) => Promise<Response>;
 
+function decodeBase64Payload(payload: string): string | null {
+  if (
+    payload.length === 0 ||
+    payload.length % 4 !== 0 ||
+    !canonicalBase64Pattern.test(payload)
+  )
+    return null;
+  const decodedBytes = Buffer.from(payload, "base64");
+  if (decodedBytes.toString("base64") !== payload) return null;
+  return decodedBytes.toString("utf8");
+}
+
 function decodeStoredSession(raw: string): RedactedSession | null {
   const trimmed = raw.trim();
   const decoded = trimmed.startsWith(encodedPrefix)
-    ? Buffer.from(trimmed.slice(encodedPrefix.length), "base64").toString(
-        "utf8",
-      )
+    ? decodeBase64Payload(trimmed.slice(encodedPrefix.length))
     : trimmed;
+  if (decoded === null) return null;
   const parsed = RedactedSession.parse(decoded);
   return parsed.ok ? parsed.value : null;
 }
 
 function encodeStoredSession(session: RedactedSession): string {
   return `${encodedPrefix}${Buffer.from(session.reveal(), "utf8").toString("base64")}`;
+}
+
+function programResultComplete(result: ProgramResult): boolean {
+  const details = programDetails(result);
+  return (
+    result.exitCode === 0 &&
+    result.terminationConfirmed &&
+    !result.outputTruncated &&
+    details !== undefined &&
+    !details.timedOut &&
+    !details.stdoutTruncated &&
+    !details.stderrTruncated
+  );
 }
 
 export function platformSessionAdapter(
@@ -90,14 +120,7 @@ export function platformSessionAdapter(
         outputLimitBytes: 65_536,
         shutdownMilliseconds: 1_000,
       });
-      const details = programDetails(result);
-      if (
-        result.exitCode !== 0 ||
-        !result.terminationConfirmed ||
-        details === undefined ||
-        details.timedOut
-      )
-        return null;
+      if (!programResultComplete(result)) return null;
       return decodeStoredSession(result.stdout);
     },
     async write(origin, session, recorded, programs) {
@@ -113,13 +136,7 @@ export function platformSessionAdapter(
         outputLimitBytes: 4_096,
         shutdownMilliseconds: 1_000,
       });
-      const details = programDetails(result);
-      return (
-        result.exitCode === 0 &&
-        result.terminationConfirmed &&
-        details !== undefined &&
-        !details.timedOut
-      );
+      return programResultComplete(result);
     },
   };
 }
@@ -135,6 +152,16 @@ export function credentialRefreshAdapter(
           "No-touch mode requires ProgramRequest.env support in agent-cli-kernel.",
       };
     }
+    const checkedEntry = readCredentialMapItem(
+      credentialEntry,
+      "credentialEntry",
+    );
+    if (!checkedEntry.ok) {
+      return {
+        ok: false,
+        reason: checkedEntry.reason,
+      };
+    }
     const executable = opExecutable();
     if (executable === null) {
       return {
@@ -144,21 +171,15 @@ export function credentialRefreshAdapter(
     }
     const result = await programs.inspect({
       executable,
-      args: ["read", "--", credentialEntry],
+      args: ["read", "--", checkedEntry.value],
       timeoutMilliseconds: 30_000,
       outputLimitBytes: 65_536,
       shutdownMilliseconds: 1_000,
     });
-    const details = programDetails(result);
-    if (
-      result.exitCode !== 0 ||
-      !result.terminationConfirmed ||
-      details === undefined ||
-      details.timedOut
-    ) {
+    if (!programResultComplete(result)) {
       return {
         ok: false,
-        reason: "1Password did not return a session cookie.",
+        reason: "1Password did not return a complete session cookie.",
       };
     }
     const parsed = RedactedSession.parse(result.stdout);
@@ -241,7 +262,6 @@ export async function recordSessionAdapter(request: {
         resources: [{ resource: "portal", key: request.origin.value }],
       },
       facts: request.facts,
-      supersedeUnresolved: true,
     },
     async (transaction) => {
       await transaction.record(
