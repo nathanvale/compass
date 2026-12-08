@@ -59,6 +59,10 @@ describe("opaque boundary types", () => {
 
     for (const invalid of [
       "/Services/FileDownload/../secret",
+      "/Services/FileDownload/..#x",
+      "/Services/FileDownload/%2e%2e/secret",
+      "/Services/FileDownload/..%2fsecret",
+      "/Services/FileDownload/",
       "https://example-vic.compass.education/Services/FileDownload/a",
       "//example-vic.compass.education/Services/FileDownload/a",
       "/Services/FileDownload/a\\b",

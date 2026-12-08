@@ -97,17 +97,29 @@ export class DownloadPath {
   static readonly parse = (raw: unknown): RuleCheck<DownloadPath> => {
     if (typeof raw !== "string")
       return fail("Download path must be a relative Compass download path.");
+    const downloadPrefix = "/Services/FileDownload/";
     if (
-      !raw.startsWith("/Services/FileDownload/") ||
+      !raw.startsWith(downloadPrefix) ||
       raw.startsWith("//") ||
       raw.includes("\\") ||
+      raw.includes("#") ||
+      /%2e|%2f|%5c/i.test(raw) ||
       controlCharacterPattern.test(raw)
     )
       return fail("Download path must start with /Services/FileDownload/.");
-    const pathOnly = raw.split("?")[0] ?? "";
-    const segments = pathOnly.split("/");
-    if (segments.some((segment) => segment === ".."))
-      return fail("Download path must not contain parent directory segments.");
+    let resolved: URL;
+    try {
+      resolved = new URL(raw, "https://compass.invalid");
+    } catch {
+      return fail("Download path must be a valid relative download path.");
+    }
+    if (
+      resolved.origin !== "https://compass.invalid" ||
+      resolved.hash !== "" ||
+      !resolved.pathname.startsWith(downloadPrefix) ||
+      resolved.pathname.length <= downloadPrefix.length
+    )
+      return fail("Download path must stay within /Services/FileDownload/.");
     return succeed(new DownloadPath(raw));
   };
 }

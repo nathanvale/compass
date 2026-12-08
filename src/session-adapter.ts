@@ -144,7 +144,7 @@ export function credentialRefreshAdapter(
     }
     const result = await programs.inspect({
       executable,
-      args: ["read", credentialEntry],
+      args: ["read", "--", credentialEntry],
       timeoutMilliseconds: 30_000,
       outputLimitBytes: 65_536,
       shutdownMilliseconds: 1_000,
@@ -186,6 +186,7 @@ export function portalSessionProbe(fetchFn: PortalRequest): PortalProbe {
           signal: combined,
         },
       );
+      await response.body?.cancel();
       if (response.status >= 200 && response.status < 300)
         return { kind: "valid" };
       if (
