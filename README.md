@@ -57,10 +57,10 @@ When you use `one-password`, add `1password.json` (mode `0600`) in the same fold
 }
 ```
 
-Lock down both files:
+Lock down both files (omit `1password.json` for `browser-cookie-only`):
 
 ```sh
-chmod 0600 ~/.config/compass/portal.json
+chmod 0600 ~/.config/compass/portal.json ~/.config/compass/1password.json
 ```
 
 ## Commands
