@@ -18,7 +18,7 @@ const maxFeedPages = 50;
 
 type FeedAttachmentKind = "document" | "image" | "unknown";
 
-type FeedAttachment = {
+export type FeedAttachment = {
   readonly attachmentId: number;
   readonly locator: `compass:v1:attachment:${number}`;
   readonly name: string;
@@ -26,7 +26,7 @@ type FeedAttachment = {
   readonly kind: FeedAttachmentKind;
 };
 
-type FeedItem = {
+export type FeedItem = {
   readonly feedItemId: number;
   readonly locator: `compass:v1:feed:${number}`;
   readonly title: string;

@@ -1,5 +1,5 @@
 import type { CauseTable } from "agent-cli-kernel";
-import { commonCauses } from "agent-cli-kernel";
+import { commonCauses, station } from "agent-cli-kernel";
 import type { PortalConfig } from "./rules.ts";
 
 const nextRefusalRow = {
@@ -29,10 +29,16 @@ export const portalRefusalMap = {
   DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_INPUT_EMPTY: nextRefusalRow,
   DOMAIN_COMPASS_WINDOW_INVALID: nextRefusalRow,
+  DOMAIN_COMPASS_PATH_REFUSED: nextRefusalRow,
   DOMAIN_COMPASS_HELD: handoffRefusalRow,
   DOMAIN_COMPASS_UNRESOLVED: handoffRefusalRow,
   DOMAIN_COMPASS_STATE_UNAVAILABLE: handoffRefusalRow,
   DOMAIN_COMPASS_SESSION_UNCONFIRMED: {
+    ...handoffRefusalRow,
+    outcome: "failed",
+    transactionState: "unknown",
+  },
+  DOMAIN_COMPASS_PARTIAL_DOWNLOAD: {
     ...handoffRefusalRow,
     outcome: "failed",
     transactionState: "unknown",
@@ -131,5 +137,207 @@ export function portalReadRefusal(
       effects: noActionRecord,
       retryDelayMilliseconds: 2_000,
     },
+  };
+}
+
+const downloadRetryBounds = {
+  kind: "bounded",
+  minimumMilliseconds: 1_000,
+  maximumMilliseconds: 30_000,
+} as const;
+
+export function buildPortalDownloadRules<
+  const Identity extends string,
+>(options: {
+  readonly identity: Identity;
+  readonly pathRefusedTrigger: string;
+  readonly pathRefusedRepair: string;
+  readonly unavailableRepair: string;
+  readonly heldRepair: string;
+  readonly partialTrigger: string;
+  readonly partialReason: string;
+  readonly partialRepair: string;
+}) {
+  const { identity } = options;
+  const configRepair =
+    "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
+  const sessionMissingRepair =
+    "Run compass session import to store a Session cookie in Keychain.";
+  const sessionExpiredRefreshRepair =
+    "Run compass session refresh to renew the expired Session.";
+  const sessionExpiredImportRepair =
+    "Sign in to the Portal in a browser and pipe the active cookie into compass session import.";
+  const stateUnavailableRepair =
+    "Check the local state folder permissions and disk space, then retry.";
+
+  return [
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+      trigger: options.pathRefusedTrigger,
+      repairAction: options.pathRefusedRepair,
+      guidance: {
+        next: { kind: "instruction", text: options.pathRefusedRepair },
+      },
+      independentObservable: `${identity}:path-refused`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
+      trigger:
+        "Local portal.json is missing, unreadable, has unsafe permissions, or has an invalid Portal origin.",
+      repairAction: configRepair,
+      guidance: { next: { kind: "instruction", text: configRepair } },
+      independentObservable: `${identity}:config-missing`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_SESSION_MISSING",
+      trigger: "No Session cookie is stored in Keychain for this Portal.",
+      repairAction: sessionMissingRepair,
+      guidance: {
+        next: { kind: "command", command: "compass.session.import", args: [] },
+      },
+      independentObservable: `${identity}:session-missing`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
+      trigger:
+        "The stored Session cookie for a 1Password-backed Portal was rejected by the Portal.",
+      repairAction: sessionExpiredRefreshRepair,
+      guidance: {
+        next: { kind: "command", command: "compass.session.refresh", args: [] },
+      },
+      independentObservable: `${identity}:session-expired`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT",
+      trigger:
+        "The stored Session cookie for a browser-cookie-only Portal was rejected by the Portal.",
+      repairAction: sessionExpiredImportRepair,
+      guidance: {
+        next: { kind: "instruction", text: sessionExpiredImportRepair },
+      },
+      independentObservable: `${identity}:session-expired-import`,
+    }),
+    station(portalRefusalMap, {
+      commandIdentity: identity,
+      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+      trigger:
+        "The Portal could not be reached, timed out, returned an error, or exceeded the response limit.",
+      repairAction: options.unavailableRepair,
+      guidance: { next: { kind: "retry" } },
+      retryDelayPolicy: downloadRetryBounds,
+      reachability: "required",
+      unreachableRationale: null,
+      independentObservable: `${identity}:portal-unavailable`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_HELD",
+      trigger: "Another operation for this Portal is already running.",
+      repairAction: options.heldRepair,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason: "Another operation for this Portal is running.",
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:held`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_UNRESOLVED",
+      trigger: "An earlier operation for this Portal did not finish.",
+      repairAction: portalRefusalText,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason: "An earlier operation for this Portal did not finish.",
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:unresolved`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      trigger: "The local state journal could not start a transaction.",
+      repairAction: stateUnavailableRepair,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason: "The local state journal could not start a transaction.",
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:state-unavailable`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
+      trigger: options.partialTrigger,
+      repairAction: options.partialRepair,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason: options.partialReason,
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:partial-download`,
+    }),
+  ] as const;
+}
+
+export function portalStateRequest(
+  command: string,
+  portalOrigin: string,
+  facts: Readonly<Record<string, string>>,
+) {
+  return {
+    command,
+    scope: {
+      resources: [{ resource: "portal", key: portalOrigin }],
+    },
+    facts: { portalOrigin, ...facts },
+    supersedeUnresolved: true,
+  } as const;
+}
+
+export function portalStateRefusal(
+  kind: string,
+  subject: string,
+  heldRepair: string,
+) {
+  const stateUnavailableRepair =
+    "Check the local state folder permissions and disk space, then retry.";
+  if (kind === "held-lock") {
+    return {
+      causeCode: "DOMAIN_COMPASS_HELD" as const,
+      record: portalRefusalRecord(`${subject}: ${kind}.`, heldRepair),
+    };
+  }
+  if (kind === "unresolved-case") {
+    return {
+      causeCode: "DOMAIN_COMPASS_UNRESOLVED" as const,
+      record: portalRefusalRecord(`${subject}: ${kind}.`, portalRefusalText),
+    };
+  }
+  return {
+    causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE" as const,
+    record: portalRefusalRecord(`${subject}: ${kind}.`, stateUnavailableRepair),
   };
 }
