@@ -8,7 +8,7 @@ import type {
 } from "agent-cli-kernel";
 import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import type { PortalOrigin, RefreshMode } from "./rules.ts";
+import type { PortalOrigin, RefreshMode, RuleCheck } from "./rules.ts";
 import {
   RedactedSession,
   readCredentialMapItem,
@@ -21,6 +21,7 @@ const canonicalBase64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
 const probeTimeoutMilliseconds = 10_000;
 
 export type SessionAdapter = {
+  readonly checkWriteReady?: () => RuleCheck<true>;
   readonly read: (
     origin: PortalOrigin,
     programs: ProgramsCapability,
@@ -103,6 +104,15 @@ export function platformSessionAdapter(
   securityExecutable: () => ParsedPath | null,
 ): SessionAdapter {
   return {
+    checkWriteReady() {
+      if (securityExecutable() === null) {
+        return {
+          ok: false,
+          reason: "macOS security executable was not found on PATH",
+        };
+      }
+      return { ok: true, value: true };
+    },
     async read(origin, programs) {
       const executable = securityExecutable();
       if (executable === null) return null;
@@ -254,6 +264,14 @@ export async function recordSessionAdapter(request: {
   readonly sessionAdapter: SessionAdapter;
   readonly programs: ProgramsCapability;
 }): Promise<SessionRecordOutcome> {
+  const writeReady = request.sessionAdapter.checkWriteReady?.();
+  if (writeReady !== undefined && !writeReady.ok) {
+    return {
+      kind: "refused",
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      reason: writeReady.reason,
+    };
+  }
   const outcome = await request.state.transaction(
     request.stateCapability,
     {

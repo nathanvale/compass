@@ -24,6 +24,7 @@ export const portalRefusalMap = {
   DOMAIN_COMPASS_CONFIG_MISSING: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_MISSING: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_EXPIRED: nextRefusalRow,
+  DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT: nextRefusalRow,
   DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_INPUT_EMPTY: nextRefusalRow,
   DOMAIN_COMPASS_HELD: handoffRefusalRow,
@@ -75,9 +76,19 @@ export const portalActionStep = {
 export const portalRefusalText =
   "Run compass pending to see the unfinished operation, then inspect local Keychain custody before retrying.";
 
-export function portalRefusalRecord(message: string) {
+export function formatPortalRefusalText(
+  message: string,
+  repairAction: string,
+): string {
+  const trimmedMessage = message.trimEnd();
+  if (/\bRepair:\s*/.test(trimmedMessage)) return trimmedMessage;
+  const cleanedRepair = repairAction.replace(/^Repair:\s*/i, "").trim();
+  return `${trimmedMessage}\nRepair: ${cleanedRepair}`;
+}
+
+export function portalRefusalRecord(message: string, repairAction: string) {
   return {
-    message,
+    message: formatPortalRefusalText(message, repairAction),
     data: null,
     effects: noActionRecord,
   } as const;

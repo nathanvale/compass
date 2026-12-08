@@ -141,13 +141,13 @@ describe("runtime hygiene and privacy", () => {
     expect(child.stderr.toString()).toContain(
       "DOMAIN_COMPASS_SESSION_INPUT_EMPTY",
     );
+    expect(child.stderr.toString()).toContain("Repair:");
   });
 
   test("tracked repository files contain zero real Compass school origins or 1Password vault/item URIs", () => {
-    const trackedFiles = git(repoRoot, "ls-files")
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
+    const trackedFiles = git(repoRoot, "ls-files", "-z")
+      .split("\0")
+      .filter((entry) => entry.length > 0);
     const violations = trackedFiles.flatMap(collectPrivacyViolations);
     expect(violations).toEqual([]);
   });

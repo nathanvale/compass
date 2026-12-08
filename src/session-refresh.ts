@@ -6,6 +6,7 @@ import {
   readPortalConfigFolder,
 } from "./portal-config.ts";
 import {
+  formatPortalRefusalText,
   noActionRecord,
   noActionRequest,
   portalActionStep,
@@ -52,10 +53,23 @@ type RefreshPreparation =
         | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
         | "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE";
       readonly message: string;
+      readonly repairAction: string;
     };
 
 const identity = "compass.session.refresh";
 const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
+const configRepairText =
+  "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
+const credentialsUnavailableRepairText =
+  "Check 1password.json and 1Password access, or run compass session import.";
+const refreshExpiredRepairText =
+  "Sign in to the Portal in a browser and update the 1Password entry or run compass session import.";
+const refreshUnavailableRepairText =
+  "Retry compass session refresh once the Portal is reachable.";
+const refreshHeldRepairText =
+  "Wait for the active Session operation to finish, then run compass session refresh again.";
+const stateUnavailableRepairText =
+  "Check the local state folder permissions and disk space, then retry.";
 
 async function prepareRefresh(
   setup: SessionRefreshSetup,
@@ -67,6 +81,7 @@ async function prepareRefresh(
       ok: false,
       causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
       message: setup.stateFolder.reason,
+      repairAction: stateUnavailableRepairText,
     };
   }
   const loaded = readPortalConfigFolder(setup.configFolder);
@@ -75,6 +90,7 @@ async function prepareRefresh(
       ok: false,
       causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
       message: loaded.ok ? "Missing config folder." : loaded.reason,
+      repairAction: configRepairText,
     };
   }
   if (loaded.value.kind !== "one-password") {
@@ -83,6 +99,7 @@ async function prepareRefresh(
       causeCode: "DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE",
       message:
         "Portal config uses browser-cookie-only mode; 1Password refresh is not configured.",
+      repairAction: credentialsUnavailableRepairText,
     };
   }
   const entry = readCredentialMapLabel(
@@ -94,6 +111,7 @@ async function prepareRefresh(
       ok: false,
       causeCode: "DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE",
       message: entry.reason,
+      repairAction: credentialsUnavailableRepairText,
     };
   }
   const credential = await setup.refreshAdapter({
@@ -107,6 +125,7 @@ async function prepareRefresh(
       ok: false,
       causeCode: "DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE",
       message: credential.reason,
+      repairAction: credentialsUnavailableRepairText,
     };
   }
   const probe = await setup.probeSession(
@@ -119,6 +138,7 @@ async function prepareRefresh(
       ok: false,
       causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
       message: `Refreshed Session for ${loaded.value.portalOrigin.value} was rejected by the Portal.`,
+      repairAction: refreshExpiredRepairText,
     };
   }
   if (probe.kind === "unavailable") {
@@ -126,6 +146,7 @@ async function prepareRefresh(
       ok: false,
       causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
       message: probe.reason,
+      repairAction: refreshUnavailableRepairText,
     };
   }
   return {
@@ -166,12 +187,11 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
         trigger:
           "Local portal.json is missing, unreadable, has unsafe permissions, or has an invalid Portal origin.",
-        repairAction:
-          "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.",
+        repairAction: configRepairText,
         guidance: {
           next: {
             kind: "instruction",
-            text: "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.",
+            text: configRepairText,
           },
         },
         independentObservable: "compass.session.refresh:config-missing",
@@ -182,8 +202,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         causeCode: "DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE",
         trigger:
           "1Password refresh is not configured, the Credential label is missing from 1password.json, or 1Password could not supply a Session.",
-        repairAction:
-          "Check 1password.json and 1Password access, or run compass session import.",
+        repairAction: credentialsUnavailableRepairText,
         guidance: {
           next: {
             kind: "command",
@@ -200,8 +219,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
         trigger:
           "The Session returned by 1Password was rejected by the Portal.",
-        repairAction:
-          "Sign in to the Portal in a browser and update the 1Password entry or run compass session import.",
+        repairAction: refreshExpiredRepairText,
         guidance: {
           next: {
             kind: "command",
@@ -215,8 +233,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         commandIdentity: identity,
         causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
         trigger: "The Portal could not be reached to verify the Session.",
-        repairAction:
-          "Retry compass session refresh once the Portal is reachable.",
+        repairAction: refreshUnavailableRepairText,
         guidance: { next: { kind: "retry" } },
         retryDelayPolicy: {
           kind: "bounded",
@@ -232,8 +249,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_HELD",
         trigger: "Another Session change for this Portal is already running.",
-        repairAction:
-          "Wait for the active Session operation to finish, then run compass session refresh again.",
+        repairAction: refreshHeldRepairText,
         guidance: {
           handoff: {
             owner: "human",
@@ -263,8 +279,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
         trigger: "The local state journal could not start a transaction.",
-        repairAction:
-          "Check the local state folder permissions and disk space, then retry.",
+        repairAction: stateUnavailableRepairText,
         guidance: {
           handoff: {
             owner: "human",
@@ -304,7 +319,10 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
               causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
             },
             {
-              message: prepared.message,
+              message: formatPortalRefusalText(
+                prepared.message,
+                prepared.repairAction,
+              ),
               data: null,
               effects: noActionRecord,
               retryDelayMilliseconds: 2_000,
@@ -313,7 +331,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         }
         return context.result(
           { commandIdentity: identity, causeCode: prepared.causeCode },
-          portalRefusalRecord(prepared.message),
+          portalRefusalRecord(prepared.message, prepared.repairAction),
         );
       }
       const { origin, refreshMode, session } = prepared;
@@ -328,9 +346,18 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         programs: context.programs,
       });
       if (stored.kind === "refused") {
+        const repairAction =
+          stored.causeCode === "DOMAIN_COMPASS_HELD"
+            ? refreshHeldRepairText
+            : stored.causeCode === "DOMAIN_COMPASS_UNRESOLVED"
+              ? portalRefusalText
+              : stateUnavailableRepairText;
         return context.result(
           { commandIdentity: identity, causeCode: stored.causeCode },
-          portalRefusalRecord(`Session was not refreshed: ${stored.reason}.`),
+          portalRefusalRecord(
+            `Session was not refreshed: ${stored.reason}.`,
+            repairAction,
+          ),
         );
       }
       if (stored.kind === "unconfirmed") {
@@ -340,7 +367,10 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
             causeCode: "DOMAIN_COMPASS_SESSION_UNCONFIRMED",
           },
           {
-            message: `Refreshed Session storage could not be confirmed for ${origin.value}.`,
+            message: formatPortalRefusalText(
+              `Refreshed Session storage could not be confirmed for ${origin.value}.`,
+              portalRefusalText,
+            ),
             data: null,
             transaction: stored.proof,
           },

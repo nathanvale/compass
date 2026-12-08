@@ -3,6 +3,7 @@ import { changing, command, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import { readPortalConfigFolder } from "./portal-config.ts";
 import {
+  formatPortalRefusalText,
   noActionRecord,
   noActionRequest,
   portalActionStep,
@@ -15,6 +16,7 @@ import type { PortalOrigin, RuleCheck } from "./rules.ts";
 import { RedactedSession } from "./rules.ts";
 import type { PortalProbe, SessionAdapter } from "./session-adapter.ts";
 import { recordSessionAdapter } from "./session-adapter.ts";
+import { buildSessionCheckCommand } from "./session-check.ts";
 
 type SessionCommandsSetup = {
   readonly configFolder: RuleCheck<string>;
@@ -38,17 +40,30 @@ type ImportPreparation =
         | "DOMAIN_COMPASS_SESSION_INPUT_EMPTY"
         | "DOMAIN_COMPASS_STATE_UNAVAILABLE";
       readonly message: string;
+      readonly repairAction: string;
     };
 
 const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
-const preconditionUnmet =
-  "DOMAIN_PRECONDITION_UNMET" satisfies keyof typeof commonCauses;
 const configRepairText =
   "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
 const configRepairGuidance = {
   next: { kind: "instruction", text: configRepairText },
 } as const;
+const sessionMissingRepairText =
+  "Run compass session import to store a Session cookie in Keychain.";
+const sessionExpiredRefreshRepairText =
+  "Run compass session refresh to renew the expired Session.";
+const sessionExpiredImportRepairText =
+  "Sign in to the Portal in a browser and pipe the active cookie into compass session import.";
+const statusUnavailableRepairText =
+  "Retry compass session status once the Portal is reachable.";
+const emptyStdinRepairText =
+  "Pipe a non-empty Session cookie into compass session import on stdin.";
+const importHeldRepairText =
+  "Wait for the active Session operation to finish, then run compass session import again.";
+const stateUnavailableRepairText =
+  "Check the local state folder permissions and disk space, then retry.";
 
 async function prepareImport(
   setup: SessionCommandsSetup,
@@ -58,6 +73,7 @@ async function prepareImport(
       ok: false,
       causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
       message: setup.stateFolder.reason,
+      repairAction: stateUnavailableRepairText,
     };
   }
   const loaded = readPortalConfigFolder(setup.configFolder);
@@ -66,6 +82,7 @@ async function prepareImport(
       ok: false,
       causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
       message: loaded.reason,
+      repairAction: configRepairText,
     };
   }
   const rawCookie = await setup.readStdin();
@@ -75,6 +92,7 @@ async function prepareImport(
       ok: false,
       causeCode: "DOMAIN_COMPASS_SESSION_INPUT_EMPTY",
       message: parsedSession.reason,
+      repairAction: emptyStdinRepairText,
     };
   }
   return {
@@ -118,8 +136,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_SESSION_MISSING",
         trigger: "No Session cookie is stored in Keychain for this Portal.",
-        repairAction:
-          "Run compass session import to store a Session cookie in Keychain.",
+        repairAction: sessionMissingRepairText,
         guidance: {
           next: {
             kind: "command",
@@ -133,9 +150,9 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         ...portalRuleWords,
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
-        trigger: "The stored Session cookie was rejected by the Portal.",
-        repairAction:
-          "Run compass session refresh to renew the expired Session.",
+        trigger:
+          "The stored Session cookie for a 1Password-backed Portal was rejected by the Portal.",
+        repairAction: sessionExpiredRefreshRepairText,
         guidance: {
           next: {
             kind: "command",
@@ -146,11 +163,25 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         independentObservable: "compass.session.status:session-expired",
       }),
       station(portalRefusalMap, {
+        ...portalRuleWords,
+        commandIdentity: identity,
+        causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT",
+        trigger:
+          "The stored Session cookie for a browser-cookie-only Portal was rejected by the Portal.",
+        repairAction: sessionExpiredImportRepairText,
+        guidance: {
+          next: {
+            kind: "instruction",
+            text: sessionExpiredImportRepairText,
+          },
+        },
+        independentObservable: "compass.session.status:session-expired-import",
+      }),
+      station(portalRefusalMap, {
         commandIdentity: identity,
         causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
         trigger: "The Portal could not be reached or returned a server error.",
-        repairAction:
-          "Retry compass session status once the Portal is reachable.",
+        repairAction: statusUnavailableRepairText,
         guidance: { next: { kind: "retry" } },
         retryDelayPolicy: {
           kind: "bounded",
@@ -170,7 +201,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
             commandIdentity: identity,
             causeCode: "DOMAIN_COMPASS_CONFIG_MISSING",
           },
-          portalRefusalRecord(loaded.reason),
+          portalRefusalRecord(loaded.reason, configRepairText),
         );
       }
       const session = await setup.sessionAdapter.read(
@@ -185,6 +216,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
           },
           portalRefusalRecord(
             `No Session is stored in Keychain for ${loaded.value.portalOrigin.value}.`,
+            sessionMissingRepairText,
           ),
         );
       }
@@ -194,6 +226,18 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         context.signal,
       );
       if (probe.kind === "expired") {
+        if (loaded.value.kind === "browser-cookie-only") {
+          return context.result(
+            {
+              commandIdentity: identity,
+              causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT",
+            },
+            portalRefusalRecord(
+              `Stored Session for ${loaded.value.portalOrigin.value} is expired.`,
+              sessionExpiredImportRepairText,
+            ),
+          );
+        }
         return context.result(
           {
             commandIdentity: identity,
@@ -201,6 +245,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
           },
           portalRefusalRecord(
             `Stored Session for ${loaded.value.portalOrigin.value} is expired.`,
+            sessionExpiredRefreshRepairText,
           ),
         );
       }
@@ -211,7 +256,10 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
             causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
           },
           {
-            message: probe.reason,
+            message: formatPortalRefusalText(
+              probe.reason,
+              statusUnavailableRepairText,
+            ),
             data: null,
             effects: noActionRecord,
             retryDelayMilliseconds: 2_000,
@@ -273,12 +321,11 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_SESSION_INPUT_EMPTY",
         trigger: "Stdin did not provide a valid Session cookie.",
-        repairAction:
-          "Pipe a non-empty Session cookie into compass session import on stdin.",
+        repairAction: emptyStdinRepairText,
         guidance: {
           next: {
             kind: "instruction",
-            text: "Pipe a non-empty Session cookie into compass session import on stdin.",
+            text: emptyStdinRepairText,
           },
         },
         independentObservable: "compass.session.import:empty-stdin",
@@ -288,8 +335,7 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_HELD",
         trigger: "Another Session change for this Portal is already running.",
-        repairAction:
-          "Wait for the active Session operation to finish, then run compass session import again.",
+        repairAction: importHeldRepairText,
         guidance: {
           handoff: {
             owner: "human",
@@ -319,8 +365,7 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
         trigger: "The local state journal could not start a transaction.",
-        repairAction:
-          "Check the local state folder permissions and disk space, then retry.",
+        repairAction: stateUnavailableRepairText,
         guidance: {
           handoff: {
             owner: "human",
@@ -351,7 +396,7 @@ function buildImportCommand(setup: SessionCommandsSetup) {
       if (!prepared.ok) {
         return context.result(
           { commandIdentity: identity, causeCode: prepared.causeCode },
-          portalRefusalRecord(prepared.message),
+          portalRefusalRecord(prepared.message, prepared.repairAction),
         );
       }
       const { origin, session } = prepared;
@@ -366,9 +411,18 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         programs: context.programs,
       });
       if (stored.kind === "refused") {
+        const repairAction =
+          stored.causeCode === "DOMAIN_COMPASS_HELD"
+            ? importHeldRepairText
+            : stored.causeCode === "DOMAIN_COMPASS_UNRESOLVED"
+              ? portalRefusalText
+              : stateUnavailableRepairText;
         return context.result(
           { commandIdentity: identity, causeCode: stored.causeCode },
-          portalRefusalRecord(`Session was not stored: ${stored.reason}.`),
+          portalRefusalRecord(
+            `Session was not stored: ${stored.reason}.`,
+            repairAction,
+          ),
         );
       }
       if (stored.kind === "unconfirmed") {
@@ -378,7 +432,10 @@ function buildImportCommand(setup: SessionCommandsSetup) {
             causeCode: "DOMAIN_COMPASS_SESSION_UNCONFIRMED",
           },
           {
-            message: `Session storage could not be confirmed for ${origin.value}.`,
+            message: formatPortalRefusalText(
+              `Session storage could not be confirmed for ${origin.value}.`,
+              portalRefusalText,
+            ),
             data: null,
             transaction: stored.proof,
           },
@@ -396,104 +453,10 @@ function buildImportCommand(setup: SessionCommandsSetup) {
   });
 }
 
-function buildPendingCommand(
-  state: ReturnType<typeof stateAddon>,
-  stateFolder: RuleCheck<string>,
-) {
-  const identity = "compass.pending";
-  return command({
-    identity,
-    route: ["pending"],
-    summary: "List unfinished changing operations recorded in local state.",
-    input: noActionRequest,
-    capabilities: {},
-    stations: [
-      station(portalRefusalMap, {
-        ...portalRuleWords,
-        commandIdentity: identity,
-        causeCode: succeeded,
-        trigger: "The local state journal was read.",
-        repairAction: null,
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: "Inspect any unfinished operation before running a changing command for that Portal again.",
-          },
-        },
-        independentObservable: "compass.pending:read",
-      }),
-      station(portalRefusalMap, {
-        ...portalRuleWords,
-        commandIdentity: identity,
-        causeCode: preconditionUnmet,
-        trigger: "The local state journal is unreadable or corrupt.",
-        repairAction:
-          "Inspect the local state folder permissions and contents, then run compass pending again.",
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: "Repair the local state folder, then run compass pending again.",
-          },
-        },
-        independentObservable: "compass.pending:unreadable",
-      }),
-    ],
-    run: async (_input, context) => {
-      if (!stateFolder.ok) {
-        return context.result(
-          { commandIdentity: identity, causeCode: preconditionUnmet },
-          portalRefusalRecord(stateFolder.reason),
-        );
-      }
-      const report = state.report();
-      if (!report.ok && report.reason !== "missing") {
-        return context.result(
-          { commandIdentity: identity, causeCode: preconditionUnmet },
-          portalRefusalRecord(`Local state journal is ${report.reason}.`),
-        );
-      }
-      const unfinished: Array<{
-        readonly operationId: string;
-        readonly commandIdentity: string;
-        readonly portalOrigin: string | null;
-        readonly effects: readonly string[];
-      }> = [];
-      for (const entry of report.ok ? report.unfinished : []) {
-        const record = await state.history(entry.operationId);
-        if (!record.ok) {
-          return context.result(
-            { commandIdentity: identity, causeCode: preconditionUnmet },
-            portalRefusalRecord(
-              `Local state history for ${entry.operationId} is ${record.reason}.`,
-            ),
-          );
-        }
-        const key = record.history.scope.resources.find(
-          (item) => item.resource === "portal",
-        )?.keys[0];
-        unfinished.push({
-          operationId: entry.operationId,
-          commandIdentity: entry.commandIdentity,
-          portalOrigin: key?.startsWith("key:") ? key.slice(4) : null,
-          effects: entry.effects,
-        });
-      }
-      return context.result(
-        { commandIdentity: identity, causeCode: succeeded },
-        {
-          message: `${String(unfinished.length)} unfinished operations.`,
-          data: { unfinished },
-          effects: noActionRecord,
-        },
-      );
-    },
-  });
-}
-
 export function buildSessionCommands(setup: SessionCommandsSetup) {
   return [
     buildStatusCommand(setup),
     buildImportCommand(setup),
-    buildPendingCommand(setup.state, setup.stateFolder),
+    buildSessionCheckCommand(setup.state, setup.stateFolder),
   ] as const;
 }

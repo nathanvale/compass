@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  formatPortalRefusalText,
+  portalRefusalRecord,
+} from "../src/portal-refusal.ts";
+import {
   AlertId,
   AttachmentId,
   DownloadPath,
@@ -25,10 +29,23 @@ describe("opaque boundary types", () => {
       );
     }
 
+    const withTrailingSlash = PortalOrigin.parse(
+      "https://example-vic.compass.education/",
+    );
+    expect(withTrailingSlash.ok).toBe(true);
+    if (withTrailingSlash.ok) {
+      expect(withTrailingSlash.value.value).toBe(
+        "https://example-vic.compass.education",
+      );
+    }
+
     for (const invalid of [
       "http://example-vic.compass.education",
       "http://127.0.0.1:8080",
       "https://example-vic.compass.education/login",
+      "https://example-vic.compass.education/login/..",
+      "https://example-vic.compass.education?",
+      "https://example-vic.compass.education#",
       "https://example-vic.compass.education/?a=1",
       "https://example-vic.compass.education/#frag",
       "https://user:pass@example-vic.compass.education",
@@ -176,6 +193,34 @@ describe("opaque boundary types", () => {
         false,
       );
     }
+    expect(
+      readCredentialMap({
+        "school-parent": "op://fixture-vault/fixture-item/cookie",
+        " school-parent ": "op://fixture-vault/fixture-item/other",
+      }).ok,
+    ).toBe(false);
     expect(readCredentialMap([]).ok).toBe(false);
+  });
+
+  test("formatPortalRefusalText appends Repair once and avoids double Repair prefixes", () => {
+    expect(
+      formatPortalRefusalText("Missing config.", "Create portal.json."),
+    ).toBe("Missing config.\nRepair: Create portal.json.");
+    expect(
+      formatPortalRefusalText(
+        "Missing config.\nRepair: Already included.",
+        "Create portal.json.",
+      ),
+    ).toBe("Missing config.\nRepair: Already included.");
+    expect(
+      formatPortalRefusalText(
+        "Missing config. Repair: Inline repair.",
+        "Create portal.json.",
+      ),
+    ).toBe("Missing config. Repair: Inline repair.");
+    expect(
+      portalRefusalRecord("Missing config.", "Repair: Create portal.json.")
+        .message,
+    ).toBe("Missing config.\nRepair: Create portal.json.");
   });
 });

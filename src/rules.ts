@@ -42,6 +42,24 @@ function parsePositiveInteger(raw: unknown, label: string): RuleCheck<number> {
   return fail(`${label} must be a positive safe integer.`);
 }
 
+function hasRawOriginExtras(trimmed: string): boolean {
+  if (trimmed.includes("?") || trimmed.includes("#") || trimmed.includes("\\"))
+    return true;
+  const schemeSplit = trimmed.indexOf("://");
+  if (schemeSplit <= 0) return false;
+  const afterScheme = trimmed.slice(schemeSplit + 3);
+  const slashIndex = afterScheme.indexOf("/");
+  return slashIndex !== -1 && slashIndex !== afterScheme.length - 1;
+}
+
+function hasParsedOriginExtras(parsed: URL): boolean {
+  return (
+    (parsed.pathname !== "/" && parsed.pathname.length > 0) ||
+    parsed.search.length > 0 ||
+    parsed.hash.length > 0
+  );
+}
+
 export class PortalOrigin {
   readonly #origin: string;
   readonly value: string;
@@ -63,6 +81,8 @@ export class PortalOrigin {
     const trimmed = raw.trim();
     if (trimmed.length === 0)
       return fail("Portal origin must be a non-empty HTTPS origin.");
+    if (hasRawOriginExtras(trimmed))
+      return fail("Portal origin must not include a path, query, or fragment.");
     let parsed: URL;
     try {
       parsed = new URL(trimmed);
@@ -73,11 +93,7 @@ export class PortalOrigin {
       return fail("Portal origin must use the https protocol.");
     if (parsed.username.length > 0 || parsed.password.length > 0)
       return fail("Portal origin must not include credentials.");
-    if (
-      (parsed.pathname !== "/" && parsed.pathname.length > 0) ||
-      parsed.search.length > 0 ||
-      parsed.hash.length > 0
-    )
+    if (hasParsedOriginExtras(parsed))
       return fail("Portal origin must not include a path, query, or fragment.");
     return succeed(new PortalOrigin(parsed.origin));
   };
@@ -301,6 +317,10 @@ export function readCredentialMap(
   for (const [key, value] of Object.entries(raw)) {
     const label = parseCredentialLabel(key);
     if (!label.ok) return label;
+    if (map.has(label.value))
+      return fail(
+        `Duplicate credential label ${label.value} in credential map.`,
+      );
     const entry = readCredentialMapItem(value, label.value);
     if (!entry.ok) return entry;
     map.set(label.value, entry.value);
