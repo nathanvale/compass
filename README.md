@@ -27,6 +27,7 @@ Create a private configuration directory outside this repository with mode `0700
 
 ```sh
 mkdir -m 0700 -p ~/.config/compass
+chmod 0700 ~/.config/compass
 ```
 
 Write `portal.json` for browser cookie import only:
@@ -65,22 +66,22 @@ chmod 0600 ~/.config/compass/portal.json ~/.config/compass/1password.json
 
 ## Commands
 
-Every command supports human output by default and structured output with `--json`.
+Run commands from the repository root with `bun run start -- <command>`. Every command supports human output by default and structured output with `--json`.
 
 Read-only commands write zero files to disk and acquire zero state locks:
 
-- `compass status` reports that the command-line tool runs.
-- `compass pending` lists unfinished changing operations recorded in local state.
-- `compass session status` checks local Portal configuration and Keychain Session validity without printing secrets.
-- `compass feed list` lists recent Feed items with plain text, raw HTML, priority, read state, and versioned `compass:v1:` Source locators. Supports `--limit <n>`, `--since <iso>`, and `--until <iso>` (half-open `[since, until)` Window).
-- `compass alert list` lists active Portal Alerts.
+- `bun run start -- status` reports that the command-line tool runs.
+- `bun run start -- pending` lists unfinished changing operations recorded in local state.
+- `bun run start -- session status` checks local Portal configuration and Keychain Session validity without printing secrets.
+- `bun run start -- feed list` lists recent Feed items (default `--limit 10`, plus optional `--since <iso>` and `--until <iso>` for a half-open `[since, until)` Window). Default human output prints titles, timestamps, text excerpts, and attachment counts; pass `--json` for raw HTML, priority, read state, and versioned `compass:v1:` Source locators.
+- `bun run start -- alert list` lists active Portal Alerts.
 
 Changing commands record operations through the kernel state add-on:
 
-- `compass session import` reads a Session cookie from standard input and stores it in macOS Keychain.
-- `compass session refresh` renews a Session through 1Password Touch ID mode and stores it in macOS Keychain. (Live No-touch mode awaits `ProgramRequest.env` in `agent-cli-kernel`.)
-- `compass attachment download` downloads one Attachment atomically and idempotently by `--attachment-id`, validated `--path` under `/Services/FileDownload/`, and `--out-dir`.
-- `compass feed download` downloads all Attachments for matched Feed items sequentially into `<out-dir>/<feedItemId>/<attachmentId>-<safe-name>`, skipping files already present and reporting any partial failures.
+- `bun run start -- session import` reads a Session cookie from standard input and stores it in macOS Keychain.
+- `bun run start -- session refresh` reads the stored Session cookie from 1Password in Touch ID mode, verifies it against the Portal, and stores it in macOS Keychain. Update the 1Password field first if the Portal cookie has expired. (Live No-touch mode awaits `ProgramRequest.env` in `agent-cli-kernel`.)
+- `bun run start -- attachment download` downloads one Attachment atomically and idempotently by `--attachment-id`, validated `--path` under `/Services/FileDownload/`, and `--out-dir`.
+- `bun run start -- feed download` downloads all Attachments for matched Feed items (default `--limit 10`, plus optional `--since <iso>` and `--until <iso>`) sequentially into `<out-dir>/<feedItemId>/<attachmentId>-<safe-name>`, skipping files already present and reporting any partial failures.
 
 ## Public boundary
 
@@ -90,8 +91,8 @@ Keep your real Portal origin, Credential map, and Session cookies outside this r
 
 These files define the application, its vocabulary, and its agent setup:
 
-- `src/cli.ts` wires commands, runtime dependencies, and kernel add-ons into `contractFor` and `runProcess`.
-- `src/commands.ts` registers all 9 commands.
+- `src/cli.ts` wires runtime dependencies and calls `buildCli` and `runProcess`.
+- `src/commands.ts` registers all 9 commands, declares `installedAddons`, and builds the contract with `contractFor`.
 - `GLOSSARY.md` defines the canonical domain terms enforced by `bun run check:names`.
 - `CODING_STANDARDS.md` holds the repository coding standards and gate rules.
 - `docs/agents/` configures the GitHub issue tracker, triage labels, and domain documentation rules.
