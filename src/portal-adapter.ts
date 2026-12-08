@@ -1,0 +1,209 @@
+import type { PortalOrigin, RedactedSession } from "./rules.ts";
+import { redactedSessionText } from "./rules.ts";
+import type { PortalRequest } from "./session-adapter.ts";
+
+const portalJsonLimitBytes = 10 * 1024 * 1024;
+const defaultPortalTimeoutMilliseconds = 15_000;
+
+type PortalJsonOutcome =
+  | { readonly kind: "ok"; readonly body: unknown }
+  | { readonly kind: "expired" }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+type PortalJsonRequest = {
+  readonly origin: PortalOrigin;
+  readonly path: string;
+  readonly session: RedactedSession;
+  readonly body: unknown;
+  readonly signal: AbortSignal;
+};
+
+export type PortalAdapter = {
+  readonly requestJson: (
+    request: PortalJsonRequest,
+  ) => Promise<PortalJsonOutcome>;
+};
+
+type PortalAdapterSetup = {
+  readonly fetchFn: PortalRequest;
+  readonly timeoutMilliseconds?: number;
+  readonly maxJsonBytes?: number;
+};
+
+type BoundedReadResult =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false; readonly reason: string };
+
+function abortReason(
+  timeoutSignal: AbortSignal,
+  callerSignal: AbortSignal,
+): string {
+  if (timeoutSignal.aborted) return "Portal request timed out.";
+  if (callerSignal.aborted)
+    return "Portal request was cancelled before completion.";
+  return "Portal could not be reached.";
+}
+
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  combinedSignal: AbortSignal,
+  timeoutSignal: AbortSignal,
+  callerSignal: AbortSignal,
+): Promise<BoundedReadResult> {
+  if (response.body === null) return { ok: true, text: "" };
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let finished = false;
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => undefined);
+  };
+  combinedSignal.addEventListener("abort", onAbort, { once: true });
+  try {
+    if (combinedSignal.aborted) {
+      await reader.cancel().catch(() => undefined);
+      return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
+    }
+    while (true) {
+      const step = await reader.read();
+      if (combinedSignal.aborted) {
+        return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
+      }
+      if (step.done) {
+        finished = true;
+        break;
+      }
+      const chunk: unknown = step.value;
+      if (!(chunk instanceof Uint8Array)) {
+        await reader.cancel().catch(() => undefined);
+        finished = true;
+        return {
+          ok: false,
+          reason: "Portal returned a non-binary response stream.",
+        };
+      }
+      totalBytes += chunk.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        finished = true;
+        return {
+          ok: false,
+          reason: "Portal response exceeded the 10 MiB JSON limit.",
+        };
+      }
+      chunks.push(chunk);
+    }
+    if (combinedSignal.aborted) {
+      return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
+    }
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(
+        Buffer.concat(chunks),
+      );
+      return { ok: true, text };
+    } catch {
+      return { ok: false, reason: "Portal response contained invalid UTF-8." };
+    }
+  } finally {
+    combinedSignal.removeEventListener("abort", onAbort);
+    if (!finished) {
+      await reader.cancel().catch(() => undefined);
+    }
+    reader.releaseLock();
+  }
+}
+
+function isExpiredStatus(status: number): boolean {
+  return status === 401 || status === 403 || (status >= 300 && status < 400);
+}
+
+export function portalAdapter(setup: PortalAdapterSetup): PortalAdapter {
+  const timeoutMilliseconds =
+    setup.timeoutMilliseconds ?? defaultPortalTimeoutMilliseconds;
+  const maxJsonBytes = setup.maxJsonBytes ?? portalJsonLimitBytes;
+
+  return {
+    async requestJson(request): Promise<PortalJsonOutcome> {
+      const timeoutController = new AbortController();
+      const timer = setTimeout(() => {
+        timeoutController.abort(new Error("Portal request timed out."));
+      }, timeoutMilliseconds);
+      const combinedSignal = AbortSignal.any([
+        request.signal,
+        timeoutController.signal,
+      ]);
+
+      try {
+        const response = await setup.fetchFn(
+          `${request.origin.value}${request.path}`,
+          {
+            method: "POST",
+            headers: {
+              Cookie: request.session.reveal(),
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(request.body),
+            redirect: "manual",
+            signal: combinedSignal,
+          },
+        );
+
+        if (isExpiredStatus(response.status)) {
+          await response.body?.cancel().catch(() => undefined);
+          return { kind: "expired" };
+        }
+        if (response.status < 200 || response.status >= 300) {
+          await response.body?.cancel().catch(() => undefined);
+          return {
+            kind: "unavailable",
+            reason: redactedSessionText(
+              `Portal responded with HTTP ${String(response.status)}.`,
+              request.session,
+            ),
+          };
+        }
+
+        const read = await readBoundedText(
+          response,
+          maxJsonBytes,
+          combinedSignal,
+          timeoutController.signal,
+          request.signal,
+        );
+        if (!read.ok) {
+          return {
+            kind: "unavailable",
+            reason: redactedSessionText(read.reason, request.session),
+          };
+        }
+
+        try {
+          const parsed: unknown = JSON.parse(read.text);
+          return { kind: "ok", body: parsed };
+        } catch {
+          return {
+            kind: "unavailable",
+            reason: redactedSessionText(
+              "Portal returned malformed JSON.",
+              request.session,
+            ),
+          };
+        }
+      } catch {
+        const message = timeoutController.signal.aborted
+          ? "Portal request timed out."
+          : request.signal.aborted
+            ? "Portal request was cancelled before completion."
+            : "Portal could not be reached.";
+        return {
+          kind: "unavailable",
+          reason: redactedSessionText(message, request.session),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}

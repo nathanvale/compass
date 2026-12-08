@@ -1,5 +1,6 @@
 import { runProcess } from "agent-cli-kernel";
 import { buildCli } from "./commands.ts";
+import { portalAdapter } from "./portal-adapter.ts";
 import { configFolderPath, portalFolderPath } from "./portal-config.ts";
 import { portalSessionProbe } from "./session-adapter.ts";
 
@@ -12,6 +13,7 @@ if (import.meta.main) {
     configFolder: configFolderPath(process.env),
     stateFolder: portalFolderPath(process.env),
     probeSession: portalSessionProbe(fetch),
+    portal: portalAdapter({ fetchFn: fetch }),
     readStdin: readStdinText,
   });
   await runProcess(contract, setup)(process.argv.slice(2));

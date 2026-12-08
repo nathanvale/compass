@@ -1,0 +1,83 @@
+export const threePageFixture = [
+  [
+    {
+      id: 105,
+      title: "After Window",
+      content: "<p>Too new</p>",
+      createdTimestamp: "2026-12-06T12:00:00Z",
+      userName: "Principal",
+      priority: false,
+      isRead: false,
+      tags: ["General"],
+      attachments: [],
+    },
+    {
+      id: 104,
+      title: "At Exact Until",
+      content: "<p>Excluded by half-open upper bound</p>",
+      createdTimestamp: "2026-12-05T00:00:00Z",
+      userName: "Office",
+      priority: false,
+      isRead: true,
+      tags: [],
+      attachments: [],
+    },
+  ],
+  [
+    {
+      id: 103,
+      title: "Swim Carnival",
+      content:
+        "<p>Bring <b>bathers</b> &amp; towel.<br/>Starts&nbsp;at 9&#39;am &ndash; pool.</p><script>alert(1)</script>",
+      createdTimestamp: "2026-12-04T09:30:00Z",
+      userName: "Sport Coordinator",
+      priority: true,
+      isRead: false,
+      tags: ["Sport", { name: "Year 4" }],
+      attachments: [
+        {
+          id: 501,
+          name: "Permission Slip.pdf",
+          path: "/Services/FileDownload/FileRequestHandler?FileDownloadType=2&file=501",
+          type: 2,
+        },
+        {
+          id: 502,
+          name: "Pool Map.png",
+          path: "/Services/FileDownload/FileRequestHandler?FileDownloadType=1&file=502",
+          type: 1,
+        },
+        {
+          id: 503,
+          name: "Extra.bin",
+          path: "/Services/FileDownload/FileRequestHandler?FileDownloadType=9&file=503",
+          type: 9,
+        },
+      ],
+    },
+    {
+      id: 102,
+      title: "At Exact Since",
+      content: "<div>Included by half-open lower bound</div>",
+      createdTimestamp: "2026-12-02T00:00:00Z",
+      userName: "Class Teacher",
+      priority: false,
+      isRead: true,
+      tags: ["Class"],
+      attachments: [],
+    },
+  ],
+  [
+    {
+      id: 101,
+      title: "Before Window",
+      content: "<p>Older than since</p>",
+      createdTimestamp: "2026-12-01T23:59:59Z",
+      userName: "Office",
+      priority: false,
+      isRead: true,
+      tags: [],
+      attachments: [],
+    },
+  ],
+] as const;
