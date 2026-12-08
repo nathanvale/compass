@@ -87,7 +87,7 @@ export default tseslint.config(
     rootDir: import.meta.dirname,
     srcDir: "src",
     testDirs: ["tests"],
-    addons: [],
+    addons: ["state", "programs"],
     plugin: repository,
   }),
   {

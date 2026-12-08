@@ -1,21 +1,26 @@
-import type { commonCauses } from "agent-cli-kernel";
-import { command } from "agent-cli-kernel";
-
-const noInput = {
-  arguments: [],
-  options: [],
-  constraints: [],
-  deadlineSupported: false,
-  additionalArguments: false,
-  additionalOptions: false,
-} as const;
-
-const noEffects = {
-  completed: [],
-  remaining: [],
-  uncertain: [],
-  inventoryComplete: true,
-} as const;
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ParsedPath, commonCauses } from "agent-cli-kernel";
+import { command, contractFor } from "agent-cli-kernel";
+import { programsAddon } from "agent-cli-kernel/addons/programs";
+import { stateAddon } from "agent-cli-kernel/addons/state";
+import {
+  noActionRecord,
+  noActionRequest,
+  portalRefusalMap,
+} from "./portal-refusal.ts";
+import type { RuleCheck } from "./rules.ts";
+import type {
+  CredentialRefreshAdapter,
+  PortalProbe,
+  SessionAdapter,
+} from "./session-adapter.ts";
+import {
+  credentialRefreshAdapter,
+  platformSessionAdapter,
+} from "./session-adapter.ts";
+import { buildSessionCommands } from "./session-commands.ts";
+import { buildSessionRefreshCommands } from "./session-refresh.ts";
 
 const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 
@@ -23,7 +28,7 @@ const status = command({
   identity: "compass.status",
   route: ["status"],
   summary: "Report that this command-line tool runs.",
-  input: noInput,
+  input: noActionRequest,
   capabilities: {},
   run: (_input, context) =>
     context.result(
@@ -34,9 +39,84 @@ const status = command({
       {
         message: "The command-line tool runs.",
         data: { ready: true },
-        effects: noEffects,
+        effects: noActionRecord,
       },
     ),
 });
 
 export const commands = [status] as const;
+
+type CliSetup = {
+  readonly configFolder: RuleCheck<string>;
+  readonly stateFolder: RuleCheck<string>;
+  readonly probeSession: PortalProbe;
+  readonly readStdin: () => Promise<string>;
+  readonly sessionAdapter?: SessionAdapter;
+  readonly refreshAdapter?: CredentialRefreshAdapter;
+  readonly securityExecutable?: string | null;
+  readonly onePasswordExecutable?: string | null;
+};
+
+export function buildCli(options: CliSetup) {
+  const state = stateAddon({
+    root: options.stateFolder.ok
+      ? options.stateFolder.value
+      : join(tmpdir(), "compass-state-unavailable"),
+    report: "compass.pending",
+  });
+  const executables: {
+    security: ParsedPath | null;
+    onePassword: ParsedPath | null;
+  } = {
+    security: null,
+    onePassword: null,
+  };
+  const sessionAdapter =
+    options.sessionAdapter ??
+    platformSessionAdapter(() => executables.security);
+  const refreshAdapter =
+    options.refreshAdapter ??
+    credentialRefreshAdapter(() => executables.onePassword);
+  const [sessionStatus, sessionImport, pending] = buildSessionCommands({
+    configFolder: options.configFolder,
+    stateFolder: options.stateFolder,
+    sessionAdapter,
+    probeSession: options.probeSession,
+    readStdin: options.readStdin,
+    state,
+  });
+  const sessionRefresh = buildSessionRefreshCommands({
+    configFolder: options.configFolder,
+    stateFolder: options.stateFolder,
+    sessionAdapter,
+    refreshAdapter,
+    probeSession: options.probeSession,
+    state,
+  });
+  const contract = contractFor({
+    cli: "compass",
+    commands: [status, sessionStatus, sessionImport, sessionRefresh, pending],
+    causes: portalRefusalMap,
+    state: state.descriptor,
+    installedAddons: ["state", "programs"],
+  });
+  const rawSecurity =
+    options.securityExecutable === undefined
+      ? Bun.which("security")
+      : options.securityExecutable;
+  const rawOnePassword =
+    options.onePasswordExecutable === undefined
+      ? Bun.which("op")
+      : options.onePasswordExecutable;
+  executables.security =
+    rawSecurity === null ? null : contract.boundary.path(rawSecurity);
+  executables.onePassword =
+    rawOnePassword === null ? null : contract.boundary.path(rawOnePassword);
+  return {
+    contract,
+    setup: {
+      addons: { programs: programsAddon() },
+      emergencyRecord: state.emergencyRecord,
+    },
+  };
+}
