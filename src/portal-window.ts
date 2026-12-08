@@ -31,19 +31,28 @@ function succeed<T>(value: T): RuleCheck<T> {
   return { ok: true, value };
 }
 
+function isSafeCodePoint(codePoint: number): boolean {
+  return (
+    Number.isInteger(codePoint) &&
+    codePoint > 0 &&
+    codePoint <= 0x10ffff &&
+    (codePoint < 0xd800 || codePoint > 0xdfff)
+  );
+}
+
 function decodeHtmlEntity(entity: string): string {
   const lower = entity.toLowerCase();
   const named = htmlNamedEntities.get(lower);
   if (named !== undefined) return named;
-  if (lower.startsWith("#x")) {
-    const codePoint = Number.parseInt(lower.slice(2), 16);
-    if (Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff)
-      return String.fromCodePoint(codePoint);
+  const hexMatch = /^#x([0-9a-f]+)$/.exec(lower);
+  if (hexMatch !== null) {
+    const codePoint = Number.parseInt(hexMatch[1] ?? "", 16);
+    if (isSafeCodePoint(codePoint)) return String.fromCodePoint(codePoint);
   }
-  if (lower.startsWith("#")) {
-    const codePoint = Number.parseInt(lower.slice(1), 10);
-    if (Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff)
-      return String.fromCodePoint(codePoint);
+  const decMatch = /^#([0-9]+)$/.exec(lower);
+  if (decMatch !== null) {
+    const codePoint = Number.parseInt(decMatch[1] ?? "", 10);
+    if (isSafeCodePoint(codePoint)) return String.fromCodePoint(codePoint);
   }
   return `&${entity};`;
 }

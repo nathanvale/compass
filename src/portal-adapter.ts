@@ -34,10 +34,22 @@ type BoundedReadResult =
   | { readonly ok: true; readonly text: string }
   | { readonly ok: false; readonly reason: string };
 
+function abortReason(
+  timeoutSignal: AbortSignal,
+  callerSignal: AbortSignal,
+): string {
+  if (timeoutSignal.aborted) return "Portal request timed out.";
+  if (callerSignal.aborted)
+    return "Portal request was cancelled before completion.";
+  return "Portal could not be reached.";
+}
+
 async function readBoundedText(
   response: Response,
   maxBytes: number,
-  signal: AbortSignal,
+  combinedSignal: AbortSignal,
+  timeoutSignal: AbortSignal,
+  callerSignal: AbortSignal,
 ): Promise<BoundedReadResult> {
   if (response.body === null) return { ok: true, text: "" };
   const reader = response.body.getReader();
@@ -47,14 +59,17 @@ async function readBoundedText(
   const onAbort = (): void => {
     void reader.cancel().catch(() => undefined);
   };
-  signal.addEventListener("abort", onAbort, { once: true });
+  combinedSignal.addEventListener("abort", onAbort, { once: true });
   try {
-    if (signal.aborted) {
+    if (combinedSignal.aborted) {
       await reader.cancel().catch(() => undefined);
-      return { ok: false, reason: "Portal request timed out." };
+      return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
     }
     while (true) {
       const step = await reader.read();
+      if (combinedSignal.aborted) {
+        return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
+      }
       if (step.done) {
         finished = true;
         break;
@@ -79,9 +94,12 @@ async function readBoundedText(
       }
       chunks.push(chunk);
     }
+    if (combinedSignal.aborted) {
+      return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
+    }
     return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    combinedSignal.removeEventListener("abort", onAbort);
     if (!finished) {
       await reader.cancel().catch(() => undefined);
     }
@@ -144,6 +162,8 @@ export function portalAdapter(setup: PortalAdapterSetup): PortalAdapter {
           response,
           maxJsonBytes,
           combinedSignal,
+          timeoutController.signal,
+          request.signal,
         );
         if (!read.ok) {
           return {

@@ -372,4 +372,95 @@ describe("compass alert list and bounded portal client", () => {
       causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
     });
   });
+
+  test("aborts mid-body 200 OK stream stalls as TRANSIENT_COMPASS_PORTAL_UNAVAILABLE", async () => {
+    const stalled = setupAlertCli({
+      portalJson: {
+        kind: "browser-cookie-only",
+        portalOrigin: exampleOrigin,
+      },
+      timeoutMilliseconds: 80,
+      handler: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"d":[]}'));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    const stalledResult = await runFullEnvelope(stalled.cli, [
+      "alert",
+      "list",
+      "--json",
+    ]);
+    expect(stalledResult.result).toMatchObject({
+      exitCode: 75,
+      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+    });
+    expect(stalledResult.message).toContain("timed out");
+  });
+
+  test("preserves malformed numeric entities and paginates past pinned old priority items", async () => {
+    const { readFeedText } = await import("../src/portal-window.ts");
+    expect(readFeedText("&#39abc; &#x27zz; &#0; &#55296; &#39;")).toBe(
+      "&#39abc; &#x27zz; &#0; &#55296; '",
+    );
+    const pages = [
+      [
+        {
+          feedItemId: 901,
+          title: "Pinned 2027 Calendar",
+          itemContent: "<p>Pinned</p>",
+          createdTimestamp: "2026-10-08T04:00:00Z",
+          isPriority: true,
+        },
+        {
+          feedItemId: 902,
+          title: "Newer Notice",
+          itemContent: "<p>After until</p>",
+          createdTimestamp: "2026-12-09T00:00:00Z",
+          isPriority: false,
+        },
+      ],
+      [
+        {
+          feedItemId: 903,
+          title: "Page 2 Match",
+          itemContent: "<p>Inside window</p>",
+          createdTimestamp: "2026-12-05T00:00:00Z",
+          isPriority: false,
+        },
+      ],
+    ];
+    const fixture = setupAlertCli({
+      portalJson: {
+        kind: "browser-cookie-only",
+        portalOrigin: exampleOrigin,
+      },
+      handler: async (request) => {
+        const body: unknown = JSON.parse(await request.text());
+        const start: unknown =
+          typeof body === "object" && body !== null
+            ? Reflect.get(body, "start")
+            : 0;
+        const page = start === 0 ? (pages[0] ?? []) : (pages[1] ?? []);
+        return Response.json({ d: page });
+      },
+    });
+    const out = await runEnvelope(fixture.cli, [
+      "feed",
+      "list",
+      "--since",
+      "2026-12-01T00:00:00Z",
+      "--until",
+      "2026-12-08T00:00:00Z",
+      "--json",
+    ]);
+    expect(out).toMatchObject({
+      exitCode: 0,
+      data: { count: 1, items: [{ feedItemId: 903 }] },
+    });
+  });
 });

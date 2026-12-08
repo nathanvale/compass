@@ -178,7 +178,12 @@ function parseAttachments(raw: unknown): RuleCheck<readonly FeedAttachment[]> {
 }
 
 function parseFeedPriority(raw: unknown): "normal" | "high" {
-  const value = readPortalRecord(raw, ["priority", "Priority"]);
+  const value = readPortalRecord(raw, [
+    "isPriority",
+    "IsPriority",
+    "priority",
+    "Priority",
+  ]);
   return value === true || value === "high" || value === 1 ? "high" : "normal";
 }
 
@@ -199,6 +204,8 @@ function parseFeedItem(
   const titleResult = readPortalText(raw, ["title", "Title"]);
   if (!titleResult.ok) return titleResult;
   const htmlResult = readPortalText(raw, [
+    "itemContent",
+    "ItemContent",
     "content",
     "Content",
     "bodyHtml",
@@ -206,6 +213,8 @@ function parseFeedItem(
   ]);
   if (!htmlResult.ok) return htmlResult;
   const authorResult = readPortalText(raw, [
+    "createdUserName",
+    "CreatedUserName",
     "authorName",
     "AuthorName",
     "userName",
@@ -288,7 +297,11 @@ function collectFeedPage(
     if (seenIds.has(parsed.value.item.feedItemId)) continue;
     seenIds.add(parsed.value.item.feedItemId);
     addedOnPage += 1;
-    if (window.sinceMs !== null && parsed.value.occurredMs < window.sinceMs) {
+    if (
+      window.sinceMs !== null &&
+      parsed.value.item.priority === "normal" &&
+      parsed.value.occurredMs < window.sinceMs
+    ) {
       passedSince = true;
     }
     if (checkFeedWindow(parsed.value.occurredMs, window)) {
