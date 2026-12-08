@@ -145,11 +145,14 @@ function parseAttachment(
     "present",
   );
   if (!nameResult.ok) return nameResult;
+  const safePath = redactedSessionText(pathResult.value.value, session);
+  if (safePath !== pathResult.value.value)
+    return fail("Attachment download path contained a session secret.");
   return succeed({
     attachmentId: idResult.value.value,
     locator: `compass:v1:attachment:${idResult.value.value}`,
     name: redactedSessionText(nameResult.value, session),
-    path: pathResult.value.value,
+    path: safePath,
     kind: parseAttachmentKind(raw),
   });
 }
@@ -374,6 +377,20 @@ export async function readPortalFeed(request: {
   };
 }
 
+function evaluatePageStop(
+  itemCount: number,
+  addedOnPage: number,
+  passedSince: boolean,
+  start: number,
+  total: number | null,
+): "continue" | "stop" | "incomplete" {
+  const noProgress = itemCount === 0 || addedOnPage === 0;
+  if (noProgress && total !== null && start < total) return "incomplete";
+  const reachedTotal = total !== null && start >= total;
+  if (noProgress || passedSince || reachedTotal) return "stop";
+  return "continue";
+}
+
 export async function readFeedItems(request: {
   readonly portal: PortalAdapter;
   readonly origin: PortalOrigin;
@@ -416,13 +433,20 @@ export async function readFeedItems(request: {
       };
     }
     start += listed.items.length;
-    const reachedTotal = listed.total !== null && start >= listed.total;
-    if (
-      listed.items.length === 0 ||
-      step.passedSince ||
-      step.addedOnPage === 0 ||
-      reachedTotal
-    ) {
+    const stopState = evaluatePageStop(
+      listed.items.length,
+      step.addedOnPage,
+      step.passedSince,
+      start,
+      listed.total,
+    );
+    if (stopState === "incomplete") {
+      return {
+        kind: "unavailable",
+        reason: "Portal feed stopped before reaching the reported total.",
+      };
+    }
+    if (stopState === "stop") {
       stoppedNaturally = true;
       break;
     }

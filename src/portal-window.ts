@@ -1,7 +1,7 @@
 import type { RuleCheck } from "./rules.ts";
 
 const isoTimestampPattern =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 const excerptLimit = 120;
 
 const htmlNamedEntities: ReadonlyMap<string, string> = new Map([
@@ -57,6 +57,26 @@ function decodeHtmlEntity(entity: string): string {
   return `&${entity};`;
 }
 
+function stripHtmlTags(input: string): string {
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < input.length) {
+    const open = input.indexOf("<", cursor);
+    if (open === -1) {
+      parts.push(input.slice(cursor));
+      break;
+    }
+    const close = input.indexOf(">", open + 1);
+    if (close === -1) {
+      parts.push(input.slice(cursor));
+      break;
+    }
+    if (open > cursor) parts.push(input.slice(cursor, open));
+    cursor = close + 1;
+  }
+  return parts.join("");
+}
+
 export function readFeedText(html: string): string {
   const withoutHidden = html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
@@ -64,7 +84,7 @@ export function readFeedText(html: string): string {
   const withBreaks = withoutHidden
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote)>/gi, "\n");
-  const withoutTags = withBreaks.replace(/<[^>]*>/g, "");
+  const withoutTags = stripHtmlTags(withBreaks);
   const decoded = withoutTags.replace(
     /&([a-zA-Z0-9#]+);/g,
     (_match, entity: string) => decodeHtmlEntity(entity),

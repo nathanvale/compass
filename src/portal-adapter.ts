@@ -97,7 +97,14 @@ async function readBoundedText(
     if (combinedSignal.aborted) {
       return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
     }
-    return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(
+        Buffer.concat(chunks),
+      );
+      return { ok: true, text };
+    } catch {
+      return { ok: false, reason: "Portal response contained invalid UTF-8." };
+    }
   } finally {
     combinedSignal.removeEventListener("abort", onAbort);
     if (!finished) {
