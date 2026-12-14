@@ -92,7 +92,10 @@ describe("runtime hygiene and privacy", () => {
       },
     );
 
-    expect(child.exitCode).toBe(3);
+    expect(
+      child.exitCode,
+      `${child.stderr.toString()}${child.stdout.toString()}`,
+    ).toBe(3);
     expect(child.stderr.toString()).toBe("");
     const parsed: unknown = JSON.parse(child.stdout.toString());
     expect(parsed).toMatchObject({
@@ -136,7 +139,10 @@ describe("runtime hygiene and privacy", () => {
       },
     );
 
-    expect(child.exitCode).toBe(3);
+    expect(
+      child.exitCode,
+      `${child.stderr.toString()}${child.stdout.toString()}`,
+    ).toBe(3);
     expect(child.stdout.toString()).toBe("");
     expect(child.stderr.toString()).toContain(
       "DOMAIN_COMPASS_SESSION_INPUT_EMPTY",

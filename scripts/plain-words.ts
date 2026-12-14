@@ -8,6 +8,7 @@ import {
 } from "./glossary.ts";
 import { listedEntries } from "./glossary-ownership.ts";
 import type { PathItem } from "./name-moves.ts";
+import { splitWords } from "./surface-match.ts";
 
 export const plainWordsFile = "names-plain-words.json";
 
@@ -29,18 +30,12 @@ export type NameWords = {
 };
 
 const patchPrefix = "tests/planted-faults/patches/";
+const faultRecordPrefix = "tests/planted-faults/fault-records/";
+const adrPrefix = "docs/adr/";
 const leadingDatePrefix = /^(\d{4})-(\d{2})-(\d{2})-(?=[^.])/;
 const glossaryNote = /\([^()]*\)/g;
 
-export function splitWords(text: string): string[] {
-  return text
-    .normalize("NFC")
-    .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1 $2")
-    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1 $2")
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word !== "");
-}
+export { splitWords };
 
 function isCalendarDate(year: number, month: number, day: number): boolean {
   if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return false;
@@ -62,9 +57,16 @@ function stripDatePrefix(segment: string): string {
 }
 
 function stripFilePrefix(path: string, segment: string): string {
-  if (path.startsWith(patchPrefix) && segment.endsWith(".patch")) {
+  if (
+    (path.startsWith(patchPrefix) && segment.endsWith(".patch")) ||
+    (path.startsWith(faultRecordPrefix) && segment.endsWith(".json"))
+  ) {
     const withoutCommit = segment.replace(/^[0-9a-f]{7,40}-/, "");
     if (withoutCommit !== segment) return withoutCommit;
+  }
+  if (path.startsWith(adrPrefix) && segment.endsWith(".md")) {
+    const withoutNumber = segment.replace(/^\d{4}-/, "");
+    if (withoutNumber !== segment) return withoutNumber;
   }
   return stripDatePrefix(segment);
 }
@@ -297,6 +299,10 @@ function isPlantedFaultPatch(path: string, isFile: boolean): boolean {
   return isFile && path.startsWith(patchPrefix) && path.endsWith(".patch");
 }
 
+function isPlantedFaultRecord(path: string, isFile: boolean): boolean {
+  return isFile && path.startsWith(faultRecordPrefix) && path.endsWith(".json");
+}
+
 function isExportedDeclaration({ declaration }: PublicDeclaration): boolean {
   return !declaration.includes(".");
 }
@@ -315,7 +321,7 @@ export function unknownPathProblems(
       ),
   );
   return items.flatMap(({ path, isFile }) =>
-    isPlantedFaultPatch(path, isFile)
+    isPlantedFaultPatch(path, isFile) || isPlantedFaultRecord(path, isFile)
       ? []
       : unknownWordsOf(
           words,

@@ -51,11 +51,17 @@ describe("verify-cli end-to-end smoke proof", () => {
     };
 
     const help = spawnCli(["--help"], env, root);
-    expect(help.exitCode).toBe(0);
+    expect(
+      help.exitCode,
+      `${help.stderr.toString()}${help.stdout.toString()}`,
+    ).toBe(0);
     expect(help.stdout.toString()).toContain("compass");
 
     const discover = spawnCli(["--discover", "--json"], env, root);
-    expect(discover.exitCode).toBe(0);
+    expect(
+      discover.exitCode,
+      `${discover.stderr.toString()}${discover.stdout.toString()}`,
+    ).toBe(0);
     const discovered = parseJsonObject(discover.stdout.toString());
     const availablePaths = Array.isArray(discovered.availablePaths)
       ? discovered.availablePaths
@@ -76,7 +82,10 @@ describe("verify-cli end-to-end smoke proof", () => {
     }
 
     const status = spawnCli(["status", "--json"], env, root);
-    expect(status.exitCode).toBe(0);
+    expect(
+      status.exitCode,
+      `${status.stderr.toString()}${status.stdout.toString()}`,
+    ).toBe(0);
     expect(parseJsonObject(status.stdout.toString())).toMatchObject({
       result: {
         commandIdentity: "compass.status",
@@ -86,7 +95,10 @@ describe("verify-cli end-to-end smoke proof", () => {
     });
 
     const pending = spawnCli(["pending", "--json"], env, root);
-    expect(pending.exitCode).toBe(0);
+    expect(
+      pending.exitCode,
+      `${pending.stderr.toString()}${pending.stdout.toString()}`,
+    ).toBe(0);
     expect(parseJsonObject(pending.stdout.toString())).toMatchObject({
       result: {
         commandIdentity: "compass.pending",
@@ -134,7 +146,10 @@ describe("verify-cli end-to-end smoke proof", () => {
 
     for (const invocation of configMissingInvocations) {
       const ran = spawnCli(invocation.argv, env, root);
-      expect(ran.exitCode).toBe(3);
+      expect(
+        ran.exitCode,
+        `${ran.stderr.toString()}${ran.stdout.toString()}`,
+      ).toBe(3);
       const envelope = parseJsonObject(ran.stdout.toString());
       expect(envelope).toMatchObject({
         result: {
@@ -160,7 +175,10 @@ describe("verify-cli end-to-end smoke proof", () => {
       env,
       root,
     );
-    expect(badPath.exitCode).toBe(3);
+    expect(
+      badPath.exitCode,
+      `${badPath.stderr.toString()}${badPath.stdout.toString()}`,
+    ).toBe(3);
     expect(parseJsonObject(badPath.stdout.toString())).toMatchObject({
       result: {
         commandIdentity: "compass.attachment.download",

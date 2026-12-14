@@ -11,6 +11,10 @@ import {
 } from "./surface-match.ts";
 import { stagedTexts } from "./staged-texts.ts";
 import {
+  isWorkspaceRepository,
+  listWorkspacePackages,
+} from "./package-lister.ts";
+import {
   gitInNamesCheck,
   namesOnPaths,
   readRecordedHits,
@@ -21,9 +25,38 @@ import {
 
 export { publicSurfaceFile };
 
+export function recordedListSelection(
+  selected: readonly string[] | undefined,
+  known: readonly { readonly file: string; readonly movedFrom?: string }[],
+): readonly string[] | undefined {
+  if (selected === undefined) return undefined;
+  const knownIds = new Set(
+    known.flatMap(({ file, movedFrom }) =>
+      movedFrom === undefined ? [file] : [file, movedFrom],
+    ),
+  );
+  const unknown = selected.filter((id) => !knownIds.has(id));
+  if (unknown.length > 0) {
+    const listed = unknown.map((id) => `"${id}"`).join(", ");
+    const valid = known.map(({ file }) => file).join(", ");
+    throw new Error(
+      `${publicSurfaceFile}: recordedLists names unknown list ${listed}. Repair: remove it or use a known recorded list (${valid}), then run bun run check:names --against <base> again.`,
+    );
+  }
+  return selected;
+}
+
+function ownedPathKeys(rawOwned: unknown): readonly string[] {
+  return typeof rawOwned === "object" &&
+    rawOwned !== null &&
+    !Array.isArray(rawOwned)
+    ? Object.keys(rawOwned)
+    : [];
+}
+
 export function readPublicSurface(text: string): PublicSurface {
   const value: unknown = JSON.parse(text);
-  const fields = new Map(
+  const fields = new Map<string, unknown>(
     typeof value === "object" && value !== null ? Object.entries(value) : [],
   );
   function patterns(key: string): string[] {
@@ -39,6 +72,14 @@ export function readPublicSurface(text: string): PublicSurface {
       );
     return list as string[];
   }
+  const ownedPaths = ownedPathKeys(fields.get("templateOwnedPaths"));
+  const listedTemplatePaths = fields.has("templatePaths")
+    ? patterns("templatePaths")
+    : [];
+  const combinedTemplatePaths =
+    fields.has("templatePaths") || ownedPaths.length > 0
+      ? [...new Set([...listedTemplatePaths, ...ownedPaths])].toSorted()
+      : undefined;
   return {
     exports: patterns("exports"),
     consumedExports: patterns("consumedExports"),
@@ -49,58 +90,138 @@ export function readPublicSurface(text: string): PublicSurface {
     ...(fields.has("recordedLists")
       ? { recordedLists: patterns("recordedLists") }
       : {}),
-    ...(fields.has("templatePaths")
-      ? { templatePaths: patterns("templatePaths") }
+    ...(combinedTemplatePaths !== undefined
+      ? { templatePaths: combinedTemplatePaths }
       : {}),
   };
 }
+
+function readOptionalFile(
+  root: string,
+  path: string,
+  staged: boolean,
+): string | undefined {
+  const present = staged
+    ? gitInNamesCheck(root, ["cat-file", "-e", `:${path}`]).exitCode === 0
+    : existsSync(join(root, path));
+  if (!present) return undefined;
+  return staged
+    ? stagedText(root, path)
+    : readFileSync(join(root, path), "utf8");
+}
+
+const templateNamedFiles = ["AGENTS.md"];
 
 export function repositoryNamePaths(
   root: string,
   staged: boolean,
   paths: readonly string[],
 ): string[] {
-  const present = staged
-    ? gitInNamesCheck(root, ["cat-file", "-e", `:${publicSurfaceFile}`])
-        .exitCode === 0
-    : existsSync(join(root, publicSurfaceFile));
-  if (!present) return [...paths];
-  const text = staged
-    ? stagedText(root, publicSurfaceFile)
-    : readFileSync(join(root, publicSurfaceFile), "utf8");
+  const text = readOptionalFile(root, publicSurfaceFile, staged);
+  if (text === undefined) return [...paths];
   const copies = new Set(
-    namesOnPaths(readPublicSurface(text).templatePaths ?? []),
+    namesOnPaths([
+      ...templateNamedFiles,
+      ...(readPublicSurface(text).templatePaths ?? []),
+    ]),
   );
   return paths.filter((path) => !copies.has(path));
+}
+
+function readJsonManifest(
+  root: string,
+  path: string,
+  staged: boolean,
+): unknown {
+  const text = readOptionalFile(root, path, staged);
+  if (text === undefined) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `${path} is not valid JSON (${detail}). Repair: fix the JSON syntax in ${path} and run the check again.`,
+      { cause: error },
+    );
+  }
+}
+
+export function repositoryWorkspacePackages(
+  root: string,
+  staged: boolean,
+  tracked?: readonly string[],
+): string[] {
+  const files =
+    tracked ??
+    (existsSync(join(root, ".git")) ? trackedFiles(root, staged) : []);
+  return listWorkspacePackages(
+    readJsonManifest(root, "package.json", staged),
+    files,
+    (manifestPath) => readJsonManifest(root, manifestPath, staged),
+  );
+}
+
+const sourceExtension = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
+const testSourceExtension = /\.test\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/;
+
+function isPackageRootSource(pkg: string, path: string): boolean {
+  const prefix = `${pkg}/`;
+  if (!path.startsWith(prefix)) return false;
+  const entry = path.slice(prefix.length);
+  return (
+    !entry.includes("/") &&
+    sourceExtension.test(entry) &&
+    !testSourceExtension.test(entry)
+  );
+}
+
+function uncoveredSourceProblem(
+  location: string,
+  example: string,
+  files?: readonly string[],
+): string {
+  const detail = files === undefined ? "" : ` (${files.join(", ")})`;
+  return `${location} is a Workspace package's source that the public surface does not cover${detail}, so the symbol gate judges none of its names. Repair: add it to the public surface, for example "${example}" under "exports" in ${publicSurfaceFile}.`;
+}
+
+function packageSurfaceProblems(
+  pkg: string,
+  tracked: readonly string[],
+  covered: readonly string[],
+): string[] {
+  const problems: string[] = [];
+  const srcPaths = tracked.filter((path) => path.startsWith(`${pkg}/src/`));
+  if (
+    srcPaths.length > 0 &&
+    !srcPaths.some((path) => matchesSurface(path, covered))
+  ) {
+    problems.push(uncoveredSourceProblem(`${pkg}/src`, `${pkg}/src/**/*.ts`));
+  }
+  const uncoveredRootPaths = tracked.filter(
+    (path) => isPackageRootSource(pkg, path) && !matchesSurface(path, covered),
+  );
+  if (uncoveredRootPaths.length > 0) {
+    problems.push(
+      uncoveredSourceProblem(pkg, `${pkg}/*.ts`, uncoveredRootPaths),
+    );
+  }
+  return problems;
 }
 
 export function workspacePackageProblems(
   root: string,
   staged: boolean,
 ): string[] {
-  const present = staged
-    ? gitInNamesCheck(root, ["cat-file", "-e", `:${publicSurfaceFile}`])
-        .exitCode === 0
-    : existsSync(join(root, publicSurfaceFile));
-  if (!present || !existsSync(join(root, ".git"))) return [];
-  const { exports, consumedExports } = readPublicSurface(
-    staged
-      ? stagedText(root, publicSurfaceFile)
-      : readFileSync(join(root, publicSurfaceFile), "utf8"),
-  );
+  if (!existsSync(join(root, ".git"))) return [];
+  const surfaceText = readOptionalFile(root, publicSurfaceFile, staged);
+  if (surfaceText === undefined) return [];
+  const { exports, consumedExports } = readPublicSurface(surfaceText);
   const covered = [...exports, ...consumedExports];
-  const sources = new Map<string, string[]>();
-  for (const path of trackedFiles(root, staged)) {
-    const name = /^packages\/([^/]+)\/src\//.exec(path)?.[1];
-    if (name !== undefined)
-      sources.set(name, [...(sources.get(name) ?? []), path]);
-  }
-  return [...sources].flatMap(([name, paths]) =>
-    paths.some((path) => matchesSurface(path, covered))
-      ? []
-      : [
-          `packages/${name}/src is a Workspace package's source that the public surface does not cover, so the symbol gate judges none of its names. Repair: add it to the public surface, for example "packages/${name}/src/**/*.ts" under "exports" in ${publicSurfaceFile}.`,
-        ],
+  const tracked = trackedFiles(root, staged);
+  const packages = repositoryWorkspacePackages(root, staged, tracked);
+  if (!isWorkspaceRepository(packages)) return [];
+  return packages.flatMap((pkg) =>
+    packageSurfaceProblems(pkg, tracked, covered),
   );
 }
 

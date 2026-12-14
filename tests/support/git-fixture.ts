@@ -1,14 +1,7 @@
+import { gitEnvironment } from "../../scripts/git-environment.ts";
 import { testFolder } from "./test-folder.ts";
 
 const gitMilliseconds = 4_000;
-const repositoryLocation: readonly string[] = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_COMMON_DIR",
-];
 
 const gitEnv = {
   GIT_CONFIG_GLOBAL: "/dev/null",
@@ -25,18 +18,10 @@ const gitEnv = {
   GIT_COMMITTER_EMAIL: "fixture@example.invalid",
 };
 
-function inherited(): Record<string, string | undefined> {
-  return Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) => !repositoryLocation.includes(name),
-    ),
-  );
-}
-
 export function git(root: string, ...args: string[]): string {
   const result = Bun.spawnSync(["git", ...args], {
     cwd: root,
-    env: { ...inherited(), ...gitEnv },
+    env: { ...gitEnvironment(process.env), ...gitEnv },
     stdout: "pipe",
     stderr: "pipe",
     timeout: gitMilliseconds,

@@ -12,7 +12,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - id: mise-install
+        uses: jdx/mise-action@v5
         with:
-          bun-version: 1.4.5
+          version: "2026.11.13"
+          cache: false
+      - name: Report mise lock mismatch (D15)
+        if: failure() && steps.mise-install.outcome == 'failure'
+        run: |
+          echo "D15: mise install --locked failed. Renovate did not refresh the lock: see open choice 3's fallback. Repair: mise lock bun --platform linux-x64,linux-arm64,macos-arm64" >&2
+          exit 1
       - run: bun install --frozen-lockfile

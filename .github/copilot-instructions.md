@@ -4,7 +4,6 @@
 - **Cite rules:** review against `CODING_STANDARDS.md` and `GLOSSARY.md`. Cite each rule finding as `CODING_STANDARDS.md T<n>`.
 - **Skip gated rules:** skip checks enforced by gates (Names check, File size gate, suppression ratchet, Glossary contract, lint, format, typecheck) and the patterns listed under "Overrides of the smell baseline" in `CODING_STANDARDS.md`.
 - **Bug classes to check on every change:**
-  - Every `git` call strips `GIT_DIR` and similar repository override variables and keeps the git safety settings.
   - Truncated output is refused.
   - Malformed input fails closed.
   - A migration keeps the removed code's behaviour.

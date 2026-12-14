@@ -1,4 +1,10 @@
-import { isReassigned } from "./anti-slop-bindings.mjs";
+import {
+  importedName,
+  replacesBunModule,
+  isReassigned,
+  resolveVariable,
+  fixedPropertyName,
+} from "./anti-slop-bindings.mjs";
 import { withRuleDocs } from "./rule-docs.mjs";
 import {
   noUnknownTypeAliases,
@@ -77,25 +83,6 @@ const noChainedTypeAssertions = {
 
 const moduleMockMethods = new Set(["doMock", "mock", "unstable_mockModule"]);
 
-function resolveVariable(sourceCode, identifier) {
-  for (
-    let scope = sourceCode.getScope(identifier);
-    scope;
-    scope = scope.upper
-  ) {
-    const variable = scope.set.get(identifier.name);
-    if (variable !== undefined) return variable;
-  }
-  return null;
-}
-
-function importedName(node) {
-  if (node.type !== "ImportSpecifier") return null;
-  return node.imported.type === "Identifier"
-    ? node.imported.name
-    : node.imported.value;
-}
-
 function isTestFrameworkObject(sourceCode, expression) {
   if (expression.type !== "Identifier") return false;
   const named = expression.name === "vi" || expression.name === "jest";
@@ -119,23 +106,12 @@ function isTestFrameworkImport(definition) {
   );
 }
 
-function staticPropertyName(member) {
-  const { property } = member;
-  if (!member.computed)
-    return property.type === "Identifier" ? property.name : null;
-  if (property.type === "Literal" && typeof property.value === "string")
-    return property.value;
-  return property.type === "TemplateLiteral" &&
-    property.expressions.length === 0
-    ? property.quasis[0].value.cooked
-    : null;
-}
-
 function moduleMockCall(sourceCode, callee) {
+  if (callee.type !== "MemberExpression") return false;
+  if (replacesBunModule(sourceCode, callee)) return true;
   return (
-    callee.type === "MemberExpression" &&
     isTestFrameworkObject(sourceCode, callee.object) &&
-    moduleMockMethods.has(staticPropertyName(callee))
+    moduleMockMethods.has(fixedPropertyName(callee))
   );
 }
 
@@ -145,7 +121,7 @@ const noModuleMocking = {
     schema: [],
     docs: {
       description:
-        "Disallow Vitest and Jest module mocking; tests must replace dependencies through real interfaces.",
+        "Disallow Vitest, Jest and bun:test module mocking; tests must replace dependencies through real interfaces.",
     },
     messages: {
       moduleMock:
@@ -187,7 +163,7 @@ function resolveArrayBinding(sourceCode, node) {
 function arrayMethodTarget(node) {
   const member = unwrapArrayExpression(node);
   if (member.type !== "MemberExpression") return null;
-  const name = staticPropertyName(member);
+  const name = fixedPropertyName(member);
   return name === null ? null : { name, object: member.object };
 }
 
@@ -429,7 +405,7 @@ function reduceMember(node) {
   let callee = innerExpression(node.callee);
   if (callee.type === "ChainExpression") callee = callee.expression;
   if (callee.type !== "MemberExpression") return null;
-  const name = staticPropertyName(callee);
+  const name = fixedPropertyName(callee);
   return name === "reduce" || name === "reduceRight" ? callee : null;
 }
 
