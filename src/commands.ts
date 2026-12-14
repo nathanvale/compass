@@ -10,6 +10,7 @@ import { attachmentAdapter } from "./attachment-adapter.ts";
 import { buildAttachmentCommands } from "./attachment-commands.ts";
 import { buildFeedCommands } from "./feed-commands.ts";
 import { buildFeedDownloadCommand } from "./feed-download.ts";
+import { buildCliStart } from "./cli-start.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { portalAdapter } from "./portal-adapter.ts";
 import {
@@ -137,19 +138,21 @@ export function buildCli(options: CliSetup) {
       ? {}
       : { maxFeedPages: options.maxFeedPages }),
   });
+  const allCommands = [
+    status,
+    sessionStatus,
+    sessionImport,
+    sessionRefresh,
+    pending,
+    feedList,
+    alertList,
+    attachmentDownload,
+    feedDownload,
+  ] as const;
   const contract = contractFor({
     cli: "compass",
-    commands: [
-      status,
-      sessionStatus,
-      sessionImport,
-      sessionRefresh,
-      pending,
-      feedList,
-      alertList,
-      attachmentDownload,
-      feedDownload,
-    ],
+    help: buildCliStart("compass", { commands: allCommands }),
+    commands: allCommands,
     causes: portalRefusalMap,
     state: state.descriptor,
     installedAddons: ["state", "programs"],

@@ -1,6 +1,7 @@
 import type { commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
 import type { PortalReadSetup } from "./feed-commands.ts";
+import type { CliCommandLabel } from "./cli-start.ts";
 import { readPortalSession } from "./portal-config.ts";
 import {
   readPortalRecord,
@@ -138,6 +139,7 @@ export function buildAlertCommands(setup: PortalReadSetup) {
   return command({
     identity,
     route: ["alert", "list"],
+    group: "Alerts" satisfies CliCommandLabel,
     summary:
       "List active Alerts from the configured Portal without writing files.",
     input: noActionRequest,

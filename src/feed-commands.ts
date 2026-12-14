@@ -1,5 +1,6 @@
 import type { ProgramsCapability, commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
+import type { CliCommandLabel } from "./cli-start.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { readPortalSession } from "./portal-config.ts";
 import type { FeedItem } from "./portal-feed.ts";
@@ -194,6 +195,7 @@ export function buildFeedCommands(setup: PortalReadSetup) {
   return command({
     identity,
     route: ["feed", "list"],
+    group: "Feed" satisfies CliCommandLabel,
     summary:
       "List recent Feed items from the configured Portal without writing files.",
     input: {

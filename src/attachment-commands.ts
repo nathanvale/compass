@@ -6,6 +6,7 @@ import type {
   AttachmentDownloadOutcome,
 } from "./attachment-adapter.ts";
 import { checkAttachmentPath, readAttachmentState } from "./attachment-path.ts";
+import type { CliCommandLabel } from "./cli-start.ts";
 import { readPortalSession } from "./portal-config.ts";
 import {
   buildPortalDownloadRules,
@@ -119,6 +120,7 @@ export function buildAttachmentCommands(setup: AttachmentCommandsSetup) {
   return changing({
     identity,
     route: ["attachment", "download"],
+    group: "Attachments" satisfies CliCommandLabel,
     summary:
       "Download one Portal Attachment idempotently by ID and validated Download path.",
     input: {
