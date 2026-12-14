@@ -36,7 +36,7 @@ function createTempFolder(prefix: string): string {
 }
 
 describe("session import, status, and guards", () => {
-  test("session import reads stdin into Keychain and session status succeeds against loopback portal", async () => {
+  test("session import reads --file into Keychain and session status succeeds against loopback portal", async () => {
     const root = createTempFolder("compass-session-");
     const configDir = writeSecureConfig(root, {
       kind: "browser-cookie-only",
@@ -54,10 +54,16 @@ describe("session import, status, and guards", () => {
       stateFolder: { ok: true, value: join(root, "state") },
       sessionAdapter,
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(`${syntheticCookie}\n`),
+      readSessionInput: () => Promise.resolve(`${syntheticCookie}\n`),
     });
 
-    const imported = await runEnvelope(cli, ["session", "import", "--json"]);
+    const imported = await runEnvelope(cli, [
+      "session",
+      "import",
+      "--file",
+      join(root, "cookie.txt"),
+      "--json",
+    ]);
     expect(imported).toMatchObject({
       exitCode: 0,
       outcome: "success",
@@ -100,7 +106,6 @@ describe("session import, status, and guards", () => {
       stateFolder: { ok: true, value: join(root, "state-1") },
       sessionAdapter,
       probeSession,
-      readStdin: () => Promise.resolve(""),
     });
     expect(await runEnvelope(badFileCli, ["session", "status"])).toMatchObject({
       exitCode: 3,
@@ -117,7 +122,6 @@ describe("session import, status, and guards", () => {
       stateFolder: { ok: true, value: join(root, "state-2") },
       sessionAdapter,
       probeSession,
-      readStdin: () => Promise.resolve(""),
     });
     expect(
       await runEnvelope(badFolderCli, ["session", "status"]),
@@ -135,7 +139,6 @@ describe("session import, status, and guards", () => {
       stateFolder: { ok: true, value: join(root, "state-3") },
       sessionAdapter,
       probeSession,
-      readStdin: () => Promise.resolve(""),
     });
     expect(await runEnvelope(httpCli, ["session", "status"])).toMatchObject({
       exitCode: 3,
@@ -149,7 +152,6 @@ describe("session import, status, and guards", () => {
       stateFolder: { ok: true, value: join(root, "state-4") },
       sessionAdapter,
       probeSession,
-      readStdin: () => Promise.resolve(""),
     });
     expect(await runEnvelope(relativeCli, ["session", "status"])).toMatchObject(
       {
@@ -183,18 +185,26 @@ describe("session import, status, and guards", () => {
       stateFolder: { ok: true, value: join(root, "state") },
       sessionAdapter,
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
 
     const missingSession = await runFullEnvelope(cli, ["session", "status"]);
     expect(missingSession.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_SESSION_MISSING",
-      next: { kind: "command", command: "compass.session.import", args: [] },
+      next: {
+        kind: "instruction",
+        text: "Run compass session import --file <path> to store a Session cookie in Keychain.",
+      },
     });
     expect(missingSession.message).toContain("Repair:");
 
-    await runEnvelope(cli, ["session", "import"]);
+    await runEnvelope(cli, [
+      "session",
+      "import",
+      "--file",
+      join(root, "cookie.txt"),
+    ]);
 
     statusCode = 401;
     const expiredBrowserOnly = await runFullEnvelope(cli, [
@@ -207,11 +217,11 @@ describe("session import, status, and guards", () => {
       causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT",
       next: {
         kind: "instruction",
-        text: "Sign in to the Portal in a browser and pipe the active cookie into compass session import.",
+        text: "Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.",
       },
     });
     expect(expiredBrowserOnly.message).toContain(
-      "Repair: Sign in to the Portal in a browser and pipe the active cookie into compass session import.",
+      "Repair: Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.",
     );
     expect(JSON.stringify(expiredBrowserOnly)).not.toContain(syntheticCookie);
 
@@ -232,7 +242,7 @@ describe("session import, status, and guards", () => {
       stateFolder: { ok: true, value: join(root, "state-op") },
       sessionAdapter,
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
     const expiredOnePassword = await runFullEnvelope(onePasswordCli, [
       "session",

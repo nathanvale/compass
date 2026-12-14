@@ -30,11 +30,11 @@ const defaultFeedLimit = 10;
 const configRepairText =
   "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
 const sessionMissingRepairText =
-  "Run compass session import to store a Session cookie in Keychain.";
+  "Run compass session import --file <path> to store a Session cookie in Keychain.";
 const sessionExpiredRefreshRepairText =
   "Run compass session refresh to renew the expired Session.";
 const sessionExpiredImportRepairText =
-  "Sign in to the Portal in a browser and pipe the active cookie into compass session import.";
+  "Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.";
 const windowInvalidRepairText =
   "Pass ISO-8601 timestamps with timezone offset or Z (for example 2026-12-01T00:00:00Z) with --since strictly earlier than --until.";
 const feedUnavailableRepairText =
@@ -243,9 +243,8 @@ export function buildFeedCommands(setup: PortalReadSetup) {
         repairAction: sessionMissingRepairText,
         guidance: {
           next: {
-            kind: "command",
-            command: "compass.session.import",
-            args: [],
+            kind: "instruction",
+            text: sessionMissingRepairText,
           },
         },
         independentObservable: "compass.feed.list:session-missing",

@@ -72,7 +72,6 @@ function setupAlertCli(options: {
       fetchFn: loopbackFetch,
       timeoutMilliseconds: options.timeoutMilliseconds ?? 5_000,
     }),
-    readStdin: () => Promise.resolve(""),
   });
   return { root, configDir, stateDir, cli };
 }
@@ -295,7 +294,6 @@ describe("compass alert list and bounded portal client", () => {
         `  sessionAdapter: { read: () => Promise.resolve(parsed.value), write: () => Promise.resolve(true) },`,
         `  probeSession: portalSessionProbe(fetchFn),`,
         `  portal: portalAdapter({ fetchFn, timeoutMilliseconds: 150 }),`,
-        `  readStdin: () => Promise.resolve(""),`,
         `});`,
         `await runProcess(contract, setup)(["alert", "list", "--json"]);`,
       ].join("\n"),

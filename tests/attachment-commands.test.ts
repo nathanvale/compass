@@ -80,7 +80,6 @@ function setupAttachmentCli(options: {
         ? {}
         : { maxAttachmentBytes: options.maxAttachmentBytes }),
     }),
-    readStdin: () => Promise.resolve(""),
   });
   return { root, configDir, stateDir, outDir, cli };
 }

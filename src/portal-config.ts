@@ -172,7 +172,7 @@ export async function readPortalSession(
       causeCode: "DOMAIN_COMPASS_SESSION_MISSING",
       record: portalRefusalRecord(
         `No Session is stored in Keychain for ${loaded.value.portalOrigin.value}.`,
-        "Run compass session import to store a Session cookie in Keychain.",
+        "Run compass session import --file <path> to store a Session cookie in Keychain.",
       ),
     };
   }

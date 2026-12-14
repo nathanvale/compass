@@ -23,7 +23,7 @@ type SessionCommandsSetup = {
   readonly stateFolder: RuleCheck<string>;
   readonly sessionAdapter: SessionAdapter;
   readonly probeSession: PortalProbe;
-  readonly readStdin: () => Promise<string>;
+  readonly readSessionInput?: (inputPath: string) => Promise<string>;
   readonly state: ReturnType<typeof stateAddon>;
 };
 
@@ -51,22 +51,41 @@ const configRepairGuidance = {
   next: { kind: "instruction", text: configRepairText },
 } as const;
 const sessionMissingRepairText =
-  "Run compass session import to store a Session cookie in Keychain.";
+  "Run compass session import --file <path> to store a Session cookie in Keychain.";
 const sessionExpiredRefreshRepairText =
   "Run compass session refresh to renew the expired Session.";
 const sessionExpiredImportRepairText =
-  "Sign in to the Portal in a browser and pipe the active cookie into compass session import.";
+  "Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.";
 const statusUnavailableRepairText =
   "Retry compass session status once the Portal is reachable.";
-const emptyStdinRepairText =
-  "Pipe a non-empty Session cookie into compass session import on stdin.";
+const emptyInputRepairText =
+  "Provide a readable file containing a non-empty Session cookie via compass session import --file <path>.";
 const importHeldRepairText =
   "Wait for the active Session operation to finish, then run compass session import again.";
 const stateUnavailableRepairText =
   "Check the local state folder permissions and disk space, then retry.";
 
+async function readSessionInput(
+  setup: SessionCommandsSetup,
+  inputPath: string,
+): Promise<RuleCheck<RedactedSession>> {
+  const reader =
+    setup.readSessionInput ??
+    (async (path: string) => await Bun.file(path).text());
+  try {
+    return RedactedSession.parse(await reader(inputPath));
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      reason: `Could not read Session input at ${inputPath}: ${detail}.`,
+    };
+  }
+}
+
 async function prepareImport(
   setup: SessionCommandsSetup,
+  inputPath: string,
 ): Promise<ImportPreparation> {
   if (!setup.stateFolder.ok) {
     return {
@@ -85,14 +104,13 @@ async function prepareImport(
       repairAction: configRepairText,
     };
   }
-  const rawCookie = await setup.readStdin();
-  const parsedSession = RedactedSession.parse(rawCookie);
+  const parsedSession = await readSessionInput(setup, inputPath);
   if (!parsedSession.ok) {
     return {
       ok: false,
       causeCode: "DOMAIN_COMPASS_SESSION_INPUT_EMPTY",
       message: parsedSession.reason,
-      repairAction: emptyStdinRepairText,
+      repairAction: emptyInputRepairText,
     };
   }
   return {
@@ -139,9 +157,8 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         repairAction: sessionMissingRepairText,
         guidance: {
           next: {
-            kind: "command",
-            command: "compass.session.import",
-            args: [],
+            kind: "instruction",
+            text: sessionMissingRepairText,
           },
         },
         independentObservable: "compass.session.status:session-missing",
@@ -288,8 +305,27 @@ function buildImportCommand(setup: SessionCommandsSetup) {
   return changing({
     identity,
     route: ["session", "import"],
-    summary: "Read a Session cookie from stdin and store it in macOS Keychain.",
-    input: noActionRequest,
+    summary:
+      "Read a Session cookie from a local file and store it in macOS Keychain.",
+    input: {
+      ...noActionRequest,
+      options: [
+        {
+          name: "--file",
+          aliases: [],
+          summary: "Path to a local file containing the Session cookie.",
+          required: true,
+          repeatable: false,
+          value: {
+            kind: "string",
+            minLength: 1,
+            maxLength: 2048,
+            choices: null,
+            pattern: null,
+          },
+        },
+      ],
+    },
     capabilities: { programs: true },
     effectClass: "external",
     effects: ["session.store"],
@@ -320,15 +356,16 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         ...portalRuleWords,
         commandIdentity: identity,
         causeCode: "DOMAIN_COMPASS_SESSION_INPUT_EMPTY",
-        trigger: "Stdin did not provide a valid Session cookie.",
-        repairAction: emptyStdinRepairText,
+        trigger:
+          "The input file was unreadable or did not provide a valid Session cookie.",
+        repairAction: emptyInputRepairText,
         guidance: {
           next: {
             kind: "instruction",
-            text: emptyStdinRepairText,
+            text: emptyInputRepairText,
           },
         },
-        independentObservable: "compass.session.import:empty-stdin",
+        independentObservable: "compass.session.import:empty-input",
       }),
       station(portalRefusalMap, {
         ...portalRuleWords,
@@ -391,8 +428,8 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         independentObservable: "compass.session.import:unconfirmed",
       }),
     ],
-    run: async (_input, context) => {
-      const prepared = await prepareImport(setup);
+    run: async (input, context) => {
+      const prepared = await prepareImport(setup, input["--file"]);
       if (!prepared.ok) {
         return context.result(
           { commandIdentity: identity, causeCode: prepared.causeCode },

@@ -108,7 +108,7 @@ function sessionPortalRefusal(config: PortalConfig) {
       causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT" as const,
       record: portalRefusalRecord(
         `Stored Session for ${config.portalOrigin.value} is expired.`,
-        "Sign in to the Portal in a browser and pipe the active cookie into compass session import.",
+        "Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.",
       ),
     };
   }
@@ -162,11 +162,11 @@ export function buildPortalDownloadRules<
   const configRepair =
     "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
   const sessionMissingRepair =
-    "Run compass session import to store a Session cookie in Keychain.";
+    "Run compass session import --file <path> to store a Session cookie in Keychain.";
   const sessionExpiredRefreshRepair =
     "Run compass session refresh to renew the expired Session.";
   const sessionExpiredImportRepair =
-    "Sign in to the Portal in a browser and pipe the active cookie into compass session import.";
+    "Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.";
   const stateUnavailableRepair =
     "Check the local state folder permissions and disk space, then retry.";
 
@@ -199,7 +199,7 @@ export function buildPortalDownloadRules<
       trigger: "No Session cookie is stored in Keychain for this Portal.",
       repairAction: sessionMissingRepair,
       guidance: {
-        next: { kind: "command", command: "compass.session.import", args: [] },
+        next: { kind: "instruction", text: sessionMissingRepair },
       },
       independentObservable: `${identity}:session-missing`,
     }),

@@ -115,7 +115,13 @@ describe("verify-cli end-to-end smoke proof", () => {
         identity: "compass.session.status",
       },
       {
-        argv: ["session", "import", "--json"],
+        argv: [
+          "session",
+          "import",
+          "--file",
+          join(root, "cookie.txt"),
+          "--json",
+        ],
         identity: "compass.session.import",
       },
       {

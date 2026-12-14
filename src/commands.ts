@@ -60,7 +60,7 @@ type CliSetup = {
   readonly probeSession: PortalProbe;
   readonly portal?: PortalAdapter;
   readonly attachments?: AttachmentAdapter;
-  readonly readStdin: () => Promise<string>;
+  readonly readSessionInput?: (inputPath: string) => Promise<string>;
   readonly sessionAdapter?: SessionAdapter;
   readonly refreshAdapter?: CredentialRefreshAdapter;
   readonly securityExecutable?: string | null;
@@ -93,7 +93,9 @@ export function buildCli(options: CliSetup) {
     stateFolder: options.stateFolder,
     sessionAdapter,
     probeSession: options.probeSession,
-    readStdin: options.readStdin,
+    ...(options.readSessionInput === undefined
+      ? {}
+      : { readSessionInput: options.readSessionInput }),
     state,
   });
   const sessionRefresh = buildSessionRefreshCommands({

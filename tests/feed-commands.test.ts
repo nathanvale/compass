@@ -75,7 +75,6 @@ function setupFeedCli(options: {
       fetchFn: loopbackFetch,
       timeoutMilliseconds: options.timeoutMilliseconds ?? 5_000,
     }),
-    readStdin: () => Promise.resolve(""),
     ...(options.maxFeedPages === undefined
       ? {}
       : { maxFeedPages: options.maxFeedPages }),

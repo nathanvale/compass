@@ -106,7 +106,7 @@ describe("runtime hygiene and privacy", () => {
     });
   });
 
-  test("subprocess session import refuses empty stdin cleanly without leaking secrets", () => {
+  test("subprocess session import refuses empty input file cleanly without leaking secrets", () => {
     const workspace = createTempFolder("compass-subproc-");
     const compassConfig = join(workspace, "config");
     mkdirSync(compassConfig, { recursive: true });
@@ -121,9 +121,20 @@ describe("runtime hygiene and privacy", () => {
       { mode: 0o600 },
     );
     chmodSync(portalPath, 0o600);
+    const emptyCookiePath = join(workspace, "cookie.txt");
+    writeFileSync(emptyCookiePath, "   \n", { mode: 0o600 });
 
     const child = Bun.spawnSync(
-      [process.execPath, "--no-env-file", "run", cliPath, "session", "import"],
+      [
+        process.execPath,
+        "--no-env-file",
+        "run",
+        cliPath,
+        "session",
+        "import",
+        "--file",
+        emptyCookiePath,
+      ],
       {
         cwd: workspace,
         env: {
@@ -132,7 +143,7 @@ describe("runtime hygiene and privacy", () => {
           COMPASS_CONFIG_DIR: compassConfig,
           COMPASS_STATE_DIR: join(workspace, "state"),
         },
-        stdin: new TextEncoder().encode("   \n"),
+        stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
         timeout: 20_000,

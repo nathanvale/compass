@@ -23,11 +23,11 @@ const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 const configRepairText =
   "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
 const sessionMissingRepairText =
-  "Run compass session import to store a Session cookie in Keychain.";
+  "Run compass session import --file <path> to store a Session cookie in Keychain.";
 const sessionExpiredRefreshRepairText =
   "Run compass session refresh to renew the expired Session.";
 const sessionExpiredImportRepairText =
-  "Sign in to the Portal in a browser and pipe the active cookie into compass session import.";
+  "Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.";
 const alertUnavailableRepairText =
   "Retry compass alert list once the Portal is reachable.";
 
@@ -172,9 +172,8 @@ export function buildAlertCommands(setup: PortalReadSetup) {
         repairAction: sessionMissingRepairText,
         guidance: {
           next: {
-            kind: "command",
-            command: "compass.session.import",
-            args: [],
+            kind: "instruction",
+            text: sessionMissingRepairText,
           },
         },
         independentObservable: "compass.alert.list:session-missing",
