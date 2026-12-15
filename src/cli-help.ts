@@ -4,14 +4,14 @@ import type {
   ContractHelpInput,
 } from "agent-cli-kernel";
 
-export type CliCommandLabel =
+export type CliHelpGroup =
   | "Session"
   | "Feed"
   | "Alerts"
   | "Attachments"
   | "State";
 
-type CliStartOptions = {
+type CliHelpOptions = {
   readonly commands: readonly Pick<CommandDeclaration, "route">[];
   readonly summary?: string;
   readonly note?: string;
@@ -32,25 +32,15 @@ const maxAgentStartEntries = 8;
 const allowedOptionKeys = new Set(["commands", "summary", "note"]);
 
 const defaultSummary =
-  "Read Compass Education Portal records through the local command contract.";
+  "Manage Portal Sessions and read or download Feed items, Alerts, and Attachments.";
 const defaultAgentStartNote =
-  "Pass --json for machine envelopes, <route> --help for scoped help, and --discover-command <identity> for full input schemas and stations.";
+  "Start with session status. Add --json for structured output, <route> --help for scoped options, or --discover-command <identity> for full schemas and stations.";
 
 const curatedCommandSpecs: readonly CuratedCommandSpec[] = [
   {
     route: ["session", "status"],
     invocation: "session status",
     summary: "Check local Portal config and Keychain Session validity.",
-  },
-  {
-    route: ["session", "import"],
-    invocation: "session import --file <path>",
-    summary: "Store a Session cookie from a local path in Keychain.",
-  },
-  {
-    route: ["session", "refresh"],
-    invocation: "session refresh",
-    summary: "Renew the Portal Session via 1Password and store in Keychain.",
   },
   {
     route: ["feed", "list"],
@@ -61,17 +51,6 @@ const curatedCommandSpecs: readonly CuratedCommandSpec[] = [
     route: ["alert", "list"],
     invocation: "alert list",
     summary: "List active Alerts from the configured Portal.",
-  },
-  {
-    route: ["feed", "download"],
-    invocation: "feed download --out-dir <dir>",
-    summary: "Download Attachments for matched Feed items into a directory.",
-  },
-  {
-    route: ["attachment", "download"],
-    invocation:
-      "attachment download --attachment-id <id> --path <path> --out-dir <dir>",
-    summary: "Download one Portal Attachment by ID and Download path.",
   },
   {
     route: ["pending"],
@@ -91,7 +70,7 @@ function readOwnProperty(source: object, key: string, label: string): unknown {
   const descriptor = Object.getOwnPropertyDescriptor(source, key);
   if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
     throw new Error(
-      `${label}.${key} must be an own data property. Repair: pass a plain object with regular data properties to buildCliStart.`,
+      `${label}.${key} must be an own data property. Repair: pass a plain object with regular data properties to buildCliHelp.`,
     );
   }
   return descriptor.value;
@@ -100,22 +79,22 @@ function readOwnProperty(source: object, key: string, label: string): unknown {
 function validateCliName(cli: unknown): string {
   if (typeof cli !== "string") {
     throw new Error(
-      "buildCliStart cli must be a string. Repair: pass a trimmed non-empty CLI name without whitespace or control characters.",
+      "buildCliHelp cli must be a string. Repair: pass a trimmed non-empty CLI name without whitespace or control characters.",
     );
   }
   if (cli.length === 0 || cli !== cli.trim()) {
     throw new Error(
-      "buildCliStart cli must be trimmed and non-empty. Repair: pass a trimmed non-empty CLI name without whitespace or control characters.",
+      "buildCliHelp cli must be trimmed and non-empty. Repair: pass a trimmed non-empty CLI name without whitespace or control characters.",
     );
   }
   if (whitespacePattern.test(cli)) {
     throw new Error(
-      "buildCliStart cli cannot contain whitespace. Repair: pass a single CLI executable word without spaces.",
+      "buildCliHelp cli cannot contain whitespace. Repair: pass a single CLI executable word without spaces.",
     );
   }
   if (unsafeHelpCharacterPattern.test(cli)) {
     throw new Error(
-      "buildCliStart cli cannot contain control or format characters. Repair: remove control and format characters from the CLI name.",
+      "buildCliHelp cli cannot contain control or format characters. Repair: remove control and format characters from the CLI name.",
     );
   }
   return cli;
@@ -223,13 +202,13 @@ function validateOptions(rawOptions: unknown): {
     !isPlainObject(rawOptions)
   ) {
     throw new Error(
-      "buildCliStart options must be a plain object. Repair: pass { commands, summary?, note? } to buildCliStart.",
+      "buildCliHelp options must be a plain object. Repair: pass { commands, summary?, note? } to buildCliHelp.",
     );
   }
   for (const key of Reflect.ownKeys(rawOptions)) {
     if (typeof key !== "string" || !allowedOptionKeys.has(key)) {
       throw new Error(
-        `buildCliStart options has unrecognized key "${String(key)}". Repair: pass only commands, summary, and note in buildCliStart options.`,
+        `buildCliHelp options has unrecognized key "${String(key)}". Repair: pass only commands, summary, and note in buildCliHelp options.`,
       );
     }
   }
@@ -272,9 +251,9 @@ function buildAgentStartEntry(
   };
 }
 
-export function buildCliStart(
+export function buildCliHelp(
   cli: string,
-  options: CliStartOptions,
+  options: CliHelpOptions,
 ): ContractHelpInput {
   const validCli = validateCliName(cli);
   const { mountedRoutes, summary, note } = validateOptions(options);
@@ -301,7 +280,7 @@ export function buildCliStart(
   const [first, ...rest] = entries;
   if (first === undefined) {
     throw new Error(
-      "buildCliStart produced no agentStart commands. Repair: pass at least one mounted command declaration.",
+      "buildCliHelp produced no agentStart commands. Repair: pass at least one mounted command declaration.",
     );
   }
   return {

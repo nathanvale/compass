@@ -11,7 +11,7 @@ import {
   checkAttachmentPath,
 } from "./attachment-path.ts";
 import { feedWindowOptions, readFeedWindowItems } from "./feed-commands.ts";
-import type { CliCommandLabel } from "./cli-start.ts";
+import type { CliHelpGroup } from "./cli-help.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import type { FeedAttachment, FeedItem } from "./portal-feed.ts";
 import {
@@ -254,7 +254,7 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
   return changing({
     identity,
     route: ["feed", "download"],
-    group: "Feed" satisfies CliCommandLabel,
+    group: "Feed" satisfies CliHelpGroup,
     summary:
       "Download all Attachments for matched Feed items sequentially and idempotently.",
     input: {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { CliCommandLabel } from "../src/cli-start.ts";
-import { buildCliStart } from "../src/cli-start.ts";
+import type { CliHelpGroup } from "../src/cli-help.ts";
+import { buildCliHelp } from "../src/cli-help.ts";
 import type {
   DiscoveredCommand,
   HelpAgentStartEntry,
@@ -11,7 +11,7 @@ import {
   runCompassCli,
 } from "./support/cli-probe.ts";
 
-const validGroupNames: ReadonlySet<string> = new Set<CliCommandLabel>([
+const validGroupNames: ReadonlySet<string> = new Set<CliHelpGroup>([
   "Session",
   "Feed",
   "Alerts",
@@ -19,7 +19,7 @@ const validGroupNames: ReadonlySet<string> = new Set<CliCommandLabel>([
   "State",
 ]);
 
-const expectedCommandGroups: Readonly<Record<string, CliCommandLabel>> = {
+const expectedCommandGroups: Readonly<Record<string, CliHelpGroup>> = {
   "compass.session.status": "Session",
   "compass.session.import": "Session",
   "compass.session.refresh": "Session",
@@ -30,7 +30,7 @@ const expectedCommandGroups: Readonly<Record<string, CliCommandLabel>> = {
   "compass.pending": "State",
 };
 
-function isValidCliCommandLabel(value: unknown): boolean {
+function isValidCliHelpGroup(value: unknown): boolean {
   return typeof value === "string" && validGroupNames.has(value);
 }
 
@@ -177,7 +177,7 @@ function verifyAgentStartCommands(
 }
 
 describe("CLI help groups and agentStart conformance", () => {
-  test("every domain command declares a valid CliCommandLabel and compass.status stays ungrouped", () => {
+  test("every domain command declares a valid CliHelpGroup and compass.status stays ungrouped", () => {
     const help = loadHelpPayload();
     const byIdentity = new Map(
       help.commands.map((entry) => [entry.commandIdentity, entry]),
@@ -190,7 +190,7 @@ describe("CLI help groups and agentStart conformance", () => {
       expectedCommandGroups,
     )) {
       const actual = byIdentity.get(identity)?.group;
-      if (!isValidCliCommandLabel(actual) || actual !== expectedGroup) {
+      if (!isValidCliHelpGroup(actual) || actual !== expectedGroup) {
         mismatches.push(
           `${identity}: expected ${expectedGroup}, got ${String(actual)}`,
         );
@@ -204,8 +204,7 @@ describe("CLI help groups and agentStart conformance", () => {
     const discovered = loadDiscoveredCommands();
     expect(help.agentStart).toBeDefined();
     const entries = help.agentStart?.commands ?? [];
-    expect(entries.length).toBeGreaterThan(0);
-    expect(entries.length).toBeLessThanOrEqual(8);
+    expect(entries).toHaveLength(4);
     expect(verifyAgentStartCommands("compass", entries, discovered)).toEqual(
       [],
     );
@@ -241,7 +240,7 @@ describe("CLI help groups and agentStart conformance", () => {
     );
   });
 
-  test("buildCliStart refuses invalid inputs with a Repair line", () => {
+  test("buildCliHelp refuses invalid inputs with a Repair line", () => {
     const validCommands = [{ route: ["session", "status"] }] as const;
     const invalidCases: readonly {
       readonly label: string;
@@ -249,36 +248,36 @@ describe("CLI help groups and agentStart conformance", () => {
     }[] = [
       {
         label: "empty cli",
-        run: () => buildCliStart("", { commands: validCommands }),
+        run: () => buildCliHelp("", { commands: validCommands }),
       },
       {
         label: "untrimmed cli",
-        run: () => buildCliStart(" compass ", { commands: validCommands }),
+        run: () => buildCliHelp(" compass ", { commands: validCommands }),
       },
       {
         label: "whitespace inside cli",
-        run: () => buildCliStart("my compass", { commands: validCommands }),
+        run: () => buildCliHelp("my compass", { commands: validCommands }),
       },
       {
         label: "control character in cli",
-        run: () => buildCliStart("compass\u0007", { commands: validCommands }),
+        run: () => buildCliHelp("compass\u0007", { commands: validCommands }),
       },
       {
         label: "format character in cli",
-        run: () => buildCliStart("compass\u200B", { commands: validCommands }),
+        run: () => buildCliHelp("compass\u200B", { commands: validCommands }),
       },
       {
         label: "empty commands",
-        run: () => buildCliStart("compass", { commands: [] }),
+        run: () => buildCliHelp("compass", { commands: [] }),
       },
       {
         label: "empty route in commands",
-        run: () => buildCliStart("compass", { commands: [{ route: [] }] }),
+        run: () => buildCliHelp("compass", { commands: [{ route: [] }] }),
       },
       {
         label: "untrimmed summary",
         run: () =>
-          buildCliStart("compass", {
+          buildCliHelp("compass", {
             commands: validCommands,
             summary: " padded ",
           }),
@@ -286,7 +285,7 @@ describe("CLI help groups and agentStart conformance", () => {
       {
         label: "overlong summary",
         run: () =>
-          buildCliStart("compass", {
+          buildCliHelp("compass", {
             commands: validCommands,
             summary: "s".repeat(241),
           }),
@@ -294,7 +293,7 @@ describe("CLI help groups and agentStart conformance", () => {
       {
         label: "control character in note",
         run: () =>
-          buildCliStart("compass", {
+          buildCliHelp("compass", {
             commands: validCommands,
             note: "line1\nline2",
           }),
@@ -302,7 +301,7 @@ describe("CLI help groups and agentStart conformance", () => {
       {
         label: "overlong note",
         run: () =>
-          buildCliStart("compass", {
+          buildCliHelp("compass", {
             commands: validCommands,
             note: "n".repeat(241),
           }),
@@ -310,7 +309,7 @@ describe("CLI help groups and agentStart conformance", () => {
       {
         label: "unrecognized option key",
         run: () => {
-          Reflect.apply(buildCliStart, undefined, [
+          Reflect.apply(buildCliHelp, undefined, [
             "compass",
             { commands: validCommands, extraKey: true },
           ]);
@@ -319,8 +318,8 @@ describe("CLI help groups and agentStart conformance", () => {
       {
         label: "overlong cli pushing rendered command past 120 chars",
         run: () =>
-          buildCliStart("c".repeat(100), {
-            commands: [{ route: ["attachment", "download"] }],
+          buildCliHelp("c".repeat(110), {
+            commands: [{ route: ["session", "status"] }],
           }),
       },
     ];
@@ -342,9 +341,9 @@ describe("CLI help groups and agentStart conformance", () => {
     expect(missingRepair).toEqual([]);
   });
 
-  test("buildCliStart falls back to --discover-command when only status is mounted and keeps default prose route-free", () => {
+  test("buildCliHelp falls back to --discover-command when only status is mounted", () => {
     const discovered = loadDiscoveredCommands();
-    const fallback = buildCliStart("compass", {
+    const fallback = buildCliHelp("compass", {
       commands: [{ route: ["status"] }],
     });
     const fallbackCommands = fallback.agentStart?.commands ?? [];
@@ -359,9 +358,6 @@ describe("CLI help groups and agentStart conformance", () => {
     expect(combinedProse).toContain("--json");
     expect(combinedProse).toContain("--help");
     expect(combinedProse).toContain("--discover-command <identity>");
-    expect(combinedProse).not.toMatch(
-      /\b(?:session|feed|alert|attachment|pending)\b/i,
-    );
   });
 
   test("empty invocation, root --help, and route-prefix scoped help render expected output", () => {
@@ -392,7 +388,7 @@ describe("CLI help groups and agentStart conformance", () => {
 
     const scopedChecks: readonly {
       readonly prefix: string;
-      readonly expectedGroup: CliCommandLabel;
+      readonly expectedGroup: CliHelpGroup;
       readonly expectedRoute: string;
     }[] = [
       {

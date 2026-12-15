@@ -1,7 +1,7 @@
 import type { commonCauses } from "agent-cli-kernel";
 import { changing, command, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import type { CliCommandLabel } from "./cli-start.ts";
+import type { CliHelpGroup } from "./cli-help.ts";
 import { readPortalConfigFolder } from "./portal-config.ts";
 import {
   formatPortalRefusalText,
@@ -126,7 +126,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
   return command({
     identity,
     route: ["session", "status"],
-    group: "Session" satisfies CliCommandLabel,
+    group: "Session" satisfies CliHelpGroup,
     summary:
       "Check Portal config and Keychain Session validity without printing secrets.",
     input: noActionRequest,
@@ -297,7 +297,7 @@ function buildImportCommand(setup: SessionCommandsSetup) {
   return changing({
     identity,
     route: ["session", "import"],
-    group: "Session" satisfies CliCommandLabel,
+    group: "Session" satisfies CliHelpGroup,
     summary:
       "Read a Session cookie from a local file and store it in macOS Keychain.",
     input: {

@@ -10,7 +10,7 @@ import { attachmentAdapter } from "./attachment-adapter.ts";
 import { buildAttachmentCommands } from "./attachment-commands.ts";
 import { buildFeedCommands } from "./feed-commands.ts";
 import { buildFeedDownloadCommand } from "./feed-download.ts";
-import { buildCliStart } from "./cli-start.ts";
+import { buildCliHelp } from "./cli-help.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { portalAdapter } from "./portal-adapter.ts";
 import {
@@ -151,7 +151,7 @@ export function buildCli(options: CliSetup) {
   ] as const;
   const contract = contractFor({
     cli: "compass",
-    help: buildCliStart("compass", { commands: allCommands }),
+    help: buildCliHelp("compass", { commands: allCommands }),
     commands: allCommands,
     causes: portalRefusalMap,
     state: state.descriptor,
