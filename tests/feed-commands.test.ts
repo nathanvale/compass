@@ -75,7 +75,6 @@ function setupFeedCli(options: {
       fetchFn: loopbackFetch,
       timeoutMilliseconds: options.timeoutMilliseconds ?? 5_000,
     }),
-    readStdin: () => Promise.resolve(""),
     ...(options.maxFeedPages === undefined
       ? {}
       : { maxFeedPages: options.maxFeedPages }),
@@ -258,7 +257,7 @@ describe("compass feed list", () => {
       "0",
       "--json",
     ]);
-    expect(badLimit.result.exitCode).toBe(2);
+    expect(badLimit.result.exitCode, badLimit.message).toBe(2);
     expect(badLimit.result.causeCode).toBe("USAGE_INVALID_INVOCATION");
 
     const badSince = await runFullEnvelope(cli, [

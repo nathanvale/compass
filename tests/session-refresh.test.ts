@@ -79,7 +79,6 @@ describe("session refresh and pending", () => {
         sessionAdapter,
         refreshAdapter: fakeOnePassword,
         probeSession: portalSessionProbe(loopbackFetch),
-        readStdin: () => Promise.resolve(""),
       });
 
       expect(await runEnvelope(cli, ["pending"])).toMatchObject({
@@ -138,7 +137,6 @@ describe("session refresh and pending", () => {
       stateFolder: { ok: true, value: join(root, "state-1") },
       sessionAdapter: createMemorySessionAdapter(),
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(""),
     });
     expect(
       await runEnvelope(missingLabelCli, ["session", "refresh"]),
@@ -165,7 +163,6 @@ describe("session refresh and pending", () => {
       sessionAdapter: createMemorySessionAdapter(),
       refreshAdapter: credentialRefreshAdapter(() => null),
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(""),
     });
     const liveNoTouchRan = await runInProcess(
       liveNoTouchCli.contract,
@@ -199,11 +196,13 @@ describe("session refresh and pending", () => {
       stateFolder: { ok: true, value: stateDir },
       sessionAdapter: createMemorySessionAdapter({ failReadBack: true }),
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
     const unconfirmedResult = await runFullEnvelope(unconfirmedCli, [
       "session",
       "import",
+      "--file",
+      join(root, "cookie.txt"),
     ]);
     expect(unconfirmedResult.result).toMatchObject({
       exitCode: 3,
@@ -231,9 +230,16 @@ describe("session refresh and pending", () => {
       stateFolder: { ok: true, value: stateDir },
       sessionAdapter: createMemorySessionAdapter(),
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
-    expect(await runEnvelope(healthyCli, ["session", "import"])).toMatchObject({
+    expect(
+      await runEnvelope(healthyCli, [
+        "session",
+        "import",
+        "--file",
+        join(root, "cookie.txt"),
+      ]),
+    ).toMatchObject({
       exitCode: 3,
       outcome: "refused",
       causeCode: "DOMAIN_COMPASS_UNRESOLVED",
@@ -260,10 +266,15 @@ describe("session refresh and pending", () => {
       stateFolder: { ok: true, value: stateDir },
       securityExecutable: null,
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
 
-    const refused = await runFullEnvelope(cli, ["session", "import"]);
+    const refused = await runFullEnvelope(cli, [
+      "session",
+      "import",
+      "--file",
+      join(root, "cookie.txt"),
+    ]);
     expect(refused.result).toMatchObject({
       exitCode: 3,
       outcome: "refused",

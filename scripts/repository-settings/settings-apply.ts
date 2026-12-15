@@ -8,12 +8,9 @@ import {
   readSettingsDefinition,
   type SettingsDefinition,
 } from "./settings-definition.ts";
+import { candidateRulesetRefusal } from "./settings-refusal.ts";
 import { readWorkflowChecks } from "./workflow-checks.ts";
-import {
-  compareSettings,
-  formatDriftLine,
-  type SettingsPlan,
-} from "./settings-drift.ts";
+import { compareSettings, type SettingsPlan } from "./settings-drift.ts";
 import {
   readLiveSettings,
   readRuleSuites,
@@ -34,15 +31,6 @@ export type PlanOutcome =
     }
   | SettingsRefusal;
 
-export type ApplyOutcome =
-  | {
-      readonly ok: true;
-      readonly applied: number;
-      readonly plan: SettingsPlan;
-      readonly slug: RepositoryTarget;
-    }
-  | SettingsRefusal;
-
 export async function verifySettingsReadBack(
   seam: SettingsSeam,
   slug: RepositoryTarget,
@@ -51,6 +39,12 @@ export async function verifySettingsReadBack(
 ): Promise<PlanOutcome> {
   const live = await readLiveSettings(seam, slug, definition);
   if (!live.ok) return live;
+  const [candidate, ...otherCandidates] = live.live.candidateRulesets;
+  if (live.live.liveRuleset === undefined && candidate !== undefined)
+    return candidateRulesetRefusal(slug, definition.ruleset.name, [
+      candidate,
+      ...otherCandidates,
+    ]);
   const plan = compareSettings(live.live, definition, checkContexts);
   return { ok: true, plan, slug, definition, checkContexts };
 }
@@ -232,82 +226,4 @@ export async function applySettingsPlan(
     if (failure !== undefined) return failure;
   }
   return undefined;
-}
-
-export async function applyRepositorySettings(
-  root: string,
-  seam: SettingsSeam,
-  slug: RepositoryTarget,
-  applyCommand = defaultApplyCommand,
-): Promise<ApplyOutcome> {
-  const planned = await planRepositorySettings(root, seam, slug);
-  if (!planned.ok) return planned;
-  const { plan } = planned;
-
-  if (!plan.admin) {
-    return {
-      ok: false,
-      kind: "not-admin",
-      message: `Account lacks admin permission on ${slug.repositoryOwner}/${slug.name}; no settings were changed.`,
-      repair: `sign in as an account with admin on ${slug.repositoryOwner}/${slug.name}, then rerun ${applyCommand}.`,
-    };
-  }
-
-  let writeError: SettingsRefusal | undefined;
-  if (plan.differences.length > 0) {
-    writeError = await applySettingsPlan(
-      seam,
-      slug,
-      planned.definition,
-      plan,
-      applyCommand,
-    );
-  }
-
-  const readBack = await verifySettingsReadBack(
-    seam,
-    slug,
-    planned.definition,
-    planned.checkContexts,
-  );
-  if (writeError !== undefined) {
-    if (!readBack.ok) {
-      return {
-        ...writeError,
-        message: `${writeError.message} Read-back also failed: ${readBack.message}`,
-      };
-    }
-    if (readBack.plan.differences.length > 0) {
-      const remainingText = readBack.plan.differences
-        .map(formatDriftLine)
-        .join("; ");
-      return {
-        ...writeError,
-        message: `${writeError.message} Read-back found ${String(readBack.plan.differences.length)} remaining difference(s): ${remainingText}.`,
-        remaining: readBack.plan.differences,
-      };
-    }
-    return writeError;
-  }
-  if (!readBack.ok) return readBack;
-  if (readBack.plan.differences.length > 0) {
-    const remainingText = readBack.plan.differences
-      .map(formatDriftLine)
-      .join("; ");
-    return {
-      ok: false,
-      kind: "readback-mismatch",
-      message: `Settings read-back after apply still found ${String(readBack.plan.differences.length)} difference(s): ${remainingText}.`,
-      repair:
-        "inspect the repository settings on GitHub to see why the write did not stick, then rerun bun run repo-settings --plan.",
-      remaining: readBack.plan.differences,
-    };
-  }
-
-  return {
-    ok: true,
-    applied: plan.differences.length,
-    plan: readBack.plan,
-    slug,
-  };
 }

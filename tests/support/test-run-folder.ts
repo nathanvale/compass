@@ -1,8 +1,10 @@
 import { afterAll } from "bun:test";
 import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { stopLiveGroups } from "../../scripts/process-runner.ts";
 import { holdTestOutput } from "./quiet-test-output.ts";
 import {
+  faultResultStoreVariable,
   insideFolder,
   stopProcess,
   teardownMark,
@@ -44,14 +46,28 @@ function guard(runFolder: string, testRunProcess: number): void {
   };
   afterAll(removeIfRunnerGone);
   process.on("exit", removeIfRunnerGone);
-  setInterval(() => {
+  const stopBunTest = () => stopProcess(0, false, "SIGKILL");
+  const watch = setInterval(() => {
     if (!runnerGone(testRunProcess)) return;
+    clearInterval(watch);
     removeRunFolder();
-    stopProcess(0, false, "SIGKILL");
-  }, 500).unref();
+    void stopLiveGroups().then(stopBunTest, stopBunTest);
+  }, 500);
+  watch.unref();
 }
 
+function stopLiveGroupsOnSignal(signal: NodeJS.Signals): void {
+  void stopLiveGroups(0);
+  process.off(signal, stopLiveGroupsOnSignal);
+  if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+}
+
+afterAll(() => stopLiveGroups());
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  process.on(signal, stopLiveGroupsOnSignal);
+
 holdTestOutput();
+process.env[faultResultStoreVariable] = "off";
 
 const runFolder = real(process.env[testRunFolderVariable]);
 const temp = real(process.env.TMPDIR);

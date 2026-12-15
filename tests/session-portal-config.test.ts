@@ -153,14 +153,21 @@ describe("state folder, config bounds, and pending guards", () => {
       stateFolder: portalFolderPath({ COMPASS_STATE_DIR: "relative/state" }),
       sessionAdapter: createMemorySessionAdapter(),
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
 
     expect(await runEnvelope(cli, ["pending"])).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_PRECONDITION_UNMET",
     });
-    expect(await runEnvelope(cli, ["session", "import"])).toMatchObject({
+    expect(
+      await runEnvelope(cli, [
+        "session",
+        "import",
+        "--file",
+        join(root, "cookie.txt"),
+      ]),
+    ).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
     });
@@ -216,7 +223,6 @@ describe("state folder, config bounds, and pending guards", () => {
       stateFolder: { ok: true, value: join(root, "state-1") },
       sessionAdapter: createMemorySessionAdapter(),
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(""),
     });
     expect(
       await runEnvelope(oversizeMapCli, ["session", "refresh"]),
@@ -257,10 +263,15 @@ describe("state folder, config bounds, and pending guards", () => {
         write: () => Promise.resolve(true),
       },
       probeSession,
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
     expect(
-      await runEnvelope(unconfirmedCli, ["session", "import"]),
+      await runEnvelope(unconfirmedCli, [
+        "session",
+        "import",
+        "--file",
+        join(root, "cookie.txt"),
+      ]),
     ).toMatchObject({
       causeCode: "DOMAIN_COMPASS_SESSION_UNCONFIRMED",
     });
@@ -274,7 +285,6 @@ describe("state folder, config bounds, and pending guards", () => {
       stateFolder: { ok: true, value: stateDir },
       sessionAdapter: createMemorySessionAdapter(),
       probeSession,
-      readStdin: () => Promise.resolve(""),
       state: brokenHistoryState,
     });
     const contract = contractFor({
@@ -320,7 +330,6 @@ describe("program truncation and strict base64 decoding", () => {
       stateFolder: { ok: true, value: join(root, "state-1") },
       securityExecutable: truncatedSecurity,
       probeSession,
-      readStdin: () => Promise.resolve(""),
     });
     expect(
       await runEnvelope(truncatedCli, ["session", "status"]),
@@ -345,7 +354,6 @@ describe("program truncation and strict base64 decoding", () => {
         stateFolder: { ok: true, value: join(root, "state-bad") },
         securityExecutable: badScript,
         probeSession,
-        readStdin: () => Promise.resolve(""),
       });
       expect(await runEnvelope(badCli, ["session", "status"])).toMatchObject({
         exitCode: 3,
@@ -366,7 +374,6 @@ describe("program truncation and strict base64 decoding", () => {
       stateFolder: { ok: true, value: join(root, "state-valid") },
       securityExecutable: validScript,
       probeSession,
-      readStdin: () => Promise.resolve(""),
     });
     expect(await runEnvelope(validCli, ["session", "status"])).toMatchObject({
       exitCode: 0,
@@ -393,9 +400,16 @@ describe("program truncation and strict base64 decoding", () => {
       stateFolder: { ok: true, value: join(root, "state") },
       securityExecutable: truncatedWriteScript,
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(syntheticCookie),
+      readSessionInput: () => Promise.resolve(syntheticCookie),
     });
-    expect(await runEnvelope(cli, ["session", "import"])).toMatchObject({
+    expect(
+      await runEnvelope(cli, [
+        "session",
+        "import",
+        "--file",
+        join(root, "cookie.txt"),
+      ]),
+    ).toMatchObject({
       exitCode: 3,
       outcome: "failed",
       causeCode: "DOMAIN_COMPASS_SESSION_UNCONFIRMED",
@@ -430,7 +444,6 @@ describe("program truncation and strict base64 decoding", () => {
       sessionAdapter: createMemorySessionAdapter(),
       onePasswordExecutable: truncatedOp,
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(""),
     });
     expect(await runEnvelope(cli, ["session", "refresh"])).toMatchObject({
       exitCode: 3,

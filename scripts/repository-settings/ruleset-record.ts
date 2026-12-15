@@ -6,6 +6,10 @@ import {
   unknownList,
 } from "./settings-definition.ts";
 
+function pushUnique(list: string[], field: string): void {
+  if (!list.includes(field)) list.push(field);
+}
+
 const pullRequestBooleanKeys = [
   "dismiss_stale_reviews_on_push",
   "require_code_owner_review",
@@ -60,6 +64,31 @@ function validatePullRequestRule(
   validatePullRequestLists(parameters, unreadable);
 }
 
+function validateRequiredStatusCheckEntries(
+  checks: readonly unknown[],
+  unreadable: string[],
+): void {
+  const prefix =
+    "ruleset.rules.required_status_checks.parameters.required_status_checks";
+  for (const entry of checks) {
+    if (!isPlainRecord(entry)) {
+      pushUnique(unreadable, prefix);
+      continue;
+    }
+    const context = ownField(entry, "context");
+    if (typeof context !== "string" || context.trim() === "")
+      pushUnique(unreadable, `${prefix}.context`);
+    const integrationId = ownField(entry, "integration_id");
+    if (
+      integrationId !== undefined &&
+      integrationId !== null &&
+      !isNonNegativeInteger(integrationId)
+    ) {
+      pushUnique(unreadable, `${prefix}.integration_id`);
+    }
+  }
+}
+
 function validateRequiredChecksRule(
   parameters: unknown,
   unreadable: string[],
@@ -82,11 +111,14 @@ function validateRequiredChecksRule(
       "ruleset.rules.required_status_checks.parameters.do_not_enforce_on_create",
     );
   }
-  if (!Array.isArray(ownField(parameters, "required_status_checks"))) {
+  const checks = ownField(parameters, "required_status_checks");
+  if (!Array.isArray(checks)) {
     unreadable.push(
       "ruleset.rules.required_status_checks.parameters.required_status_checks",
     );
+    return;
   }
+  validateRequiredStatusCheckEntries(checks, unreadable);
 }
 
 function validateCopilotRule(parameters: unknown, unreadable: string[]): void {
@@ -106,11 +138,34 @@ function validateCopilotRule(parameters: unknown, unreadable: string[]): void {
   }
 }
 
+function validateConditions(
+  raw: Record<string, unknown>,
+  unreadable: string[],
+): void {
+  const conditions = ownField(raw, "conditions");
+  if (!isPlainRecord(conditions)) {
+    unreadable.push("ruleset.conditions");
+    return;
+  }
+  const refName = ownField(conditions, "ref_name");
+  if (!isPlainRecord(refName)) {
+    unreadable.push("ruleset.conditions.ref_name");
+    return;
+  }
+  if (!isStringArray(ownField(refName, "include"))) {
+    unreadable.push("ruleset.conditions.ref_name.include");
+  }
+  if (!isStringArray(ownField(refName, "exclude"))) {
+    unreadable.push("ruleset.conditions.ref_name.exclude");
+  }
+}
+
 export function checkLiveRuleset(raw: unknown): readonly string[] {
   const unreadable: string[] = [];
   if (!isPlainRecord(raw)) return ["ruleset"];
   if (!Array.isArray(ownField(raw, "bypass_actors")))
     unreadable.push("ruleset.bypass_actors");
+  validateConditions(raw, unreadable);
   const rules = ownField(raw, "rules");
   if (!Array.isArray(rules)) {
     unreadable.push("ruleset.rules");
@@ -122,6 +177,10 @@ export function checkLiveRuleset(raw: unknown): readonly string[] {
       continue;
     }
     const type = ownField(rule, "type");
+    if (typeof type !== "string" || type.trim() === "") {
+      pushUnique(unreadable, "ruleset.rules.type");
+      continue;
+    }
     const parameters = ownField(rule, "parameters");
     if (type === "pull_request")
       validatePullRequestRule(parameters, unreadable);
@@ -169,13 +228,16 @@ function normaliseRequiredStatusChecks(
 ): Record<string, unknown> {
   const rawChecks = unknownList(ownField(parameters, "required_status_checks"));
   const checks = rawChecks
-    .map((entry) => ({
-      context: readText(ownField(entry, "context")),
-      integration_id:
-        ownField(entry, "integration_id") === undefined
-          ? null
-          : Number(ownField(entry, "integration_id")),
-    }))
+    .map((entry) => {
+      const integrationId = ownField(entry, "integration_id");
+      return {
+        context: readText(ownField(entry, "context")),
+        integration_id:
+          integrationId === undefined || integrationId === null
+            ? null
+            : Number(integrationId),
+      };
+    })
     .sort((left, right) => compareText(left.context, right.context));
   return {
     do_not_enforce_on_create: Boolean(

@@ -21,13 +21,11 @@ Source packet: https://github.com/nathanvale/compass
 
 ## Check routes
 
-- The whole gate: `bun run check`. Types only: `bun check --no-script` (Bun's own type checker, agent-friendly output; without the flag Bun runs this repository's check script instead).
+- Types only: `bun check --no-script` (Bun's own type checker, agent-friendly output; without the flag Bun runs this repository's check script instead).
 - Edit-time type errors for one file, before saving: TypeScript's language server, `tsc --lsp --stdio`, with pull diagnostics (`textDocument/diagnostic`); your harness's setup starts it; the template does not. Fallback: `bun check --no-script` or `bun run check`.
 - What will my change rerun, with reasons, without running it: `bunx turbo query affected --tasks build test --exit-code`. Exit 1 means affected tasks were found, 0 means none, and 2 means an error.
 - Where the packages and their tasks are: `bunx turbo ls --output=json`.
 - Run only what my change affects: `bunx turbo run build test --affected`.
-- Run everything and replay what is unchanged from the cache every worktree shares: `bun run check`.
-- Quick loop (stops after 3 failures): `bun run test:quick`; full runs (`bun run check`, Hosted check) never bail.
 - Test output: passing test bodies print nothing, not even their `console.log` (hooks still print); coverage goes to `.coverage/lcov.info`; the Hosted check uploads the JUnit report as `test-results` (`gh run download <run> -n test-results`).
 - Apply safe lint fixes: `bunx eslint . --fix --fix-type layout,suggestion` (never `problem` fixes); preview with `--fix-dry-run -f json`.
 - Did my change add code problems, weaken a test or add a suppression? `bunx fallow audit --format json --quiet --explain` (changed files only; `bun run check` runs the same audit against the merge base with `origin/main`, and the commit hook runs it on the staged tree).
@@ -45,7 +43,6 @@ Source packet: https://github.com/nathanvale/compass
 
 - While designing, run `domain-modeling`: it finds the terms and records them in `GLOSSARY.md`.
 - To structure or audit the glossary (one preferred term per concept, synonyms on _Avoid_), run `taxonomy-design`.
-- Name files, folders and symbols with glossary terms; `bun run check:names` enforces it.
 
 <!-- END:agent-repo-template-naming-routes -->
 
@@ -80,3 +77,20 @@ Uses the five default triage labels (`needs-triage`, `needs-info`, `ready-for-ag
 ### Domain docs
 
 Single-context repo (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+<!-- BEGIN:agent-repo-template-upgrade-routes -->
+
+## Template upgrades
+
+`.template.json` is this repository's stamp: the template commit it was made from (`templateRevision`) and the records of the template's Marked blocks. A Template upgrade reads it from the committed HEAD and rewrites it, so never edit it by hand.
+
+Take a Template upgrade from a checkout of the template (nathanvale/agent-repo-template), not from here, with PATH set to this repository's folder. Preview first, then apply onto a branch:
+
+```sh
+bun run upgrade plan --repository PATH
+bun run upgrade apply --repository PATH
+```
+
+The template's `docs/template-upgrade.md` is the guide. A Template upgrade does not move the kernel Pin; `bun run pin:move <kernel commit> --repository PATH`, also from the template checkout, does.
+
+<!-- END:agent-repo-template-upgrade-routes -->

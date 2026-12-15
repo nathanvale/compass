@@ -19,9 +19,11 @@ import {
   stagedNameWordProblems,
 } from "./name-words.ts";
 import { holdsTestFile, readRepository, testFilePlaces } from "./repository.ts";
+import { isWorkspaceRepository } from "./package-lister.ts";
 import {
   publicNameProblems,
   repositoryNamePaths,
+  repositoryWorkspacePackages,
   workspacePackageProblems,
 } from "./public-surface.ts";
 
@@ -56,7 +58,67 @@ function problemsGiven(
   );
 }
 
-function placementProblems(tree: string, names: readonly string[]): string[] {
+function workspaceTestDestination(
+  packages: readonly string[],
+  name: string,
+): string {
+  const owner = packages.find((pkg) => name.startsWith(`${pkg}/`));
+  if (owner !== undefined) return `${owner}/tests/`;
+  const [first] = packages;
+  return first !== undefined
+    ? `a Workspace package's tests/ folder (for example ${first}/tests/)`
+    : "a Workspace package's tests/ folder";
+}
+
+function rootFolderProblem(
+  name: string,
+  nameSet: ReadonlySet<string>,
+): string | undefined {
+  if (name === "src" || (name.startsWith("src/") && !nameSet.has("src")))
+    return `${name} is under a root src/ folder in a Workspace repository, where source files live inside Workspace packages. Repair: move it under a Workspace package's src/ folder. Done when bun run check:names --staged passes.`;
+  if (
+    name === "tests" ||
+    (name.startsWith("tests/") &&
+      !name.endsWith(".test.ts") &&
+      !nameSet.has("tests"))
+  )
+    return `${name} is under a root tests/ folder in a Workspace repository, where test files live inside Workspace packages. Repair: move it under a Workspace package's tests/ folder. Done when bun run check:names --staged passes.`;
+  return undefined;
+}
+
+function workspacePlacementProblem(
+  name: string,
+  packages: readonly string[],
+  nameSet: ReadonlySet<string>,
+): string | undefined {
+  const rootProblem = rootFolderProblem(name, nameSet);
+  if (rootProblem !== undefined) return rootProblem;
+  if (!name.endsWith(".test.ts")) return undefined;
+  if (packages.some((pkg) => name.startsWith(`${pkg}/tests/`)))
+    return undefined;
+  const destination = workspaceTestDestination(packages, name);
+  return `${name} is a test file outside every Workspace package's tests/ folder. Repair: move it into ${destination}. Done when bun run check:names --staged passes.`;
+}
+
+function workspacePlacementProblems(
+  packages: readonly string[],
+  names: readonly string[],
+): string[] {
+  const nameSet = new Set(names);
+  return names.flatMap((name) => {
+    const problem = workspacePlacementProblem(name, packages, nameSet);
+    return problem === undefined ? [] : [problem];
+  });
+}
+
+function placementProblems(
+  tree: string,
+  names: readonly string[],
+  staged = false,
+): string[] {
+  const packages = repositoryWorkspacePackages(tree, staged);
+  if (isWorkspaceRepository(packages))
+    return workspacePlacementProblems(packages, names);
   if (!existsSync(join(tree, "repository.json"))) return [];
   const { testAreas } = readRepository(tree);
   const places = testFilePlaces(testAreas).join(", ");
@@ -103,7 +165,7 @@ async function stagedProblems(root: string): Promise<string[]> {
   );
   return [
     ...problemsGiven(root, (path) => stagedText(root, path), names, true),
-    ...placementProblems(root, names),
+    ...placementProblems(root, names, true),
     ...workspacePackageProblems(root, true),
     ...(await publicNameProblems(root, true)),
     ...(await stagedNameWordProblems(root)),

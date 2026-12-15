@@ -17,6 +17,7 @@
     "noUncheckedIndexedAccess": true,
     "noUncheckedSideEffectImports": true,
     "noImplicitOverride": true,
+    "erasableSyntaxOnly": true,
     "resolveJsonModule": true,
     "types": ["bun"]
   }

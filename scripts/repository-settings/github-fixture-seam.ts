@@ -1,4 +1,3 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import type { SeamAction, SeamResult, SettingsSeam } from "./github-seam.ts";
 import { readText } from "./settings-definition.ts";
 
@@ -448,12 +447,4 @@ export function createFixtureSeam(
       );
     },
   };
-}
-
-export function fileFixtureSeam(filePath: string): SettingsSeam {
-  // SAFETY: JSON fixture file follows the FixtureState schema verified by tests.
-  const state = JSON.parse(readFileSync(filePath, "utf8")) as FixtureState;
-  return createFixtureSeam(state, () => {
-    writeFileSync(filePath, `${JSON.stringify(state, null, 2)}\n`);
-  });
 }

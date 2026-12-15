@@ -16,6 +16,7 @@ import {
 } from "./settings-drift.ts";
 import {
   commandSeamRefusal,
+  refusal,
   repoBase,
   repoLabel,
   requestFailedRefusal,
@@ -40,17 +41,26 @@ function checkRunNames(res: SeamResult): readonly string[] | undefined {
     : undefined;
 }
 
-function recentPullRequestShas(res: SeamResult): readonly string[] | undefined {
-  if (res.status !== 200 || !Array.isArray(res.body)) return undefined;
+type PullRequestShasResult =
+  | { readonly ok: true; readonly shas: readonly string[] }
+  | { readonly ok: false; readonly field: "pulls" | "pulls.head.sha" };
+
+function readPullRequestSha(pull: unknown): string | undefined {
+  const head = ownField(pull, "head");
+  const sha = ownField(head, "sha");
+  return typeof sha === "string" && sha.trim() !== "" ? sha : undefined;
+}
+
+function recentPullRequestShas(res: SeamResult): PullRequestShasResult {
+  if (res.status !== 200 || !Array.isArray(res.body))
+    return { ok: false, field: "pulls" };
   const shas: string[] = [];
   for (const pull of unknownList(res.body)) {
-    const sha = ownField(ownField(pull, "head"), "sha");
-    if (typeof sha === "string" && sha.trim() !== "" && !shas.includes(sha)) {
-      shas.push(sha);
-      if (shas.length >= 3) break;
-    }
+    const sha = readPullRequestSha(pull);
+    if (sha === undefined) return { ok: false, field: "pulls.head.sha" };
+    if (shas.length < 3 && !shas.includes(sha)) shas.push(sha);
   }
-  return shas;
+  return { ok: true, shas };
 }
 
 async function readRecentChecks(
@@ -75,12 +85,12 @@ async function readRecentChecks(
   };
   addRuns(branchRuns);
   const pullShas = recentPullRequestShas(pullsResponse);
-  if (pullShas === undefined) {
-    unreadable.push("pulls");
+  if (!pullShas.ok) {
+    unreadable.push(pullShas.field);
     return [...names];
   }
   for (const response of await Promise.all(
-    pullShas.map((sha) =>
+    pullShas.shas.map((sha) =>
       seam.request("GET", `${base}/commits/${sha}/check-runs`),
     ),
   ))
@@ -88,12 +98,14 @@ async function readRecentChecks(
   return [...names];
 }
 
-async function readSecondarySettings(
-  seam: SettingsSeam,
-  slug: RepositoryTarget,
-  base: string,
-  defaultBranch: string,
-) {
+async function readSecondarySettings(options: {
+  readonly seam: SettingsSeam;
+  readonly slug: RepositoryTarget;
+  readonly base: string;
+  readonly defaultBranch: string;
+  readonly admin: boolean;
+}) {
+  const { seam, slug, base, defaultBranch, admin } = options;
   const get = (path: string) => seam.request("GET", `${base}${path}`);
   const [vulnAlerts, autoFixes, pvr, workflowPerms, forkApproval, retention] =
     await Promise.all([
@@ -104,6 +116,15 @@ async function readSecondarySettings(
       get("/actions/permissions/fork-pr-contributor-approval"),
       get("/actions/permissions/artifact-and-log-retention"),
     ]);
+
+  if (autoFixes.status === 404 && !admin) {
+    const repo = repoLabel(slug);
+    return refusal(
+      "unreadable-field",
+      `Cannot read security.automated_security_fixes from GET ${base}/automated-security-fixes on ${repo}: HTTP 404 without permissions.admin cannot be distinguished from disabled.`,
+      `sign in as an account with admin on ${repo}, then rerun bun run repo-settings.`,
+    );
+  }
 
   const unreadable: string[] = [];
   const read = <T>(
@@ -135,11 +156,10 @@ async function readSecondarySettings(
         : vulnAlerts.status === 404
           ? false
           : (unreadable.push("security.vulnerability_alerts"), false),
-    automated_security_fixes: readBool(
-      autoFixes,
-      "enabled",
-      "security.automated_security_fixes",
-    ),
+    automated_security_fixes:
+      autoFixes.status === 404
+        ? false
+        : readBool(autoFixes, "enabled", "security.automated_security_fixes"),
     private_vulnerability_reporting: readBool(
       pvr,
       "enabled",
@@ -220,18 +240,22 @@ export async function readLiveSettings(
   if (typeof adminRaw !== "boolean")
     return unreadableFieldsRefusal(slug, ["permissions.admin"]);
   const admin = adminRaw;
-  const isPrivate = ownField(repoResponse.body, "private") === true;
+  const privateRaw = ownField(repoResponse.body, "private");
+  if (typeof privateRaw !== "boolean")
+    return unreadableFieldsRefusal(slug, ["private"]);
+  const isPrivate = privateRaw;
   const defaultBranch = defaultBranchRaw;
 
   const ruleset = await readRulesetByName(seam, slug, definition, isPrivate);
   if (!ruleset.ok) return ruleset;
 
-  const secondary = await readSecondarySettings(
+  const secondary = await readSecondarySettings({
     seam,
     slug,
     base,
     defaultBranch,
-  );
+    admin,
+  });
   if (!secondary.ok) return secondary;
   return {
     ok: true,

@@ -1,17 +1,117 @@
 import { resolve } from "node:path";
-import { fileFixtureSeam } from "./repository-settings/github-fixture-seam.ts";
+import { fileFixtureSeam } from "./repository-settings/fixture-file-seam.ts";
 import {
   commandSeam,
+  type RepositoryTarget,
   resolveRepositoryTarget,
+  type SettingsSeam,
 } from "./repository-settings/github-seam.ts";
 import {
-  applyRepositorySettings,
+  applySettingsPlan,
   readRuleSuites,
   planRepositorySettings,
+  type SettingsRefusal,
+  verifySettingsReadBack,
 } from "./repository-settings/settings-apply.ts";
-import { formatDriftLine } from "./repository-settings/settings-drift.ts";
+import {
+  formatDriftLine,
+  type SettingsPlan,
+} from "./repository-settings/settings-drift.ts";
+import {
+  formatRepairTargetFlags,
+  formatRepairCommand,
+  type RepairTargetFlags,
+} from "./repository-settings/settings-refusal.ts";
 
 const generatedApplyCommand = "bun run repo-settings --apply";
+const defaultApplyCommand = "bun run repo-settings apply";
+
+export type ApplyOutcome =
+  | {
+      readonly ok: true;
+      readonly applied: number;
+      readonly plan: SettingsPlan;
+      readonly slug: RepositoryTarget;
+    }
+  | SettingsRefusal;
+
+export async function applyRepositorySettings(
+  root: string,
+  seam: SettingsSeam,
+  slug: RepositoryTarget,
+  applyCommand = defaultApplyCommand,
+): Promise<ApplyOutcome> {
+  const planned = await planRepositorySettings(root, seam, slug);
+  if (!planned.ok) return planned;
+  const { plan } = planned;
+
+  if (!plan.admin) {
+    return {
+      ok: false,
+      kind: "not-admin",
+      message: `Account lacks admin permission on ${slug.repositoryOwner}/${slug.name}; no settings were changed.`,
+      repair: `sign in as an account with admin on ${slug.repositoryOwner}/${slug.name}, then rerun ${applyCommand}.`,
+    };
+  }
+
+  let writeError: SettingsRefusal | undefined;
+  if (plan.differences.length > 0) {
+    writeError = await applySettingsPlan(
+      seam,
+      slug,
+      planned.definition,
+      plan,
+      applyCommand,
+    );
+  }
+
+  const readBack = await verifySettingsReadBack(
+    seam,
+    slug,
+    planned.definition,
+    planned.checkContexts,
+  );
+  if (writeError !== undefined) {
+    if (!readBack.ok) {
+      return {
+        ...writeError,
+        message: `${writeError.message} Read-back also failed: ${readBack.message}`,
+      };
+    }
+    if (readBack.plan.differences.length > 0) {
+      const remainingText = readBack.plan.differences
+        .map(formatDriftLine)
+        .join("; ");
+      return {
+        ...writeError,
+        message: `${writeError.message} Read-back found ${String(readBack.plan.differences.length)} remaining difference(s): ${remainingText}.`,
+        remaining: readBack.plan.differences,
+      };
+    }
+    return writeError;
+  }
+  if (!readBack.ok) return readBack;
+  if (readBack.plan.differences.length > 0) {
+    const remainingText = readBack.plan.differences
+      .map(formatDriftLine)
+      .join("; ");
+    return {
+      ok: false,
+      kind: "readback-mismatch",
+      message: `Settings read-back after apply still found ${String(readBack.plan.differences.length)} difference(s): ${remainingText}.`,
+      repair:
+        "inspect the repository settings on GitHub to see why the write did not stick, then rerun bun run repo-settings --plan.",
+      remaining: readBack.plan.differences,
+    };
+  }
+
+  return {
+    ok: true,
+    applied: plan.differences.length,
+    plan: readBack.plan,
+    slug,
+  };
+}
 const usage =
   "Usage: bun run repo-settings [--plan | --apply | --explain] [--repo owner/name] [--root path] [--fixtures path] [--json]";
 
@@ -35,7 +135,9 @@ function parseArguments(args: readonly string[]) {
   let explicitModeFlag: string | undefined;
   let repo: string | undefined;
   let root = resolve(import.meta.dir, "..");
+  let rootArg: string | undefined;
   let fixtures: string | undefined;
+  let fixturesArg: string | undefined;
   let json = false;
   let help = false;
 
@@ -62,18 +164,33 @@ function parseArguments(args: readonly string[]) {
       index += 1;
       const next = requireOptionValue(args, index, "--root");
       if (next === undefined) return undefined;
+      rootArg = next;
       root = resolve(next);
     } else if (arg === "--fixtures") {
       index += 1;
       const next = requireOptionValue(args, index, "--fixtures");
       if (next === undefined) return undefined;
+      fixturesArg = next;
       fixtures = resolve(next);
     } else {
       process.stderr.write(`Unknown option ${String(arg)}. ${usage}\n`);
       return undefined;
     }
   }
-  return { mode: explicitMode ?? "plan", repo, root, fixtures, json, help };
+  const repairFlags: RepairTargetFlags = {
+    repo,
+    root: rootArg,
+    fixtures: fixturesArg,
+  };
+  return {
+    mode: explicitMode ?? "plan",
+    repo,
+    root,
+    fixtures,
+    repairFlags,
+    json,
+    help,
+  };
 }
 
 export async function runRepositorySettings(
@@ -118,7 +235,11 @@ export async function runRepositorySettings(
   if (parsed.mode === "explain") {
     const explained = await readRuleSuites(seam, slug);
     if (!explained.ok) {
-      writeStderr(`${explained.message} Repair: ${explained.repair}\n`);
+      const repair = formatRepairTargetFlags(
+        explained.repair,
+        parsed.repairFlags,
+      );
+      writeStderr(`${explained.message} Repair: ${repair}\n`);
       return 3;
     }
     if (parsed.json) {
@@ -136,14 +257,22 @@ export async function runRepositorySettings(
   }
 
   if (parsed.mode === "apply") {
+    const applyCommand = formatRepairCommand(
+      generatedApplyCommand,
+      parsed.repairFlags,
+    );
     const applied = await applyRepositorySettings(
       parsed.root,
       seam,
       slug,
-      generatedApplyCommand,
+      applyCommand,
     );
     if (!applied.ok) {
-      writeStderr(`${applied.message} Repair: ${applied.repair}\n`);
+      const repair = formatRepairTargetFlags(
+        applied.repair,
+        parsed.repairFlags,
+      );
+      writeStderr(`${applied.message} Repair: ${repair}\n`);
       return 3;
     }
     if (parsed.json) {
@@ -158,7 +287,8 @@ export async function runRepositorySettings(
 
   const planned = await planRepositorySettings(parsed.root, seam, slug);
   if (!planned.ok) {
-    writeStderr(`${planned.message} Repair: ${planned.repair}\n`);
+    const repair = formatRepairTargetFlags(planned.repair, parsed.repairFlags);
+    writeStderr(`${planned.message} Repair: ${repair}\n`);
     return 3;
   }
   if (parsed.json) {

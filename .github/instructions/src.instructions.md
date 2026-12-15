@@ -11,4 +11,4 @@ Check every changed file in `src/` and `scripts/` for these bug classes:
 - **Truncated output:** partial or truncated process or stream output is refused rather than silently accepted.
 - **Malformed input:** malformed, missing or unexpected input fails closed instead of falling back or guessing.
 - **Migration parity:** when replacing or removing code, check that every behaviour, flag and setting of the removed code is kept unless the ticket explicitly drops it.
-- **Actionable refusals:** every refusal names its cause and a `Repair:` action (`CODING_STANDARDS.md T4`).
+- **Actionable refusals:** every refusal names its cause and a `Repair:` action.

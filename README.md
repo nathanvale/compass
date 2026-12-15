@@ -78,7 +78,7 @@ Read-only commands write zero files to disk and acquire zero state locks:
 
 Changing commands record operations through the kernel state add-on:
 
-- `bun run start -- session import` reads a Session cookie from standard input and stores it in macOS Keychain.
+- `bun run start -- session import --file <path>` reads a Session cookie from a local file and stores it in macOS Keychain.
 - `bun run start -- session refresh` reads the stored Session cookie from 1Password in Touch ID mode, verifies it against the Portal, and stores it in macOS Keychain. Update the 1Password field first if the Portal cookie has expired. (Live No-touch mode awaits `ProgramRequest.env` in `agent-cli-kernel`.)
 - `bun run start -- attachment download` downloads one Attachment atomically and idempotently by `--attachment-id`, validated `--path` under `/Services/FileDownload/`, and `--out-dir`.
 - `bun run start -- feed download` downloads all Attachments for matched Feed items (default `--limit 10`, plus optional `--since <iso>` and `--until <iso>`) sequentially into `<out-dir>/<feedItemId>/<attachmentId>-<safe-name>`, skipping files already present and reporting any partial failures.

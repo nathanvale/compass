@@ -31,9 +31,12 @@ const gitLocationVariables: readonly string[] = [
   "GIT_OBJECT_DIRECTORY",
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
   "GIT_COMMON_DIR",
+  "GIT_PREFIX",
+  "GIT_SUPER_PREFIX",
+  "GIT_QUARANTINE_PATH",
 ];
 
-function sanitizedGitEnvironment(
+function gitEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {
   const cleaned = Object.fromEntries(
@@ -57,7 +60,7 @@ function runGitOriginUrl(
 ): RepositoryTarget | undefined {
   const remote = Bun.spawnSync(["git", ...args], {
     cwd: root,
-    env: sanitizedGitEnvironment(env),
+    env: gitEnvironment(env),
     stdout: "pipe",
     stderr: "pipe",
     timeout: gitTimeoutMilliseconds,
@@ -157,7 +160,7 @@ function extractMessage(stderr: string, body: unknown): string {
   return stderr.trim();
 }
 
-export function commandSeamArguments(
+function commandSeamArguments(
   method: SeamAction,
   endpoint: string,
   hasPayload: boolean,

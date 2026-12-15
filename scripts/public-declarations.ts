@@ -422,6 +422,19 @@ export function publicDeclarationsAtCommit(
   return publicDeclarations(root, texts, surface);
 }
 
+export function exportedAtBase(root: string, base: string) {
+  return ({ path, export: name }: { path?: string; export?: string }) => {
+    if (path === undefined || name === undefined) return false;
+    const shown = gitInNamesCheck(root, ["show", `${base}:${path}`]);
+    if (shown.exitCode !== 0) return false;
+    const texts = new Map([[path, utf8Strict.decode(shown.stdout)]]);
+    const surface = { exports: [path], consumedExports: [], importers: [] };
+    return publicDeclarations(root, texts, surface).some(
+      (found) => found.declaration === name,
+    );
+  };
+}
+
 export function indexDeclarationsByKey(
   declarations: readonly PublicDeclaration[],
 ): Map<string, string[]> {

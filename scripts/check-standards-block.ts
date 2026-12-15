@@ -5,6 +5,7 @@ import { markedBlockOf, markedBlockProblems } from "./marked-block.ts";
 export const standardsBlockName = "agent-repo-template-coding-standards";
 export const checkRoutesBlockName = "agent-repo-template-check-routes";
 export const namingRoutesBlockName = "agent-repo-template-naming-routes";
+export const upgradeRoutesBlockName = "agent-repo-template-upgrade-routes";
 const templateFile = ".template.json";
 
 type RecordedBlock = {
@@ -28,6 +29,11 @@ const recordedBlocks: readonly RecordedBlock[] = [
     file: "AGENTS.md",
     block: namingRoutesBlockName,
     field: "namingRoutesBlockSha256",
+  },
+  {
+    file: "AGENTS.md",
+    block: upgradeRoutesBlockName,
+    field: "upgradeRoutesBlockSha256",
   },
 ];
 
@@ -84,7 +90,9 @@ function recordedBlockProblems(root: string): string[] {
       recordedSha256(root, field),
     );
     const routes =
-      block === standardsBlockName || problems.length > 0
+      block === standardsBlockName ||
+      block === upgradeRoutesBlockName ||
+      problems.length > 0
         ? []
         : routeCommandProblems(markedBlockOf(text, block), scripts);
     return [...problems, ...routes].map((problem) => `${file}: ${problem}`);

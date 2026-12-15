@@ -243,6 +243,39 @@ export async function readRulesetByName(
     : candidates;
 }
 
+type FailedRuleSuiteSummary = {
+  readonly id: number;
+  readonly ref: string;
+  readonly actorName: string;
+};
+
+function parseFailedRuleSuites(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly suites: readonly FailedRuleSuiteSummary[] }
+  | { readonly ok: false; readonly field: "rule_suites" | "rule_suites.id" } {
+  if (!Array.isArray(raw)) return { ok: false, field: "rule_suites" };
+  const suites: FailedRuleSuiteSummary[] = [];
+  for (const entry of Array.from<unknown>(raw)) {
+    if (!isPlainRecord(entry)) return { ok: false, field: "rule_suites" };
+    if (ownField(entry, "result") !== "fail") continue;
+    const rawId = ownField(entry, "id");
+    if (
+      typeof rawId !== "number" ||
+      !Number.isSafeInteger(rawId) ||
+      rawId <= 0
+    ) {
+      return { ok: false, field: "rule_suites.id" };
+    }
+    suites.push({
+      id: rawId,
+      ref: readText(ownField(entry, "ref")),
+      actorName: readText(ownField(entry, "actor_name")),
+    });
+  }
+  return { ok: true, suites };
+}
+
 export async function readRuleSuites(
   seam: SettingsSeam,
   slug: RepositoryTarget,
@@ -272,15 +305,13 @@ export async function readRuleSuites(
       )
     );
 
-  if (!Array.isArray(listResponse.body))
-    return unreadableFieldsRefusal(slug, ["rule_suites"]);
-  const failedSuites = Array.from<unknown>(listResponse.body).filter(
-    (entry) => ownField(entry, "result") === "fail",
-  );
+  const parsedSuites = parseFailedRuleSuites(listResponse.body);
+  if (!parsedSuites.ok)
+    return unreadableFieldsRefusal(slug, [parsedSuites.field]);
   const explanations: RuleSuiteReport[] = [];
 
-  for (const suite of failedSuites) {
-    const id = Number(ownField(suite, "id") ?? 0);
+  for (const suite of parsedSuites.suites) {
+    const { id } = suite;
     const detailResponse = await seam.request(
       "GET",
       `${base}/rulesets/rule-suites/${String(id)}`,
@@ -315,8 +346,8 @@ export async function readRuleSuites(
       }));
     explanations.push({
       id,
-      ref: textField(detail, "ref", textField(suite, "ref")),
-      actor: textField(detail, "actor_name", textField(suite, "actor_name")),
+      ref: textField(detail, "ref", suite.ref),
+      actor: textField(detail, "actor_name", suite.actorName),
       result: textField(detail, "result", "fail"),
       evaluations,
     });

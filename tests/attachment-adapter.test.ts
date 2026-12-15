@@ -264,7 +264,6 @@ describe("transaction confirmation and scope isolation", () => {
             outputPath: missingOutputPath,
           }),
       },
-      readStdin: () => Promise.resolve(""),
     });
 
     const env = await runFullEnvelope(cli, [
@@ -336,7 +335,6 @@ describe("transaction confirmation and scope isolation", () => {
       probeSession: portalSessionProbe(loopbackFetch),
       portal: portalAdapter({ fetchFn: loopbackFetch }),
       attachments: attachmentAdapter({ fetchFn: loopbackFetch }),
-      readStdin: () => Promise.resolve(""),
     });
 
     const partial = await runFullEnvelope(cli, [
@@ -426,7 +424,6 @@ describe("transaction confirmation and scope isolation", () => {
       stateFolder: { ok: true, value: stateDir },
       sessionAdapter,
       probeSession: portalSessionProbe(loopbackFetch),
-      readStdin: () => Promise.resolve(""),
       state: unconfirmedState,
     });
     const sessionRefresh = buildSessionRefreshCommands({

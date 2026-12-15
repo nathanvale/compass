@@ -61,9 +61,9 @@ const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
 const configRepairText =
   "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
 const credentialsUnavailableRepairText =
-  "Check 1password.json and 1Password access, or run compass session import.";
+  "Check 1password.json and 1Password access, or run compass session import --file <path>.";
 const refreshExpiredRepairText =
-  "Sign in to the Portal in a browser and update the 1Password entry or run compass session import.";
+  "Sign in to the Portal in a browser and update the 1Password entry or run compass session import --file <path>.";
 const refreshUnavailableRepairText =
   "Retry compass session refresh once the Portal is reachable.";
 const refreshHeldRepairText =
@@ -205,9 +205,8 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         repairAction: credentialsUnavailableRepairText,
         guidance: {
           next: {
-            kind: "command",
-            command: "compass.session.import",
-            args: [],
+            kind: "instruction",
+            text: credentialsUnavailableRepairText,
           },
         },
         independentObservable:
@@ -222,9 +221,8 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         repairAction: refreshExpiredRepairText,
         guidance: {
           next: {
-            kind: "command",
-            command: "compass.session.import",
-            args: [],
+            kind: "instruction",
+            text: refreshExpiredRepairText,
           },
         },
         independentObservable: "compass.session.refresh:session-expired",

@@ -8,6 +8,10 @@
   "globalDependencies": [
     "bunfig.toml",
     "bun.lock",
+    "mise.toml",
+    "mise.lock",
+    ".config/mise.toml",
+    ".config/mise.lock",
     "tsconfig.json",
     "tsconfig.base.json"
   ],
