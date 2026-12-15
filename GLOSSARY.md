@@ -75,4 +75,20 @@ _Avoid_: File path, URL, endpoint
 A versioned, lasting identifier for one **Feed item** or **Attachment** built from the **Portal** item's own ID, never from a list position or local path, matching the `agent-wiki-core` source locator contract; see also **Feed item** and **Attachment**.
 _Avoid_: Link, URL, pointer
 
+**Ingestion batch**:
+A closed `agent-wiki-core` `BatchV1` payload exported by `compass feed export` for a **Window** and target record or party, carrying **Feed item** and **Attachment** entries with `text` omitted and **Source locators**; see also **Lookback days** and **Store epoch**.
+_Avoid_: Dump, export bundle
+
+**Lookback days**:
+The non-negative integer count of allowed-lateness days (0 to 30, default 7) subtracted from a **Window** start to derive the effective start of an **Ingestion batch** export.
+_Avoid_: Grace period, lag days
+
+**Store epoch**:
+An optional non-negative integer generation counter stamped on an **Ingestion batch** to coordinate downstream ingestion stores.
+_Avoid_: Sequence number, generation ID
+
+**ISO timestamp**:
+A validated ISO-8601 instant with an explicit timezone offset or `Z`, used for **Window** bounds and **Feed item** occurrence times.
+_Avoid_: Date string, raw date
+
 ## Words that need a qualifier

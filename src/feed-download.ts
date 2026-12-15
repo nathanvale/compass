@@ -1,19 +1,18 @@
-import { join } from "node:path";
 import type { commonCauses } from "agent-cli-kernel";
 import { changing, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import type {
-  AttachmentAdapter,
-  AttachmentDownloadOutcome,
-} from "./attachment-adapter.ts";
-import {
-  checkAttachmentFolder,
-  checkAttachmentPath,
-} from "./attachment-path.ts";
-import { feedWindowOptions, readFeedWindowItems } from "./feed-commands.ts";
+import type { AttachmentAdapter } from "./attachment-adapter.ts";
+import { checkAttachmentFolder } from "./attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
+import type { FeedDownloadBatch } from "./feed-batch.ts";
+import {
+  checkFeedDownloadState,
+  formatFeedDownloadRefusal,
+  readFeedDownloadOutcome,
+  runFeedDownloadBatch,
+} from "./feed-batch.ts";
+import { feedWindowOptions, readFeedWindowItems } from "./feed-commands.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
-import type { FeedAttachment, FeedItem } from "./portal-feed.ts";
 import {
   buildPortalDownloadRules,
   formatPortalRefusalText,
@@ -21,11 +20,9 @@ import {
   portalRefusalMap,
   portalRefusalRecord,
   portalRuleWords,
-  portalStateRefusal,
   portalStateRequest,
 } from "./portal-refusal.ts";
-import type { PortalConfig, RedactedSession, RuleCheck } from "./rules.ts";
-import { AttachmentId, DownloadPath } from "./rules.ts";
+import type { RuleCheck } from "./rules.ts";
 import type { SessionAdapter } from "./session-adapter.ts";
 
 type FeedDownloadSetup = {
@@ -38,45 +35,13 @@ type FeedDownloadSetup = {
   readonly maxFeedPages?: number;
 };
 
-type AttachmentDownloadState =
-  | {
-      readonly state: "downloaded";
-      readonly outputPath: string;
-      readonly sizeBytes: number;
-    }
-  | { readonly state: "already-present"; readonly outputPath: string }
-  | {
-      readonly state: "failed";
-      readonly cause: string;
-      readonly reason: string;
-    };
-
-type FeedAttachmentResult = FeedAttachment & {
-  readonly download: AttachmentDownloadState;
-};
-
-type FeedItemDownloadResult = Omit<FeedItem, "attachments"> & {
-  readonly attachments: readonly FeedAttachmentResult[];
-};
-
-type FailedAttachmentSummary = {
-  readonly attachmentId: number;
-  readonly cause: string;
-  readonly reason: string;
-};
-
-type BatchDownloadSummary = {
-  readonly items: readonly FeedItemDownloadResult[];
-  readonly downloadedCount: number;
-  readonly alreadyPresentCount: number;
-  readonly failed: readonly FailedAttachmentSummary[];
-};
-
 const identity = "compass.feed.download";
 const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
 
 const windowInvalidRepairText =
   "Pass ISO-8601 timestamps with timezone offset or Z (for example 2026-12-01T00:00:00Z) with --since strictly earlier than --until.";
+const windowTruncatedRepairText =
+  "Narrow the --since/--until window so fewer pages match, then retry.";
 const pathRefusedRepairText =
   "Pass a valid non-symlink output directory to --out-dir.";
 const unavailableRepairText =
@@ -87,168 +52,6 @@ const stateUnavailableRepairText =
   "Check the local state folder permissions and disk space, then retry.";
 const partialDownloadRepairText =
   "Inspect the failed Attachment IDs and retry compass feed download; already downloaded files will be skipped as already-present.";
-
-function mapFailureState(
-  outcome: Exclude<
-    AttachmentDownloadOutcome,
-    { readonly kind: "downloaded" | "already-present" }
-  >,
-  config: PortalConfig,
-): { readonly cause: string; readonly reason: string } {
-  if (outcome.kind === "path-refused")
-    return { cause: "DOMAIN_COMPASS_PATH_REFUSED", reason: outcome.reason };
-  if (outcome.kind === "expired") {
-    return {
-      cause:
-        config.kind === "browser-cookie-only"
-          ? "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT"
-          : "DOMAIN_COMPASS_SESSION_EXPIRED",
-      reason: `Stored Session for ${config.portalOrigin.value} is expired.`,
-    };
-  }
-  return {
-    cause: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
-    reason: outcome.reason,
-  };
-}
-
-function inspectBatchAllPresent(
-  items: readonly FeedItem[],
-  outputFolder: string,
-): BatchDownloadSummary | null {
-  const results: FeedItemDownloadResult[] = [];
-  let alreadyPresentCount = 0;
-  for (const item of items) {
-    const itemFolder = join(outputFolder, String(item.feedItemId));
-    const attachmentResults: FeedAttachmentResult[] = [];
-    for (const attachment of item.attachments) {
-      const idCheck = AttachmentId.parse(attachment.attachmentId);
-      const pathCheck = DownloadPath.parse(attachment.path);
-      if (!idCheck.ok || !pathCheck.ok) return null;
-      const target = checkAttachmentPath(
-        itemFolder,
-        idCheck.value,
-        pathCheck.value,
-        attachment.name,
-      );
-      if (target.kind !== "already-present") return null;
-      alreadyPresentCount += 1;
-      attachmentResults.push({
-        ...attachment,
-        download: { state: "already-present", outputPath: target.outputPath },
-      });
-    }
-    results.push({ ...item, attachments: attachmentResults });
-  }
-  return {
-    items: results,
-    downloadedCount: 0,
-    alreadyPresentCount,
-    failed: [],
-  };
-}
-
-async function downloadOneFeedAttachment(input: {
-  readonly attachment: FeedAttachment;
-  readonly itemFolder: string;
-  readonly config: PortalConfig;
-  readonly session: RedactedSession;
-  readonly attachments: AttachmentAdapter;
-  readonly signal: AbortSignal;
-}): Promise<AttachmentDownloadState> {
-  const idCheck = AttachmentId.parse(input.attachment.attachmentId);
-  if (!idCheck.ok)
-    return {
-      state: "failed",
-      cause: "DOMAIN_COMPASS_PATH_REFUSED",
-      reason: idCheck.reason,
-    };
-  const pathCheck = DownloadPath.parse(input.attachment.path);
-  if (!pathCheck.ok)
-    return {
-      state: "failed",
-      cause: "DOMAIN_COMPASS_PATH_REFUSED",
-      reason: pathCheck.reason,
-    };
-  const outcome = await input.attachments.download({
-    origin: input.config.portalOrigin,
-    session: input.session,
-    attachmentId: idCheck.value,
-    downloadPath: pathCheck.value,
-    outputFolder: input.itemFolder,
-    name: input.attachment.name,
-    signal: input.signal,
-  });
-  if (outcome.kind === "downloaded") {
-    return {
-      state: "downloaded",
-      outputPath: outcome.outputPath,
-      sizeBytes: outcome.sizeBytes,
-    };
-  }
-  if (outcome.kind === "already-present") {
-    return { state: "already-present", outputPath: outcome.outputPath };
-  }
-  const failure = mapFailureState(outcome, input.config);
-  return { state: "failed", cause: failure.cause, reason: failure.reason };
-}
-
-async function runSequentialBatch(input: {
-  readonly items: readonly FeedItem[];
-  readonly outputFolder: string;
-  readonly config: PortalConfig;
-  readonly session: RedactedSession;
-  readonly attachments: AttachmentAdapter;
-  readonly signal: AbortSignal;
-}): Promise<BatchDownloadSummary> {
-  const results: FeedItemDownloadResult[] = [];
-  const failed: FailedAttachmentSummary[] = [];
-  let downloadedCount = 0;
-  let alreadyPresentCount = 0;
-
-  for (const item of input.items) {
-    const itemFolder = join(input.outputFolder, String(item.feedItemId));
-    const attachmentResults: FeedAttachmentResult[] = [];
-    for (const attachment of item.attachments) {
-      const download = await downloadOneFeedAttachment({
-        attachment,
-        itemFolder,
-        config: input.config,
-        session: input.session,
-        attachments: input.attachments,
-        signal: input.signal,
-      });
-      if (download.state === "downloaded") downloadedCount += 1;
-      else if (download.state === "already-present") alreadyPresentCount += 1;
-      else {
-        failed.push({
-          attachmentId: attachment.attachmentId,
-          cause: download.cause,
-          reason: download.reason,
-        });
-      }
-      attachmentResults.push({ ...attachment, download });
-    }
-    results.push({ ...item, attachments: attachmentResults });
-  }
-  return { items: results, downloadedCount, alreadyPresentCount, failed };
-}
-
-function formatPartialFailureMessage(batch: BatchDownloadSummary): string {
-  const details = batch.failed
-    .map(
-      (entry) =>
-        `${String(entry.attachmentId)} (${entry.cause}: ${entry.reason})`,
-    )
-    .join("; ");
-  const ids = batch.failed
-    .map((entry) => String(entry.attachmentId))
-    .join(", ");
-  return formatPortalRefusalText(
-    `Feed download partially failed (${String(batch.downloadedCount)} downloaded, ${String(batch.alreadyPresentCount)} already-present, ${String(batch.failed.length)} failed). Failed attachment IDs: ${ids}. Details: ${details}`,
-    partialDownloadRepairText,
-  );
-}
 
 export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
   return changing({
@@ -307,6 +110,18 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
         },
         independentObservable: "compass.feed.download:window-invalid",
       }),
+      station(portalRefusalMap, {
+        ...portalRuleWords,
+        commandIdentity: identity,
+        causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED",
+        trigger:
+          "Portal feed paging hit the maximum page limit before completing the requested window.",
+        repairAction: windowTruncatedRepairText,
+        guidance: {
+          next: { kind: "instruction", text: windowTruncatedRepairText },
+        },
+        independentObservable: "compass.feed.download:window-truncated",
+      }),
       ...buildPortalDownloadRules({
         identity,
         pathRefusedTrigger:
@@ -359,7 +174,7 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
         );
       }
 
-      const summaryBox: { current: BatchDownloadSummary | null } = {
+      const summaryBox: { current: FeedDownloadBatch | null } = {
         current: null,
       };
       const outcome = await setup.state.transaction(
@@ -377,13 +192,13 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
           await transaction.record(
             "attachment.write",
             async () => {
-              const allPresent = inspectBatchAllPresent(
+              const allPresent = checkFeedDownloadState(
                 loaded.items,
                 folderCheck.value,
               );
               summaryBox.current =
                 allPresent ??
-                (await runSequentialBatch({
+                (await runFeedDownloadBatch({
                   items: loaded.items,
                   outputFolder: folderCheck.value,
                   config: loaded.config,
@@ -398,31 +213,21 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
         },
       );
 
-      if (outcome.kind !== "ran") {
-        const refused = portalStateRefusal(
-          outcome.kind,
-          "Feed attachments were not downloaded",
-          heldRepairText,
-        );
+      const resolved = readFeedDownloadOutcome({
+        outcome,
+        summary: summaryBox.current,
+        notRanSubject: "Feed attachments were not downloaded",
+        missingSummaryMessage: "Feed download did not produce a batch summary.",
+        heldRepair: heldRepairText,
+        stateUnavailableRepair: stateUnavailableRepairText,
+      });
+      if (!resolved.ok) {
         return context.result(
-          { commandIdentity: identity, causeCode: refused.causeCode },
-          refused.record,
+          { commandIdentity: identity, causeCode: resolved.causeCode },
+          resolved.record,
         );
       }
-
-      const summary = summaryBox.current;
-      if (summary === null) {
-        return context.result(
-          {
-            commandIdentity: identity,
-            causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-          },
-          portalRefusalRecord(
-            "Feed download did not produce a batch summary.",
-            stateUnavailableRepairText,
-          ),
-        );
-      }
+      const { summary, proof } = resolved;
       if (summary.failed.length > 0) {
         return context.result(
           {
@@ -430,13 +235,17 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
             causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
           },
           {
-            message: formatPartialFailureMessage(summary),
+            message: formatFeedDownloadRefusal(
+              summary,
+              "Feed download",
+              partialDownloadRepairText,
+            ),
             data: null,
-            transaction: outcome.proof,
+            transaction: proof,
           },
         );
       }
-      if (outcome.proof.transactionState !== "completed") {
+      if (proof.transactionState !== "completed") {
         return context.result(
           {
             commandIdentity: identity,
@@ -448,7 +257,7 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
               partialDownloadRepairText,
             ),
             data: null,
-            transaction: outcome.proof,
+            transaction: proof,
           },
         );
       }
@@ -469,7 +278,7 @@ export function buildFeedDownloadCommand(setup: FeedDownloadSetup) {
             alreadyPresentCount: summary.alreadyPresentCount,
             items: summary.items,
           },
-          transaction: outcome.proof,
+          transaction: proof,
         },
       );
     },

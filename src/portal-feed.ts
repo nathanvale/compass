@@ -47,6 +47,7 @@ type FeedReadOutcome =
       readonly pagesFetched: number;
     }
   | { readonly kind: "expired" }
+  | { readonly kind: "truncated"; readonly pagesFetched: number }
   | { readonly kind: "unavailable"; readonly reason: string };
 
 function fail(reason: string): RuleCheck<never> {
@@ -302,7 +303,7 @@ function collectFeedPage(input: {
   readonly rawItems: readonly unknown[];
   readonly seenIds: Set<number>;
   readonly matched: FeedItem[];
-  readonly limit: number;
+  readonly limit: number | undefined;
   readonly window: FeedWindow;
   readonly session: RedactedSession;
 }): FeedPageStep {
@@ -323,7 +324,9 @@ function collectFeedPage(input: {
     }
     if (checkFeedWindow(parsed.value.occurredMs, input.window)) {
       input.matched.push(parsed.value.item);
-      if (input.matched.length >= input.limit) break;
+      if (input.limit !== undefined && input.matched.length >= input.limit) {
+        break;
+      }
     }
   }
   return { ok: true, addedOnPage, passedSince };
@@ -391,11 +394,18 @@ function evaluatePageStop(
   return "continue";
 }
 
+function underItemLimit(
+  matchedCount: number,
+  limit: number | undefined,
+): boolean {
+  return limit === undefined || matchedCount < limit;
+}
+
 export async function readFeedItems(request: {
   readonly portal: PortalAdapter;
   readonly origin: PortalOrigin;
   readonly session: RedactedSession;
-  readonly limit: number;
+  readonly limit?: number;
   readonly window: FeedWindow;
   readonly signal: AbortSignal;
   readonly maxPages?: number;
@@ -407,7 +417,10 @@ export async function readFeedItems(request: {
   let pagesFetched = 0;
   let stoppedNaturally = false;
 
-  while (pagesFetched < pageLimit && matched.length < request.limit) {
+  while (
+    pagesFetched < pageLimit &&
+    underItemLimit(matched.length, request.limit)
+  ) {
     const listed = await readPortalFeed({
       portal: request.portal,
       origin: request.origin,
@@ -454,19 +467,19 @@ export async function readFeedItems(request: {
 
   if (
     pagesFetched >= pageLimit &&
-    matched.length < request.limit &&
+    underItemLimit(matched.length, request.limit) &&
     !stoppedNaturally
   ) {
     return {
-      kind: "unavailable",
-      reason:
-        "Portal feed exceeded the maximum page limit before completing the requested window.",
+      kind: "truncated",
+      pagesFetched,
     };
   }
 
   return {
     kind: "ok",
-    items: matched.slice(0, request.limit),
+    items:
+      request.limit === undefined ? matched : matched.slice(0, request.limit),
     pagesFetched,
   };
 }

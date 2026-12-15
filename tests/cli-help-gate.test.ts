@@ -25,6 +25,7 @@ const expectedCommandGroups: Readonly<Record<string, CliHelpGroup>> = {
   "compass.session.refresh": "Session",
   "compass.feed.list": "Feed",
   "compass.feed.download": "Feed",
+  "compass.feed.export": "Feed",
   "compass.alert.list": "Alerts",
   "compass.attachment.download": "Attachments",
   "compass.pending": "State",
@@ -182,7 +183,7 @@ describe("CLI help groups and agentStart conformance", () => {
     const byIdentity = new Map(
       help.commands.map((entry) => [entry.commandIdentity, entry]),
     );
-    expect(byIdentity.size).toBe(9);
+    expect(byIdentity.size).toBe(10);
     const statusEntry = byIdentity.get("compass.status");
     expect(statusEntry?.group).toBeUndefined();
     const mismatches: string[] = [];

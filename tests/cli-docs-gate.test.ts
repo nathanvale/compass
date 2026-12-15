@@ -19,9 +19,9 @@ type PathOptionManifestEntry =
     };
 
 const readmeLocation = join(import.meta.dir, "../README.md");
-const localInputOptionNamePattern =
-  /(?:^--(?:file|batch|draft|erase)$|-file$)/i;
-const localInputSummaryPattern = /\bpath\b.*\bfile\b|\bfile\b.*\bpath\b/i;
+const localFileOptionNamePattern =
+  /(?:^--(?:file|batch|draft|erase)$|-file$|-out$)/i;
+const localFileSummaryPattern = /\bpath\b.*\bfile\b|\bfile\b.*\bpath\b/i;
 const jsonSummaryPattern = /\bjson\b/i;
 const excludedOptionNames = new Set(["--out-dir", "--path"]);
 
@@ -31,13 +31,18 @@ const pathOptionManifest: Readonly<Record<string, PathOptionManifestEntry>> = {
     format: "plain-text",
     reason: "Reads a raw Session cookie string from a local path.",
   },
+  "feed export :: --batch-out": {
+    kind: "json",
+    reason:
+      "Writes an agent-wiki-core BatchV1 JSON document atomically to a local path.",
+  },
 };
 
-function isLocalInputOption(option: DiscoveredOption): boolean {
+function isLocalFileOption(option: DiscoveredOption): boolean {
   if (excludedOptionNames.has(option.name)) return false;
   return (
-    localInputOptionNamePattern.test(option.name) ||
-    localInputSummaryPattern.test(option.summary)
+    localFileOptionNamePattern.test(option.name) ||
+    localFileSummaryPattern.test(option.summary)
   );
 }
 
@@ -53,7 +58,7 @@ function collectMatchingOptions(
     const firstSegment = command.route[0];
     if (firstSegment === undefined || firstSegment.startsWith("-")) continue;
     for (const option of command.options) {
-      if (isLocalInputOption(option)) {
+      if (isLocalFileOption(option)) {
         matched.set(manifestKey(command.route, option.name), option);
       }
     }
@@ -70,7 +75,7 @@ function checkPathOptionManifest(
   for (const [key, option] of matched) {
     const entry = manifest[key];
     if (entry === undefined) {
-      problems.push(`Unclassified input option: ${key}`);
+      problems.push(`Unclassified file option: ${key}`);
       continue;
     }
     if (jsonSummaryPattern.test(option.summary) && entry.kind !== "json") {
@@ -113,7 +118,7 @@ describe("CLI docs and input-option manifest conformance", () => {
         (route) => route.length > 0 && !(route[0]?.startsWith("-") ?? false),
       );
     const readmeText = readFileSync(readmeLocation, "utf8");
-    expect(mountedRoutes.length).toBe(9);
+    expect(mountedRoutes.length).toBe(10);
     expect(checkReadmeRoutes(readmeText, mountedRoutes)).toEqual([]);
   });
 
@@ -162,8 +167,19 @@ describe("CLI docs and input-option manifest conformance", () => {
         reason: "Intentionally wrong classification.",
       },
     });
+    const sessionImportEntry = pathOptionManifest["session import :: --file"];
+    const outputMissing = checkPathOptionManifest(
+      discovered,
+      sessionImportEntry === undefined
+        ? {}
+        : { "session import :: --file": sessionImportEntry },
+    );
     expect(unclassified).toEqual([
-      "Unclassified input option: session import :: --file",
+      "Unclassified file option: feed export :: --batch-out",
+      "Unclassified file option: session import :: --file",
+    ]);
+    expect(outputMissing).toEqual([
+      "Unclassified file option: feed export :: --batch-out",
     ]);
     expect(stale).toEqual(["Stale manifest entry: alert list :: --draft"]);
     expect(jsonMismatch).toEqual([

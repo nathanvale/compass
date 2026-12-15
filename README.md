@@ -82,6 +82,7 @@ Changing commands record operations through the kernel state add-on:
 - `bun run start -- session refresh` reads the stored Session cookie from 1Password in Touch ID mode, verifies it against the Portal, and stores it in macOS Keychain. Update the 1Password field first if the Portal cookie has expired. (Live No-touch mode awaits `ProgramRequest.env` in `agent-cli-kernel`.)
 - `bun run start -- attachment download` downloads one Attachment atomically and idempotently by `--attachment-id`, validated `--path` under `/Services/FileDownload/`, and `--out-dir`.
 - `bun run start -- feed download` downloads all Attachments for matched Feed items (default `--limit 10`, plus optional `--since <iso>` and `--until <iso>`) sequentially into `<out-dir>/<feedItemId>/<attachmentId>-<safe-name>`, skipping files already present and reporting any partial failures.
+- `bun run start -- feed export` pages a `[effectiveSince, until)` Window (with `--lookback-days` 0 to 30, default 7), archives linked Attachments into `--out-dir`, and atomically writes an `agent-wiki-core` `BatchV1` JSON file to `--batch-out` for either `--record <id>` or `--party <pk1_...>` (with optional `--store-epoch`), omitting `text` and using `opaqueCode` Source locators.
 
 ## Public boundary
 
@@ -92,7 +93,7 @@ Keep your real Portal origin, Credential map, and Session cookies outside this r
 These files define the application, its vocabulary, and its agent setup:
 
 - `src/cli.ts` wires runtime dependencies and calls `buildCli` and `runProcess`.
-- `src/commands.ts` registers all 9 commands, declares `installedAddons`, and builds the contract with `contractFor`.
+- `src/commands.ts` registers all 10 commands, declares `installedAddons`, and builds the contract with `contractFor`.
 - `src/cli-help.ts` builds grouped `--help` metadata and curated `agentStart` commands.
 - `GLOSSARY.md` defines the canonical domain terms enforced by `bun run check:names`.
 - `CODING_STANDARDS.md` holds the repository coding standards and gate rules.

@@ -478,8 +478,8 @@ describe("compass feed list", () => {
     });
     const truncatedResult = await runFullEnvelope(truncated.cli, feedListJson);
     expect(truncatedResult.result).toMatchObject({
-      exitCode: 75,
-      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+      exitCode: 3,
+      causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED",
     });
     expect(truncatedResult.message).toContain("maximum page limit");
   });
