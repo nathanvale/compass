@@ -1,6 +1,7 @@
 import type { commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
+import type { CliHelpGroup } from "./cli-help.ts";
 import {
   noActionRecord,
   noActionRequest,
@@ -24,6 +25,7 @@ export function buildSessionCheckCommand(
   return command({
     identity,
     route: ["pending"],
+    group: "State" satisfies CliHelpGroup,
     summary: "List unfinished changing operations recorded in local state.",
     input: noActionRequest,
     capabilities: {},

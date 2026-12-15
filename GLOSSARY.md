@@ -12,7 +12,7 @@ Use `_Avoid_:` for words a name must refuse.
 ### Domain words
 
 **Portal**:
-A school's Compass Education website, identified by its HTTPS **Portal origin** in local configuration.
+A school's Compass Education website, identified by its HTTPS **Portal origin** in local configuration; see also **Session**, **Feed**, and **Alert**.
 _Avoid_: Site, tenant, host
 
 **Portal origin**:
@@ -24,7 +24,7 @@ An active Compass Education login cookie kept in local secret storage for one **
 _Avoid_: Token, auth, login state
 
 **Redacted session**:
-An opaque boundary wrapper that holds a **Session** cookie in a private field so string conversion, JSON serialization, and inspection always emit `[REDACTED]`.
+A safe wrapper around a **Session** cookie whose public representation always hides the underlying secret; see also **Session**.
 _Avoid_: Raw cookie, secret string
 
 **Credential label**:
@@ -32,7 +32,7 @@ A plain local name that stands in for a 1Password item reference so vault and it
 _Avoid_: Vault name, 1Password item ID, secret ref
 
 **Credential map**:
-A private local mapping outside the repository that resolves each **Credential label** to its 1Password item ID.
+A private local mapping outside the repository that resolves each **Credential label** to its 1Password item ID; see also **Credential label**.
 _Avoid_: Secrets file, vault config
 
 **Refresh mode**:
@@ -60,19 +60,19 @@ A half-open time span (`since` inclusive, `until` exclusive) over which **Feed i
 _Avoid_: Range, period, interval
 
 **Alert**:
-An actionable banner on a **Portal**, such as a payment reminder or an attendance note request.
+An actionable banner on a **Portal**, such as a payment reminder or an attendance note request; see also **Portal**.
 _Avoid_: Warning, banner, notification
 
 **Attachment**:
-A downloadable document or image linked to a **Feed item**, identified by its attachment ID and **Download path** on the **Portal**; see also **Source locator**.
+A downloadable document or image on a **Portal** linked to a **Feed item**, distinct from local files on disk; identified by its attachment ID and **Download path**; see also **Source locator**.
 _Avoid_: File, asset, media
 
 **Download path**:
-A validated relative path under `/Services/FileDownload/` on a **Portal** that addresses one **Attachment**.
+A validated relative path under `/Services/FileDownload/` on a **Portal** that addresses one **Attachment**; see also **Attachment**.
 _Avoid_: File path, URL, endpoint
 
 **Source locator**:
-A versioned, lasting identifier for one **Feed item** or **Attachment** built from the **Portal** item's own ID, never from a list position or local path, matching the `agent-wiki-core` source locator contract.
+A versioned, lasting identifier for one **Feed item** or **Attachment** built from the **Portal** item's own ID, never from a list position or local path, matching the `agent-wiki-core` source locator contract; see also **Feed item** and **Attachment**.
 _Avoid_: Link, URL, pointer
 
 ## Words that need a qualifier

@@ -1,6 +1,7 @@
 import type { commonCauses } from "agent-cli-kernel";
 import { changing, command, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
+import type { CliHelpGroup } from "./cli-help.ts";
 import { readPortalConfigFolder } from "./portal-config.ts";
 import {
   formatPortalRefusalText,
@@ -47,9 +48,9 @@ const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
 const configRepairText =
   "Create portal.json with mode 0600 inside a 0700 config folder using a valid HTTPS portalOrigin.";
-const configRepairGuidance = {
-  next: { kind: "instruction", text: configRepairText },
-} as const;
+const instructionGuidance = (text: string) =>
+  ({ next: { kind: "instruction", text } }) as const;
+const configRepairGuidance = instructionGuidance(configRepairText);
 const sessionMissingRepairText =
   "Run compass session import --file <path> to store a Session cookie in Keychain.";
 const sessionExpiredRefreshRepairText =
@@ -125,6 +126,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
   return command({
     identity,
     route: ["session", "status"],
+    group: "Session" satisfies CliHelpGroup,
     summary:
       "Check Portal config and Keychain Session validity without printing secrets.",
     input: noActionRequest,
@@ -155,12 +157,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         causeCode: "DOMAIN_COMPASS_SESSION_MISSING",
         trigger: "No Session cookie is stored in Keychain for this Portal.",
         repairAction: sessionMissingRepairText,
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: sessionMissingRepairText,
-          },
-        },
+        guidance: instructionGuidance(sessionMissingRepairText),
         independentObservable: "compass.session.status:session-missing",
       }),
       station(portalRefusalMap, {
@@ -186,12 +183,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         trigger:
           "The stored Session cookie for a browser-cookie-only Portal was rejected by the Portal.",
         repairAction: sessionExpiredImportRepairText,
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: sessionExpiredImportRepairText,
-          },
-        },
+        guidance: instructionGuidance(sessionExpiredImportRepairText),
         independentObservable: "compass.session.status:session-expired-import",
       }),
       station(portalRefusalMap, {
@@ -305,6 +297,7 @@ function buildImportCommand(setup: SessionCommandsSetup) {
   return changing({
     identity,
     route: ["session", "import"],
+    group: "Session" satisfies CliHelpGroup,
     summary:
       "Read a Session cookie from a local file and store it in macOS Keychain.",
     input: {
@@ -359,12 +352,7 @@ function buildImportCommand(setup: SessionCommandsSetup) {
         trigger:
           "The input file was unreadable or did not provide a valid Session cookie.",
         repairAction: emptyInputRepairText,
-        guidance: {
-          next: {
-            kind: "instruction",
-            text: emptyInputRepairText,
-          },
-        },
+        guidance: instructionGuidance(emptyInputRepairText),
         independentObservable: "compass.session.import:empty-input",
       }),
       station(portalRefusalMap, {

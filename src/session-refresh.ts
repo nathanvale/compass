@@ -1,6 +1,7 @@
 import type { ProgramsCapability, commonCauses } from "agent-cli-kernel";
 import { changing, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
+import type { CliHelpGroup } from "./cli-help.ts";
 import {
   readCredentialMapLabel,
   readPortalConfigFolder,
@@ -161,6 +162,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
   return changing({
     identity,
     route: ["session", "refresh"],
+    group: "Session" satisfies CliHelpGroup,
     summary:
       "Renew a Portal Session through 1Password and store it in macOS Keychain.",
     input: noActionRequest,

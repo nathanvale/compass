@@ -66,7 +66,7 @@ chmod 0600 ~/.config/compass/portal.json ~/.config/compass/1password.json
 
 ## Commands
 
-Run commands from the repository root with `bun run start -- <command>`. Every command supports human output by default and structured output with `--json`.
+Run commands from the repository root with `bun run start -- <command>`. Every command supports human output by default and structured output with `--json`. Run `bun run start -- --help` for grouped command help, `bun run start -- <route> --help` (for example `session`, `feed`, `alert`, or `attachment`) for scoped help, and `bun run start -- --discover-command <identity>` for full input schemas and stations.
 
 Read-only commands write zero files to disk and acquire zero state locks:
 
@@ -93,6 +93,7 @@ These files define the application, its vocabulary, and its agent setup:
 
 - `src/cli.ts` wires runtime dependencies and calls `buildCli` and `runProcess`.
 - `src/commands.ts` registers all 9 commands, declares `installedAddons`, and builds the contract with `contractFor`.
+- `src/cli-help.ts` builds grouped `--help` metadata and curated `agentStart` commands.
 - `GLOSSARY.md` defines the canonical domain terms enforced by `bun run check:names`.
 - `CODING_STANDARDS.md` holds the repository coding standards and gate rules.
 - `docs/agents/` configures the GitHub issue tracker, triage labels, and domain documentation rules.

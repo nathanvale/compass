@@ -6,6 +6,16 @@
       "approved": "Nathan 2026-12-08 17:49 (docs PR #8)"
     },
     {
+      "word": "group",
+      "reason": "CLI kernel command help group term owned by agent-cli-kernel (not Compass domain vocabulary).",
+      "approved": "Nathan 2026-12-15 11:05 (PR #10)"
+    },
+    {
+      "word": "help",
+      "reason": "CLI kernel help contract term owned by agent-cli-kernel (not Compass domain vocabulary).",
+      "approved": "Nathan 2026-12-15 11:05 (PR #10)"
+    },
+    {
       "word": "tracker",
       "reason": "Fixed docs/agents/issue-tracker.md filename required by setup-matt-pocock-skills.",
       "approved": "Nathan 2026-12-08 17:49 (docs PR #8)"
