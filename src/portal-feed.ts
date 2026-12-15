@@ -323,6 +323,7 @@ function collectFeedPage(input: {
 }): FeedPageStep {
   let addedOnPage = 0;
   let passedSince = false;
+  let foundTarget = false;
   for (const rawItem of input.rawItems) {
     const parsed = parseFeedItem(rawItem, input.session);
     if (!parsed.ok) return parsed;
@@ -333,12 +334,10 @@ function collectFeedPage(input: {
     if (passedFeedSince(item, occurredMs, input.window)) passedSince = true;
     if (!checkFeedWindow(occurredMs, input.window)) continue;
     input.matched.push(item);
-    if (item.feedItemId === input.targetFeedItemId) {
-      return { ok: true, addedOnPage, passedSince, foundTarget: true };
-    }
+    if (item.feedItemId === input.targetFeedItemId) foundTarget = true;
     if (input.limit !== undefined && input.matched.length >= input.limit) break;
   }
-  return { ok: true, addedOnPage, passedSince, foundTarget: false };
+  return { ok: true, addedOnPage, passedSince, foundTarget };
 }
 
 type PortalListOutcome =

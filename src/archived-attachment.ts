@@ -3,11 +3,13 @@ import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { AttachmentId, RuleCheck } from "./rules.ts";
+import { FeedItemId } from "./rules.ts";
 
 const defaultMaxArchivedBytes = 50 * 1024 * 1024;
 const maxMetadataSummaryBytes = 4096;
 const readChunkBytes = 64 * 1024;
-const positiveIntegerFolderPattern = /^[1-9][0-9]*$/;
+const cancelledArchiveReason =
+  "Archived Attachment read was cancelled. Repair: retry without an aborted signal.";
 const controlCharacterPattern = /\p{Cc}/u;
 const loneSurrogatePattern =
   /(?:^|[^\ud800-\udbff])[\udc00-\udfff]|[\ud800-\udbff](?:$|[^\udc00-\udfff])/;
@@ -60,17 +62,27 @@ function codeUnitOrder(left: string, right: string): number {
 
 async function readDirectoryNames(
   folder: string,
+  signal?: AbortSignal,
 ): Promise<DirectoryReadOutcome> {
+  if (signal?.aborted) {
+    return { kind: "unavailable", reason: cancelledArchiveReason };
+  }
   try {
     const rawEntries = await readdir(folder, { encoding: "buffer" });
+    if (signal?.aborted) {
+      return { kind: "unavailable", reason: cancelledArchiveReason };
+    }
     const names = rawEntries.map((rawEntry) => utf8Decoder.decode(rawEntry));
     return { kind: "ok", names: names.toSorted(codeUnitOrder) };
   } catch (error) {
+    if (signal?.aborted) {
+      return { kind: "unavailable", reason: cancelledArchiveReason };
+    }
     return isNoEntryError(error)
       ? { kind: "not-found" }
       : {
           kind: "unavailable",
-          reason: `Could not read archived Attachment folder ${folder}.`,
+          reason: `Could not read archived Attachment folder ${folder}. Repair: check read permissions and directory integrity for ${folder}.`,
         };
   }
 }
@@ -84,13 +96,15 @@ async function hashOpenFile(
   if (!stat.isFile()) {
     return {
       kind: "unavailable",
-      reason: "Archived Attachment path is not a regular file.",
+      reason:
+        "Archived Attachment path is not a regular file. Repair: replace the non-regular entry with the exported Attachment file.",
     };
   }
   if (stat.size > maxBytes) {
     return {
       kind: "unavailable",
-      reason: "Archived Attachment exceeded the maximum read size.",
+      reason:
+        "Archived Attachment exceeded the maximum read size. Repair: raise maxArchivedBytes or inspect the oversized archived file.",
     };
   }
   const hasher = createHash("sha256");
@@ -98,22 +112,30 @@ async function hashOpenFile(
   let totalBytes = 0;
   while (true) {
     if (signal?.aborted) {
-      return {
-        kind: "unavailable",
-        reason: "Archived Attachment read was cancelled.",
-      };
+      return { kind: "unavailable", reason: cancelledArchiveReason };
     }
     const toRead = Math.min(buffer.byteLength, maxBytes - totalBytes + 1);
     const step = await handle.read(buffer, 0, toRead, totalBytes);
+    if (signal?.aborted) {
+      return { kind: "unavailable", reason: cancelledArchiveReason };
+    }
     if (step.bytesRead === 0) break;
     totalBytes += step.bytesRead;
     if (totalBytes > maxBytes) {
       return {
         kind: "unavailable",
-        reason: "Archived Attachment exceeded the maximum read size.",
+        reason:
+          "Archived Attachment exceeded the maximum read size. Repair: raise maxArchivedBytes or inspect the oversized archived file.",
       };
     }
     hasher.update(buffer.subarray(0, step.bytesRead));
+  }
+  if (totalBytes !== stat.size) {
+    return {
+      kind: "unavailable",
+      reason:
+        "Archived Attachment size changed during read. Repair: retry once the archive is stable.",
+    };
   }
   return { kind: "ok", sizeBytes: totalBytes, sha256: hasher.digest("hex") };
 }
@@ -135,7 +157,7 @@ async function hashRegularFile(
       ? { kind: "not-found" }
       : {
           kind: "unavailable",
-          reason: `Could not read archived Attachment ${candidatePath}.`,
+          reason: `Could not read archived Attachment ${candidatePath}. Repair: check file permissions and ensure ${candidatePath} is a readable regular file.`,
         };
   } finally {
     if (handle !== null) await handle.close().catch(() => undefined);
@@ -161,14 +183,16 @@ function formatArchivedAttachmentSummary(input: {
   if (loneSurrogatePattern.test(rawSummary)) {
     return {
       ok: false,
-      reason: "Archived Attachment metadata contained invalid UTF-8.",
+      reason:
+        "Archived Attachment metadata contained invalid UTF-8. Repair: rename or re-export the Attachment with valid UTF-8 names.",
     };
   }
   const encoded = utf8Encoder.encode(rawSummary);
   if (encoded.byteLength > maxMetadataSummaryBytes) {
     return {
       ok: false,
-      reason: "Archived Attachment metadata summary exceeded byte limit.",
+      reason:
+        "Archived Attachment metadata summary exceeded byte limit. Repair: shorten or re-export the Attachment filename within the metadata limit.",
     };
   }
   try {
@@ -176,7 +200,8 @@ function formatArchivedAttachmentSummary(input: {
   } catch {
     return {
       ok: false,
-      reason: "Archived Attachment metadata failed UTF-8 verification.",
+      reason:
+        "Archived Attachment metadata failed UTF-8 verification. Repair: re-export the Attachment with valid UTF-8 metadata.",
     };
   }
 }
@@ -192,7 +217,7 @@ async function readMatchedArchivedFile(input: {
   const candidatePath = join(input.itemFolder, input.fileName);
   if (dirname(candidatePath) !== input.itemFolder) {
     return unavailableArchive(
-      "Archived Attachment path escaped its Feed item folder.",
+      "Archived Attachment path escaped its Feed item folder. Repair: re-export the Attachment inside its Feed item folder.",
     );
   }
   let stat: Awaited<ReturnType<typeof lstat>>;
@@ -202,17 +227,17 @@ async function readMatchedArchivedFile(input: {
     return isNoEntryError(error)
       ? { kind: "not-found" }
       : unavailableArchive(
-          `Could not inspect archived Attachment ${candidatePath}.`,
+          `Could not inspect archived Attachment ${candidatePath}. Repair: check permissions on ${candidatePath} and its parent folder.`,
         );
   }
   if (stat.isSymbolicLink()) {
     return unavailableArchive(
-      "Archived Attachment path must not be a symlink.",
+      "Archived Attachment path must not be a symlink. Repair: replace the symlink with a regular archived file.",
     );
   }
   if (!stat.isFile()) {
     return unavailableArchive(
-      "Archived Attachment path is not a regular file.",
+      "Archived Attachment path is not a regular file. Repair: replace the non-regular entry with a regular archived file.",
     );
   }
   const hashed = await hashRegularFile(
@@ -240,38 +265,91 @@ async function readMatchedArchivedFile(input: {
   };
 }
 
+type FeedItemFolderEntry = {
+  readonly folderName: string;
+  readonly feedItemId: FeedItemId;
+};
+
+function parseFeedItemFolders(
+  names: readonly string[],
+): readonly FeedItemFolderEntry[] {
+  const entries: FeedItemFolderEntry[] = [];
+  for (const name of names) {
+    const parsed = FeedItemId.parse(name);
+    if (!parsed.ok) continue;
+    entries.push({ folderName: name, feedItemId: parsed.value });
+  }
+  return entries.toSorted(
+    (left, right) => left.feedItemId.value - right.feedItemId.value,
+  );
+}
+
+function resolveMaxArchivedBytes(
+  options?: ArchivedAttachmentOptions,
+): RuleCheck<number> {
+  const maxBytes =
+    options?.maxBytes === undefined
+      ? defaultMaxArchivedBytes
+      : options.maxBytes;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    return {
+      ok: false,
+      reason:
+        "Archived Attachment byte limit must be a non-negative integer. Repair: pass a non-negative safe integer for maxBytes.",
+    };
+  }
+  return { ok: true, value: maxBytes };
+}
+
+async function inspectFeedItemFolder(
+  itemFolder: string,
+): Promise<
+  | { readonly kind: "ok" }
+  | { readonly kind: "not-found" }
+  | { readonly kind: "unavailable"; readonly reason: string }
+> {
+  try {
+    const folderStat = await lstat(itemFolder);
+    if (folderStat.isSymbolicLink()) {
+      return {
+        kind: "unavailable",
+        reason:
+          "Archived Attachment folder must not be a symlink. Repair: replace the symlink with a regular Feed item directory.",
+      };
+    }
+    return folderStat.isDirectory() ? { kind: "ok" } : { kind: "not-found" };
+  } catch (error) {
+    return isNoEntryError(error)
+      ? { kind: "not-found" }
+      : {
+          kind: "unavailable",
+          reason: `Could not inspect Feed item folder ${itemFolder}. Repair: check permissions on ${itemFolder}.`,
+        };
+  }
+}
+
 async function scanFeedItemFolder(input: {
   readonly rootFolder: string;
-  readonly feedItemFolderName: string;
+  readonly entry: FeedItemFolderEntry;
   readonly attachmentId: AttachmentId;
   readonly maxBytes: number;
   readonly signal?: AbortSignal;
 }): Promise<ArchivedAttachmentOutcome> {
-  const itemFolder = join(input.rootFolder, input.feedItemFolderName);
-  let folderStat: Awaited<ReturnType<typeof lstat>>;
-  try {
-    folderStat = await lstat(itemFolder);
-  } catch (error) {
-    return isNoEntryError(error)
-      ? { kind: "not-found" }
-      : unavailableArchive(`Could not inspect Feed item folder ${itemFolder}.`);
-  }
-  if (folderStat.isSymbolicLink()) {
-    return unavailableArchive(
-      "Archived Attachment folder must not be a symlink.",
-    );
-  }
-  if (!folderStat.isDirectory()) return { kind: "not-found" };
-  const listed = await readDirectoryNames(itemFolder);
+  if (input.signal?.aborted) return unavailableArchive(cancelledArchiveReason);
+  const itemFolder = join(input.rootFolder, input.entry.folderName);
+  const checked = await inspectFeedItemFolder(itemFolder);
+  if (checked.kind !== "ok") return checked;
+  const listed = await readDirectoryNames(itemFolder, input.signal);
   if (listed.kind !== "ok") return listed;
   const prefix = `${String(input.attachmentId.value)}-`;
-  const feedItemId = Number(input.feedItemFolderName);
   for (const fileName of listed.names) {
+    if (input.signal?.aborted)
+      return unavailableArchive(cancelledArchiveReason);
     if (!fileName.startsWith(prefix) || fileName.length <= prefix.length)
       continue;
     const matched = await readMatchedArchivedFile({
       itemFolder,
-      feedItemId,
+      feedItemId: input.entry.feedItemId.value,
       attachmentId: input.attachmentId,
       fileName,
       maxBytes: input.maxBytes,
@@ -289,15 +367,22 @@ async function inspectArchiveRoot(
   | { readonly kind: "not-found" }
   | { readonly kind: "unavailable"; readonly reason: string }
 > {
-  const trimmed = outDir.trim();
   if (
-    trimmed.length === 0 ||
-    controlCharacterPattern.test(trimmed) ||
-    loneSurrogatePattern.test(trimmed)
+    controlCharacterPattern.test(outDir) ||
+    loneSurrogatePattern.test(outDir)
   ) {
     return {
       kind: "unavailable",
-      reason: "Archive output folder must be a non-empty valid UTF-8 path.",
+      reason:
+        "Archive output folder must be a non-empty valid UTF-8 path. Repair: pass a valid UTF-8 archive folder path without control characters.",
+    };
+  }
+  const trimmed = outDir.trim();
+  if (trimmed.length === 0) {
+    return {
+      kind: "unavailable",
+      reason:
+        "Archive output folder must be a non-empty valid UTF-8 path. Repair: pass a non-empty archive folder path.",
     };
   }
   const resolvedRoot = resolve(trimmed);
@@ -306,13 +391,15 @@ async function inspectArchiveRoot(
     if (rootStat.isSymbolicLink()) {
       return {
         kind: "unavailable",
-        reason: "Archive output folder must not be a symlink.",
+        reason:
+          "Archive output folder must not be a symlink. Repair: point outputFolder to a real archive directory instead of a symlink.",
       };
     }
     if (!rootStat.isDirectory()) {
       return {
         kind: "unavailable",
-        reason: "Archive output folder is not a directory.",
+        reason:
+          "Archive output folder is not a directory. Repair: point outputFolder to an archive directory.",
       };
     }
     return { kind: "ok", rootFolder: resolvedRoot };
@@ -321,7 +408,7 @@ async function inspectArchiveRoot(
       ? { kind: "not-found" }
       : {
           kind: "unavailable",
-          reason: `Could not inspect archive output folder ${resolvedRoot}.`,
+          reason: `Could not inspect archive output folder ${resolvedRoot}. Repair: check permissions on ${resolvedRoot}.`,
         };
   }
 }
@@ -331,29 +418,22 @@ export async function readArchivedAttachment(
   attachmentId: AttachmentId,
   options?: ArchivedAttachmentOptions,
 ): Promise<ArchivedAttachmentOutcome> {
-  if (options?.signal?.aborted) {
-    return unavailableArchive("Archived Attachment read was cancelled.");
-  }
-  const maxBytes = options?.maxBytes ?? defaultMaxArchivedBytes;
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
-    return unavailableArchive(
-      "Archived Attachment byte limit must be a non-negative integer.",
-    );
-  }
+  const signal = options?.signal;
+  if (signal?.aborted) return unavailableArchive(cancelledArchiveReason);
+  const maxBytesCheck = resolveMaxArchivedBytes(options);
+  if (!maxBytesCheck.ok) return unavailableArchive(maxBytesCheck.reason);
   const root = await inspectArchiveRoot(outDir);
+  if (signal?.aborted) return unavailableArchive(cancelledArchiveReason);
   if (root.kind !== "ok") return root;
-  const listed = await readDirectoryNames(root.rootFolder);
+  const listed = await readDirectoryNames(root.rootFolder, signal);
   if (listed.kind !== "ok") return listed;
-  const feedItemFolders = listed.names
-    .filter((name) => positiveIntegerFolderPattern.test(name))
-    .toSorted((left, right) => Number(left) - Number(right));
-  for (const feedItemFolderName of feedItemFolders) {
+  for (const entry of parseFeedItemFolders(listed.names)) {
     const found = await scanFeedItemFolder({
       rootFolder: root.rootFolder,
-      feedItemFolderName,
+      entry,
       attachmentId,
-      maxBytes,
-      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      maxBytes: maxBytesCheck.value,
+      ...(signal === undefined ? {} : { signal }),
     });
     if (found.kind !== "not-found") return found;
   }

@@ -8,6 +8,8 @@ Replace every placeholder (`<owner>`, `<school-portal>`, `<portal-username>`, `<
 
 - macOS on an APFS volume (Linux and non-APFS environments are out of scope for Version 2).
 - `compass` installed with Bun `1.4.5` (matching `mise.toml` and `package.json`).
+- All `bun run start -- ...` commands below run from the `nathanvale/compass` repository root.
+- `portal.json` configured for `https://<school-portal>.compass.education` before running `compass session status`.
 - `compass-login-helper` built from `nathanvale/compass-login-helper` (`bun build --target=bun --external=playwright-core`).
 - `credentials` CLI configured with a rule named `<credential-rule>` that provides the Portal login password without leaking it into shell history or ambient environment files.
 - `wiki-personal` CLI available for `ingestion-batch push`.
@@ -61,11 +63,11 @@ sudo chmod +a "user:<owner> allow read" /usr/local/etc/compass/login.json
 4. Verify custody and ACLs before running the helper:
 
 ```sh
-stat -f "%Sp %Su:%Sg %z %N" /usr/local /usr/local/etc /usr/local/etc/compass /usr/local/etc/compass/login.json /usr/local/libexec/compass /usr/local/libexec/compass/compass-login-helper
+stat -f "%Sp %Su:%Sg %z %N" /usr/local /usr/local/etc /usr/local/etc/compass /usr/local/etc/compass/login.json /usr/local/libexec /usr/local/libexec/compass /usr/local/libexec/compass/compass-login-helper /usr/local/libexec/compass/chromium /usr/local/libexec/compass/chromium/chrome
 ls -le /usr/local/etc/compass/login.json
 ```
 
-Expected: every ancestor directory is owned by `root:wheel` and non-writable by non-root; `/usr/local/etc/compass/login.json` is `-r-------- root:wheel` with exactly one ACL entry `0: user:<owner> allow read`; `/usr/local/libexec/compass/compass-login-helper` is `-r-xr-xr-x root:wheel`.
+Expected: every ancestor directory is owned by `root:wheel` and non-writable by non-root; `/usr/local/etc/compass/login.json` is `-r-------- root:wheel` with exactly one ACL entry `0: user:<owner> allow read`; `/usr/local/libexec/compass/compass-login-helper` and `/usr/local/libexec/compass/chromium/chrome` are `-r-xr-xr-x root:wheel`.
 
 ## 2. Exchange Session via `credentials exec` and Verify Keychain Round-Trip
 

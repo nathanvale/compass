@@ -68,6 +68,12 @@ async function resolveFeedItem(
 ): Promise<OriginalOutcome> {
   const signal = setup.signal ?? new AbortController().signal;
   if (signal.aborted) return { status: "unavailable" };
+  if (
+    setup.maxFeedPages !== undefined &&
+    (!Number.isSafeInteger(setup.maxFeedPages) || setup.maxFeedPages < 0)
+  ) {
+    return { status: "unavailable" };
+  }
   try {
     const fetched = await readFeedItems({
       portal: setup.portal,
@@ -80,6 +86,7 @@ async function resolveFeedItem(
         ? {}
         : { maxPages: setup.maxFeedPages }),
     });
+    if (signal.aborted) return { status: "unavailable" };
     switch (fetched.kind) {
       case "ok": {
         const matched = fetched.items.find(
@@ -131,6 +138,7 @@ export function sourceLocatorAdapter(
               ...(setup.signal === undefined ? {} : { signal: setup.signal }),
             },
           );
+          if (setup.signal?.aborted) return { status: "unavailable" };
           return mapArchivedOutcome(archived);
         } catch {
           return { status: "unavailable" };

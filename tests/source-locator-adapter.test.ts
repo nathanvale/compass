@@ -7,6 +7,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { readArchivedAttachment } from "../src/archived-attachment.ts";
+import { AttachmentId } from "../src/rules.ts";
 import { sourceLocatorAdapter } from "../src/source-locator-adapter.ts";
 import {
   feed101,
@@ -193,5 +195,196 @@ describe("sourceLocatorAdapter edge cases", () => {
     expect(await truncatedResolver("compass:feed/v1.bgeydc")).toEqual({
       status: "unavailable",
     });
+  });
+
+  test("rejects control-character outputFolder, unsafe integer folder names, and null maxBytes", async () => {
+    const root = createTempFolder("archive-hardening");
+    const outDir = join(root, "archive");
+    const itemDir = join(outDir, "101");
+    mkdirSync(itemDir, { recursive: true });
+    writeFileSync(join(itemDir, "501-notice.pdf"), rawBinaryPdfBytes);
+
+    const unsafeOutDir = join(root, "unsafe-archive");
+    const unsafeItemDir = join(unsafeOutDir, "9007199254740993");
+    mkdirSync(unsafeItemDir, { recursive: true });
+    writeFileSync(join(unsafeItemDir, "501-notice.pdf"), rawBinaryPdfBytes);
+
+    const origin = parseFixtureOrigin();
+    const session = parseFixtureSession();
+    const unusedPortal = {
+      requestJson: () => Promise.resolve({ kind: "expired" as const }),
+    };
+
+    const controlCharResolver = sourceLocatorAdapter({
+      portal: unusedPortal,
+      origin,
+      session,
+      outputFolder: `${outDir}\n`,
+    });
+    expect(await controlCharResolver("compass:attachment/v1.bguydc")).toEqual({
+      status: "unavailable",
+    });
+
+    const parsedAttachmentId = AttachmentId.parse(501);
+    expect(parsedAttachmentId.ok).toBe(true);
+    if (!parsedAttachmentId.ok) return;
+
+    const controlCharArchive = await readArchivedAttachment(
+      `${outDir}\n`,
+      parsedAttachmentId.value,
+    );
+    expect(controlCharArchive.kind).toBe("unavailable");
+    if (controlCharArchive.kind === "unavailable") {
+      expect(controlCharArchive.reason).toContain("Repair:");
+    }
+
+    const unsafeFolderResolver = sourceLocatorAdapter({
+      portal: unusedPortal,
+      origin,
+      session,
+      outputFolder: unsafeOutDir,
+    });
+    expect(await unsafeFolderResolver("compass:attachment/v1.bguydc")).toEqual({
+      status: "not-found",
+    });
+    expect(
+      await readArchivedAttachment(unsafeOutDir, parsedAttachmentId.value),
+    ).toEqual({ kind: "not-found" });
+
+    const nullMaxBytesOutcome: unknown = await Promise.resolve(
+      Reflect.apply(readArchivedAttachment, undefined, [
+        outDir,
+        parsedAttachmentId.value,
+        { maxBytes: null },
+      ]),
+    );
+    expect(typeof nullMaxBytesOutcome).toBe("object");
+    expect(nullMaxBytesOutcome).not.toBeNull();
+    if (
+      typeof nullMaxBytesOutcome === "object" &&
+      nullMaxBytesOutcome !== null
+    ) {
+      expect(Reflect.get(nullMaxBytesOutcome, "kind")).toBe("unavailable");
+      const reason: unknown = Reflect.get(nullMaxBytesOutcome, "reason");
+      expect(typeof reason).toBe("string");
+      if (typeof reason === "string") expect(reason).toContain("Repair:");
+    }
+  });
+
+  test("rejects invalid maxFeedPages, mid-flight abort, and malformed trailing rows on target page", async () => {
+    const root = createTempFolder("feed-hardening");
+    const outDir = join(root, "archive");
+    mkdirSync(outDir, { recursive: true });
+
+    const origin = parseFixtureOrigin();
+    const session = parseFixtureSession();
+    let portalCalls = 0;
+    const countingPortal = {
+      requestJson: () => {
+        portalCalls += 1;
+        return Promise.resolve({
+          kind: "ok" as const,
+          body: {
+            d: {
+              total: 1,
+              data: [
+                {
+                  id: 101,
+                  title: feed101.title,
+                  itemContent: feed101.bodyHtml,
+                  createdTimestamp: feed101.occurred,
+                  attachments: [],
+                },
+              ],
+            },
+          },
+        });
+      },
+    };
+
+    for (const badMaxFeedPages of [
+      1.5,
+      Number.POSITIVE_INFINITY,
+      Number.NaN,
+      -1,
+    ]) {
+      const badResolver = sourceLocatorAdapter({
+        portal: countingPortal,
+        origin,
+        session,
+        outputFolder: outDir,
+        maxFeedPages: badMaxFeedPages,
+      });
+      expect(await badResolver("compass:feed/v1.bgeydc")).toEqual({
+        status: "unavailable",
+      });
+    }
+    expect(portalCalls).toBe(0);
+
+    const midFlightController = new AbortController();
+    const midFlightAbortResolver = sourceLocatorAdapter({
+      portal: {
+        requestJson: () => {
+          midFlightController.abort(new Error("aborted mid-flight"));
+          return Promise.resolve({
+            kind: "ok" as const,
+            body: {
+              d: {
+                total: 1,
+                data: [
+                  {
+                    id: 101,
+                    title: feed101.title,
+                    itemContent: feed101.bodyHtml,
+                    createdTimestamp: feed101.occurred,
+                    attachments: [],
+                  },
+                ],
+              },
+            },
+          });
+        },
+      },
+      origin,
+      session,
+      outputFolder: outDir,
+      signal: midFlightController.signal,
+    });
+    expect(await midFlightAbortResolver("compass:feed/v1.bgeydc")).toEqual({
+      status: "unavailable",
+    });
+
+    const malformedTrailingRowResolver = sourceLocatorAdapter({
+      portal: {
+        requestJson: () =>
+          Promise.resolve({
+            kind: "ok" as const,
+            body: {
+              d: {
+                total: 2,
+                data: [
+                  {
+                    id: 101,
+                    title: feed101.title,
+                    itemContent: feed101.bodyHtml,
+                    createdTimestamp: feed101.occurred,
+                    attachments: [],
+                  },
+                  {
+                    id: "bad-id",
+                    title: "",
+                  },
+                ],
+              },
+            },
+          }),
+      },
+      origin,
+      session,
+      outputFolder: outDir,
+    });
+    expect(
+      await malformedTrailingRowResolver("compass:feed/v1.bgeydc"),
+    ).toEqual({ status: "unavailable" });
   });
 });
