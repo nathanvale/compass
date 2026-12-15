@@ -29,6 +29,7 @@ export const portalRefusalMap = {
   DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_INPUT_EMPTY: nextRefusalRow,
   DOMAIN_COMPASS_WINDOW_INVALID: nextRefusalRow,
+  DOMAIN_COMPASS_WINDOW_TRUNCATED: nextRefusalRow,
   DOMAIN_COMPASS_PATH_REFUSED: nextRefusalRow,
   DOMAIN_COMPASS_HELD: handoffRefusalRow,
   DOMAIN_COMPASS_UNRESOLVED: handoffRefusalRow,
@@ -138,6 +139,26 @@ export function portalReadRefusal(
       retryDelayMilliseconds: 2_000,
     },
   };
+}
+
+export function portalFeedReadRefusal(
+  outcome:
+    | { readonly kind: "expired" }
+    | { readonly kind: "truncated"; readonly pagesFetched: number }
+    | { readonly kind: "unavailable"; readonly reason: string },
+  config: PortalConfig,
+  unavailableRepairText: string,
+) {
+  if (outcome.kind === "truncated") {
+    return {
+      causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED" as const,
+      record: portalRefusalRecord(
+        `Portal feed exceeded the maximum page limit (${String(outcome.pagesFetched)} pages) before completing the requested window.`,
+        "Narrow the --since/--until window so fewer pages match, then retry.",
+      ),
+    };
+  }
+  return portalReadRefusal(outcome, config, unavailableRepairText);
 }
 
 const downloadRetryBounds = {

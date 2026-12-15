@@ -6,6 +6,7 @@
       "name": "kernel-trial",
       "dependencies": {
         "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#354bd5a5f17012d2c4b634548092c5e8b8a9887c",
+        "agent-wiki-core": "github:nathanvale/agent-wiki-core#bd3c3920372f94bcdd332b518e33ff8bd2a52c62",
       },
       "devDependencies": {
         "@biomejs/biome": "2.6.7",
@@ -262,6 +263,8 @@
 
     "agent-gates": ["agent-gates@github:nathanvale/agent-gates#fa0db27", { "dependencies": { "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#64e0faa68197d701c36444dc10335408684e6514" }, "bin": { "agent-gates": "./src/cli.ts" } }, "nathanvale-agent-gates-fa0db27", "sha512-AwfD1eDx1xgEwQZ+RtmviirjRhH4BuDy1LI4ucoW4aFZpTS8ltkzGzH/bZdeoc1zRIy4ANGDwKoK0MsIDqueNA=="],
 
+    "agent-wiki-core": ["agent-wiki-core@github:nathanvale/agent-wiki-core#bd3c392", { "dependencies": { "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#354bd5a5f17012d2c4b634548092c5e8b8a9887c", "rumdl": "0.3.5", "zod": "4.6.7" }, "hasInstallScript": true }, "nathanvale-agent-wiki-core-bd3c392", "sha512-NPZ7eInesCifjJzHSFeV4CzTiM2STk6rZEd1nu449fCeVS/liG9kYaRdP9lvt0sSzUR4DVMAH+ifpzC4zJnbig=="],
+
     "ajv": ["ajv@6.15.0", "", { "dependencies": { "fast-deep-equal": "^3.1.1", "fast-json-stable-stringify": "^2.0.0", "json-schema-traverse": "^0.4.1", "uri-js": "^4.2.2" } }, "sha512-fgFx7Hfoq60ytK2c7DhnF8jIvzYgOMxfugjLOSMHjLIPgenqa7S7oaagATUq99mV6IYvN2tRmC0wnTYX6iPbMw=="],
 
     "balanced-match": ["balanced-match@4.0.4", "", {}, "sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA=="],
@@ -429,6 +432,8 @@
     "yaml": ["yaml@2.9.1", "", { "bin": { "yaml": "bin.mjs" } }, "sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=="],
 
     "yocto-queue": ["yocto-queue@0.1.0", "", {}, "sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q=="],
+
+    "zod": ["zod@4.6.7", "", {}, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
 
     "@eslint-community/eslint-utils/eslint-visitor-keys": ["eslint-visitor-keys@3.4.3", "", {}, "sha512-wpc+LXeiyiisxPlEkUzU6svyS1frIO3Mgxj1fdy7Pm8Ygzguax2N3Fa/D/ag1WqbOprdI+uY6wMUl8/a2G+iag=="],
 

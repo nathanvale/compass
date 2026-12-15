@@ -8,7 +8,7 @@ import { readFeedItems } from "./portal-feed.ts";
 import {
   noActionRecord,
   noActionRequest,
-  portalReadRefusal,
+  portalFeedReadRefusal,
   portalRefusalMap,
   portalRefusalRecord,
   portalRuleWords,
@@ -38,6 +38,8 @@ const sessionExpiredImportRepairText =
   "Sign in to the Portal in a browser, save the active cookie to a local file, and run compass session import --file <path>.";
 const windowInvalidRepairText =
   "Pass ISO-8601 timestamps with timezone offset or Z (for example 2026-12-01T00:00:00Z) with --since strictly earlier than --until.";
+const windowTruncatedRepairText =
+  "Narrow the --since/--until window so fewer pages match, then retry.";
 const feedUnavailableRepairText =
   "Retry compass feed list once the Portal is reachable.";
 
@@ -135,6 +137,7 @@ export async function readFeedWindowItems(input: {
       readonly ok: false;
       readonly causeCode:
         | "DOMAIN_COMPASS_WINDOW_INVALID"
+        | "DOMAIN_COMPASS_WINDOW_TRUNCATED"
         | "DOMAIN_COMPASS_CONFIG_MISSING"
         | "DOMAIN_COMPASS_SESSION_MISSING"
         | "DOMAIN_COMPASS_SESSION_EXPIRED"
@@ -173,7 +176,7 @@ export async function readFeedWindowItems(input: {
       : { maxPages: input.setup.maxFeedPages }),
   });
   if (fetched.kind !== "ok") {
-    const refusal = portalReadRefusal(
+    const refusal = portalFeedReadRefusal(
       fetched,
       loaded.config,
       input.unavailableRepair,
@@ -224,6 +227,18 @@ export function buildFeedCommands(setup: PortalReadSetup) {
           next: { kind: "instruction", text: windowInvalidRepairText },
         },
         independentObservable: "compass.feed.list:window-invalid",
+      }),
+      station(portalRefusalMap, {
+        ...portalRuleWords,
+        commandIdentity: identity,
+        causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED",
+        trigger:
+          "Portal feed paging hit the maximum page limit before completing the requested window.",
+        repairAction: windowTruncatedRepairText,
+        guidance: {
+          next: { kind: "instruction", text: windowTruncatedRepairText },
+        },
+        independentObservable: "compass.feed.list:window-truncated",
       }),
       station(portalRefusalMap, {
         ...portalRuleWords,

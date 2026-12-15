@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, rmSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCli } from "../src/commands.ts";
 import { configFolderPath } from "../src/portal-config.ts";
-import { portalSessionProbe } from "../src/session-adapter.ts";
+import {
+  platformSessionAdapter,
+  portalSessionProbe,
+} from "../src/session-adapter.ts";
+import { PortalOrigin, RedactedSession } from "../src/rules.ts";
 import {
   createMemorySessionAdapter,
   exampleOrigin,
@@ -271,5 +275,88 @@ describe("session import, status, and guards", () => {
     });
     expect(unavailable.message).toContain("Repair:");
     expect(JSON.stringify(unavailable)).not.toContain(syntheticCookie);
+  });
+
+  test("platformSessionAdapter matches the shared normative compass.session Keychain golden vector", async () => {
+    const root = createTempFolder("compass-keychain-golden-");
+    const capturePath = join(root, "security-stdin.txt");
+    const argsPath = join(root, "security-args.txt");
+    const fakeSecurity = join(root, "fake-security.sh");
+
+    const goldenOrigin = "https://example-vic.compass.education";
+    const goldenCookie =
+      "ASP.NET_SessionId=golden-vector-42; cpsid=abc+def/123==";
+    const expectedService = "compass.session";
+    const expectedAccount = "https://example-vic.compass.education";
+    const expectedStoredValue =
+      "b64:QVNQLk5FVF9TZXNzaW9uSWQ9Z29sZGVuLXZlY3Rvci00MjsgY3BzaWQ9YWJjK2RlZi8xMjM9PQ==";
+    const expectedStdinLine = `add-generic-password -U -s "${expectedService}" -a "${expectedAccount}" -w "${expectedStoredValue}"\n`;
+
+    writeFileSync(
+      fakeSecurity,
+      [
+        "#!/bin/sh",
+        `printf '%s\n' "$@" > "${argsPath}"`,
+        'if [ "$1" = "-i" ]; then',
+        `  cat > "${capturePath}"`,
+        "  exit 0",
+        "fi",
+        'if [ "$1" = "find-generic-password" ]; then',
+        `  printf '%s\n' '${expectedStoredValue}'`,
+        "  exit 0",
+        "fi",
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o700 },
+    );
+
+    const originCheck = PortalOrigin.parse(goldenOrigin);
+    const sessionCheck = RedactedSession.parse(goldenCookie);
+    expect(originCheck.ok).toBe(true);
+    expect(sessionCheck.ok).toBe(true);
+    if (!originCheck.ok || !sessionCheck.ok) return;
+
+    const configDir = writeSecureConfig(root, {
+      kind: "browser-cookie-only",
+      portalOrigin: goldenOrigin,
+    });
+    const loopbackFetch = startLoopbackPortal(servers, () =>
+      Response.json({ ok: true }, { status: 200 }),
+    );
+    const cli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state") },
+      probeSession: portalSessionProbe(loopbackFetch),
+      readSessionInput: () => Promise.resolve(goldenCookie),
+      securityExecutable: fakeSecurity,
+    });
+
+    const imported = await runEnvelope(cli, [
+      "session",
+      "import",
+      "--file",
+      join(root, "cookie.txt"),
+      "--json",
+    ]);
+    expect(imported).toMatchObject({
+      exitCode: 0,
+      outcome: "success",
+      causeCode: "SUCCESS_COMPLETED",
+    });
+    expect(readFileSync(capturePath, "utf8")).toBe(expectedStdinLine);
+
+    const readArgs = readFileSync(argsPath, "utf8").trim().split("\n");
+    expect(readArgs).toEqual([
+      "find-generic-password",
+      "-s",
+      expectedService,
+      "-a",
+      expectedAccount,
+      "-w",
+    ]);
+
+    const adapter = platformSessionAdapter(() => null);
+    expect(adapter.checkWriteReady?.().ok).toBe(false);
   });
 });

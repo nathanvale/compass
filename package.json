@@ -51,7 +51,8 @@
     "quality:fallow:test-only-exports": "bun --no-install scripts/check-test-only-exports.ts"
   },
   "dependencies": {
-    "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#354bd5a5f17012d2c4b634548092c5e8b8a9887c"
+    "agent-cli-kernel": "github:nathanvale/agent-cli-kernel#354bd5a5f17012d2c4b634548092c5e8b8a9887c",
+    "agent-wiki-core": "github:nathanvale/agent-wiki-core#bd3c3920372f94bcdd332b518e33ff8bd2a52c62"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.7",

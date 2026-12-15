@@ -20,7 +20,7 @@ function succeed<T>(value: T): RuleCheck<T> {
   return { ok: true, value };
 }
 
-function readOwnField(value: unknown, key: string): unknown {
+export function readRuleRecord(value: unknown, key: string): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return undefined;
   if (!Object.hasOwn(value, key)) return undefined;
@@ -251,8 +251,8 @@ function parseCredentialLabel(raw: unknown): RuleCheck<string> {
 }
 
 export function readPortalConfig(raw: unknown): RuleCheck<PortalConfig> {
-  const kind = readOwnField(raw, "kind");
-  const originResult = PortalOrigin.parse(readOwnField(raw, "portalOrigin"));
+  const kind = readRuleRecord(raw, "kind");
+  const originResult = PortalOrigin.parse(readRuleRecord(raw, "portalOrigin"));
   if (!originResult.ok) return originResult;
   if (kind === "browser-cookie-only") {
     return succeed({
@@ -262,10 +262,10 @@ export function readPortalConfig(raw: unknown): RuleCheck<PortalConfig> {
   }
   if (kind === "one-password") {
     const labelResult = parseCredentialLabel(
-      readOwnField(raw, "credentialLabel"),
+      readRuleRecord(raw, "credentialLabel"),
     );
     if (!labelResult.ok) return labelResult;
-    const modeResult = parseRefreshMode(readOwnField(raw, "refreshMode"));
+    const modeResult = parseRefreshMode(readRuleRecord(raw, "refreshMode"));
     if (!modeResult.ok) return modeResult;
     return succeed({
       kind: "one-password",
