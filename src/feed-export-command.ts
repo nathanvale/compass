@@ -1,3 +1,4 @@
+import { isAbsolute, relative, sep } from "node:path";
 import type { commonCauses } from "agent-cli-kernel";
 import { changing, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
@@ -19,8 +20,6 @@ import {
 } from "./feed-batch.ts";
 import {
   ExportWindow,
-  IsoTimestamp,
-  LookbackDays,
   StoreEpoch,
   buildFeedExportBatch,
   feedIngestionDeclarations,
@@ -99,6 +98,8 @@ const subjectInvalidRepairText =
   "Pass either --record <id> or --party <pk1_64-hex-chars>, never both.";
 const pathRefusedRepairText =
   "Pass a valid non-symlink directory to --out-dir and a valid non-symlink file path to --batch-out.";
+const batchInsideOutDirRepairText =
+  "Pass a --batch-out file path outside --out-dir.";
 const unavailableRepairText =
   "Retry compass feed export once the Portal is reachable.";
 const heldRepairText =
@@ -128,6 +129,25 @@ function parseFeedExportInputs(
       record: portalRefusalRecord(batchPathCheck.reason, pathRefusedRepairText),
     };
   }
+  const batchRelativeToOutDir = relative(
+    folderCheck.value,
+    batchPathCheck.value,
+  );
+  if (
+    batchRelativeToOutDir === "" ||
+    (batchRelativeToOutDir !== ".." &&
+      !batchRelativeToOutDir.startsWith(`..${sep}`) &&
+      !isAbsolute(batchRelativeToOutDir))
+  ) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+      record: portalRefusalRecord(
+        "Batch output path must not be inside --out-dir.",
+        batchInsideOutDirRepairText,
+      ),
+    };
+  }
   if (!stateFolder.ok) {
     return {
       ok: false,
@@ -138,39 +158,10 @@ function parseFeedExportInputs(
       ),
     };
   }
-  const sinceCheck = IsoTimestamp.parse(input["--since"]);
-  if (!sinceCheck.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
-      record: portalRefusalRecord(sinceCheck.reason, windowInvalidRepairText),
-    };
-  }
-  const untilCheck = IsoTimestamp.parse(input["--until"]);
-  if (!untilCheck.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
-      record: portalRefusalRecord(untilCheck.reason, windowInvalidRepairText),
-    };
-  }
-  const lookbackCheck = LookbackDays.parse(
-    input["--lookback-days"] ?? LookbackDays.defaultDays,
-  );
-  if (!lookbackCheck.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
-      record: portalRefusalRecord(
-        lookbackCheck.reason,
-        windowInvalidRepairText,
-      ),
-    };
-  }
   const windowCheck = ExportWindow.parse({
-    since: sinceCheck.value.value,
-    until: untilCheck.value.value,
-    lookbackDays: lookbackCheck.value.value,
+    since: input["--since"],
+    until: input["--until"],
+    lookbackDays: input["--lookback-days"],
   });
   if (!windowCheck.ok) {
     return {

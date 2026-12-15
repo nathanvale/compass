@@ -49,6 +49,35 @@ function createTempFolder(prefix: string): string {
   return folder;
 }
 
+function buildExportArgs(options: {
+  readonly outDir: string;
+  readonly batchOut: string;
+  readonly since?: string;
+  readonly until?: string;
+  readonly record?: string | null;
+  readonly party?: string;
+}): readonly string[] {
+  const args = [
+    "feed",
+    "export",
+    "--since",
+    options.since ?? "2026-12-10T00:00:00Z",
+    "--until",
+    options.until ?? "2026-12-11T00:00:00Z",
+  ];
+  const record = options.record === undefined ? "child-1" : options.record;
+  if (record !== null) args.push("--record", record);
+  if (options.party !== undefined) args.push("--party", options.party);
+  args.push(
+    "--out-dir",
+    options.outDir,
+    "--batch-out",
+    options.batchOut,
+    "--json",
+  );
+  return args;
+}
+
 function createStoredSessionAdapter() {
   const session = RedactedSession.parse(syntheticCookie);
   if (!session.ok) throw new Error("Invalid fixture cookie.");
@@ -280,21 +309,14 @@ describe("compass feed export CLI integration", () => {
         });
       },
     });
-    const partialResult = await runFullEnvelope(partial.cli, [
-      "feed",
-      "export",
-      "--since",
-      "2026-12-10T00:00:00Z",
-      "--until",
-      "2026-12-11T00:00:00Z",
-      "--record",
-      "school-child-1",
-      "--out-dir",
-      partial.outDir,
-      "--batch-out",
-      partial.batchOut,
-      "--json",
-    ]);
+    const partialResult = await runFullEnvelope(
+      partial.cli,
+      buildExportArgs({
+        outDir: partial.outDir,
+        batchOut: partial.batchOut,
+        record: "school-child-1",
+      }),
+    );
     expect(partialResult.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
@@ -320,21 +342,14 @@ describe("compass feed export CLI integration", () => {
         });
       },
     });
-    const truncatedResult = await runFullEnvelope(truncated.cli, [
-      "feed",
-      "export",
-      "--since",
-      "2026-12-10T00:00:00Z",
-      "--until",
-      "2026-12-11T00:00:00Z",
-      "--record",
-      "school-child-1",
-      "--out-dir",
-      truncated.outDir,
-      "--batch-out",
-      truncated.batchOut,
-      "--json",
-    ]);
+    const truncatedResult = await runFullEnvelope(
+      truncated.cli,
+      buildExportArgs({
+        outDir: truncated.outDir,
+        batchOut: truncated.batchOut,
+        record: "school-child-1",
+      }),
+    );
     expect(truncatedResult.result).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED",
@@ -347,61 +362,33 @@ describe("compass feed export CLI integration", () => {
       handler: () => Response.json({ d: { data: [], total: 0 } }),
     });
 
-    const bothSubjects = await runEnvelope(cli, [
-      "feed",
-      "export",
-      "--since",
-      "2026-12-10T00:00:00Z",
-      "--until",
-      "2026-12-11T00:00:00Z",
-      "--record",
-      "child-1",
-      "--party",
-      validPartyKey,
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      batchOut,
-      "--json",
-    ]);
+    const bothSubjects = await runEnvelope(
+      cli,
+      buildExportArgs({ outDir, batchOut, party: validPartyKey }),
+    );
     expect(bothSubjects).toMatchObject({
       exitCode: 2,
       causeCode: "USAGE_INVALID_INVOCATION",
     });
 
-    const neitherSubject = await runEnvelope(cli, [
-      "feed",
-      "export",
-      "--since",
-      "2026-12-10T00:00:00Z",
-      "--until",
-      "2026-12-11T00:00:00Z",
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      batchOut,
-      "--json",
-    ]);
+    const neitherSubject = await runEnvelope(
+      cli,
+      buildExportArgs({ outDir, batchOut, record: null }),
+    );
     expect(neitherSubject).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_PRECONDITION_UNMET",
     });
 
-    const invertedWindow = await runEnvelope(cli, [
-      "feed",
-      "export",
-      "--since",
-      "2026-12-11T00:00:00Z",
-      "--until",
-      "2026-12-10T00:00:00Z",
-      "--record",
-      "child-1",
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      batchOut,
-      "--json",
-    ]);
+    const invertedWindow = await runEnvelope(
+      cli,
+      buildExportArgs({
+        outDir,
+        batchOut,
+        since: "2026-12-11T00:00:00Z",
+        until: "2026-12-10T00:00:00Z",
+      }),
+    );
     expect(invertedWindow).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
@@ -411,21 +398,10 @@ describe("compass feed export CLI integration", () => {
     writeFileSync(realTarget, "{}");
     const symlinkBatch = join(root, "link-batch.json");
     symlinkSync(realTarget, symlinkBatch);
-    const symlinkResult = await runEnvelope(cli, [
-      "feed",
-      "export",
-      "--since",
-      "2026-12-10T00:00:00Z",
-      "--until",
-      "2026-12-11T00:00:00Z",
-      "--record",
-      "child-1",
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      symlinkBatch,
-      "--json",
-    ]);
+    const symlinkResult = await runEnvelope(
+      cli,
+      buildExportArgs({ outDir, batchOut: symlinkBatch }),
+    );
     expect(symlinkResult).toMatchObject({
       exitCode: 3,
       causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
@@ -442,21 +418,10 @@ describe("compass feed export CLI integration", () => {
     });
 
     for (const badRecord of ["alice@example.com", "+61400111222"]) {
-      const result = await runEnvelope(cli, [
-        "feed",
-        "export",
-        "--since",
-        "2026-12-10T00:00:00Z",
-        "--until",
-        "2026-12-11T00:00:00Z",
-        "--record",
-        badRecord,
-        "--out-dir",
-        outDir,
-        "--batch-out",
-        batchOut,
-        "--json",
-      ]);
+      const result = await runEnvelope(
+        cli,
+        buildExportArgs({ outDir, batchOut, record: badRecord }),
+      );
       expect(result).toMatchObject({
         exitCode: 3,
         causeCode: "DOMAIN_PRECONDITION_UNMET",
@@ -464,5 +429,61 @@ describe("compass feed export CLI integration", () => {
     }
     expect(portalRequests).toBe(0);
     expect(existsSync(batchOut)).toBe(false);
+  });
+
+  test("refuses --batch-out inside --out-dir upfront with DOMAIN_COMPASS_PATH_REFUSED", async () => {
+    let portalRequests = 0;
+    const { outDir, cli } = setupExportCli({
+      handler: () => {
+        portalRequests += 1;
+        return Response.json({ d: { data: [], total: 0 } });
+      },
+    });
+    const nestedBatchOut = join(outDir, "1001", "901-note.pdf");
+    const envelope = await runFullEnvelope(
+      cli,
+      buildExportArgs({ outDir, batchOut: nestedBatchOut }),
+    );
+    expect(envelope.result).toMatchObject({
+      exitCode: 3,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+    });
+    expect(envelope.message).toContain("--batch-out");
+    expect(envelope.message).toContain("--out-dir");
+    expect(envelope.message).toContain("Repair:");
+    expect(portalRequests).toBe(0);
+    expect(existsSync(nestedBatchOut)).toBe(false);
+    expect(existsSync(outDir)).toBe(false);
+  });
+
+  test("names the failing --since or --until flag in window refusal messages", async () => {
+    let portalRequests = 0;
+    const { outDir, batchOut, cli } = setupExportCli({
+      handler: () => {
+        portalRequests += 1;
+        return Response.json({ d: { data: [], total: 0 } });
+      },
+    });
+
+    const invalidSince = await runFullEnvelope(
+      cli,
+      buildExportArgs({ outDir, batchOut, since: "not-a-timestamp" }),
+    );
+    expect(invalidSince.result).toMatchObject({
+      exitCode: 3,
+      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
+    });
+    expect(invalidSince.message.split("\n")[0]).toContain("--since");
+
+    const invalidUntil = await runFullEnvelope(
+      cli,
+      buildExportArgs({ outDir, batchOut, until: "not-a-timestamp" }),
+    );
+    expect(invalidUntil.result).toMatchObject({
+      exitCode: 3,
+      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
+    });
+    expect(invalidUntil.message.split("\n")[0]).toContain("--until");
+    expect(portalRequests).toBe(0);
   });
 });

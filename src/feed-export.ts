@@ -67,7 +67,7 @@ function parseNonNegativeInteger(
   return fail(`${label} must be a non-negative safe integer.`);
 }
 
-export class IsoTimestamp {
+class IsoTimestamp {
   readonly #iso: string;
   readonly value: string;
   readonly epochMs: number;
@@ -89,7 +89,7 @@ export class IsoTimestamp {
   };
 }
 
-export class LookbackDays {
+class LookbackDays {
   readonly #days: number;
   readonly value: number;
   readonly toJSON: () => number;

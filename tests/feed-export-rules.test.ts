@@ -3,8 +3,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ExportWindow,
-  IsoTimestamp,
-  LookbackDays,
   StoreEpoch,
   buildFeedExportBatch,
   parseExportSubject,
@@ -29,15 +27,41 @@ function checkFeedExportPurity(source: string): readonly string[] {
 }
 
 describe("feed export pure rules and import purity", () => {
-  test("branded ExportWindow, LookbackDays, StoreEpoch, IsoTimestamp, and subject parsing", () => {
-    const iso = IsoTimestamp.parse("2026-12-10T00:00:00Z");
-    expect(iso.ok).toBe(true);
-    expect(IsoTimestamp.parse("2026-12-10").ok).toBe(false);
-
-    expect(LookbackDays.parse(0).ok).toBe(true);
-    expect(LookbackDays.parse(30).ok).toBe(true);
-    expect(LookbackDays.parse(-1).ok).toBe(false);
-    expect(LookbackDays.parse(31).ok).toBe(false);
+  test("branded ExportWindow, StoreEpoch, and subject parsing", () => {
+    expect(
+      ExportWindow.parse({
+        since: "2026-12-10",
+        until: "2026-12-15T00:00:00Z",
+      }).ok,
+    ).toBe(false);
+    expect(
+      ExportWindow.parse({
+        since: "2026-12-10T00:00:00Z",
+        until: "2026-12-15T00:00:00Z",
+        lookbackDays: 0,
+      }).ok,
+    ).toBe(true);
+    expect(
+      ExportWindow.parse({
+        since: "2026-12-10T00:00:00Z",
+        until: "2026-12-15T00:00:00Z",
+        lookbackDays: 30,
+      }).ok,
+    ).toBe(true);
+    expect(
+      ExportWindow.parse({
+        since: "2026-12-10T00:00:00Z",
+        until: "2026-12-15T00:00:00Z",
+        lookbackDays: -1,
+      }).ok,
+    ).toBe(false);
+    expect(
+      ExportWindow.parse({
+        since: "2026-12-10T00:00:00Z",
+        until: "2026-12-15T00:00:00Z",
+        lookbackDays: 31,
+      }).ok,
+    ).toBe(false);
 
     expect(StoreEpoch.parse(0).ok).toBe(true);
     expect(StoreEpoch.parse(5).ok).toBe(true);
