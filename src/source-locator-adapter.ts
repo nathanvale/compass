@@ -75,6 +75,7 @@ async function resolveFeedItem(
       session: setup.session,
       window: unboundedFeedWindow,
       signal,
+      targetFeedItemId: feedItemId.value,
       ...(setup.maxFeedPages === undefined
         ? {}
         : { maxPages: setup.maxFeedPages }),

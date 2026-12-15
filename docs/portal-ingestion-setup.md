@@ -2,7 +2,7 @@
 
 Use this checklist on a real macOS APFS machine to verify the end-to-end Version 2 flow that CI cannot exercise: root-owned custody, APFS read-only ACLs, `/usr/bin/security -i` macOS Keychain writes, `credentials exec`, live Compass Portal DOM/MFA/CAPTCHA behavior, and `wiki-personal` ingestion.
 
-Replace every placeholder (`<owner>`, `<school-portal>`, `<credential-rule>`, `<record-id>`, `<party-key>`, `<archive-dir>`, `<batch-json-path>`, `<cookie-file-path>`) with local values. Never commit real school origins, personal names, or 1Password vault/item IDs to this repository.
+Replace every placeholder (`<owner>`, `<school-portal>`, `<portal-username>`, `<credential-rule>`, `<record-id>`, `<party-key>`, `<archive-dir>`, `<batch-json-path>`, `<cookie-file-path>`) with local values. Never commit real school origins, personal names, or 1Password vault/item IDs to this repository.
 
 ## Prerequisites
 
@@ -24,16 +24,28 @@ sudo install -o root -g wheel -m 0555 ./dist/compass-login-helper /usr/local/lib
 sudo install -o root -g wheel -m 0444 ./bunfig.toml /usr/local/libexec/compass/bunfig.toml
 ```
 
-Confirm the installed wrapper invokes Bun with `--no-env-file` and `bunfig.toml` sets `env = false` so a working-directory `.env` file cannot poison the helper. Install the pinned Chromium binary under `/usr/local/libexec/compass/chromium/` owned by `root:wheel` with mode `0555` (non-writable by `<owner>`).
+Confirm the installed wrapper invokes Bun with `--no-env-file --config /usr/local/libexec/compass/bunfig.toml` and `bunfig.toml` sets `env = false` so a working-directory `.env` or `bunfig.toml` file cannot poison the helper. Install the pinned Chromium binary under `/usr/local/libexec/compass/chromium/` owned by `root:wheel` with mode `0555` (non-writable by `<owner>`).
 
-2. Create `/usr/local/etc/compass/login.json` (`<= 64 KiB`, regular file, never a symlink) referencing the pinned `executablePath` and placeholder Portal origin:
+2. Create `/usr/local/etc/compass/login.json` (`<= 64 KiB`, regular file, never a symlink) matching `compass-login-helper`'s `RootLoginConfig` schema (pinned `chromiumExecutablePath`, state paths, selectors, and placeholder Portal origin):
 
 ```json
 {
   "portalOrigin": "https://<school-portal>.compass.education",
   "loginPath": "/login.aspx",
-  "executablePath": "/usr/local/libexec/compass/chromium/chrome",
-  "timeoutMilliseconds": 30000
+  "username": "<portal-username>",
+  "chromiumExecutablePath": "/usr/local/libexec/compass/chromium/chrome",
+  "lockFilePath": "/Users/<owner>/.local/state/compass/helper.lock",
+  "circuitBreakerPath": "/Users/<owner>/.local/state/compass/circuit.json",
+  "timeoutMilliseconds": 30000,
+  "selectors": {
+    "usernameInput": "#username",
+    "passwordInput": "#password",
+    "submitButton": "#submit",
+    "postLoginMarker": "#portal-home",
+    "mfaMarker": "#mfa-challenge",
+    "captchaMarker": "#captcha-challenge",
+    "errorMarker": "#login-error"
+  }
 }
 ```
 

@@ -296,14 +296,28 @@ type FeedPageStep =
       readonly ok: true;
       readonly addedOnPage: number;
       readonly passedSince: boolean;
+      readonly foundTarget: boolean;
     }
   | { readonly ok: false; readonly reason: string };
+
+function passedFeedSince(
+  item: FeedItem,
+  occurredMs: number,
+  window: FeedWindow,
+): boolean {
+  return (
+    window.sinceMs !== null &&
+    item.priority === "normal" &&
+    occurredMs < window.sinceMs
+  );
+}
 
 function collectFeedPage(input: {
   readonly rawItems: readonly unknown[];
   readonly seenIds: Set<number>;
   readonly matched: FeedItem[];
   readonly limit: number | undefined;
+  readonly targetFeedItemId: number | undefined;
   readonly window: FeedWindow;
   readonly session: RedactedSession;
 }): FeedPageStep {
@@ -312,24 +326,19 @@ function collectFeedPage(input: {
   for (const rawItem of input.rawItems) {
     const parsed = parseFeedItem(rawItem, input.session);
     if (!parsed.ok) return parsed;
-    if (input.seenIds.has(parsed.value.item.feedItemId)) continue;
-    input.seenIds.add(parsed.value.item.feedItemId);
+    const { item, occurredMs } = parsed.value;
+    if (input.seenIds.has(item.feedItemId)) continue;
+    input.seenIds.add(item.feedItemId);
     addedOnPage += 1;
-    if (
-      input.window.sinceMs !== null &&
-      parsed.value.item.priority === "normal" &&
-      parsed.value.occurredMs < input.window.sinceMs
-    ) {
-      passedSince = true;
+    if (passedFeedSince(item, occurredMs, input.window)) passedSince = true;
+    if (!checkFeedWindow(occurredMs, input.window)) continue;
+    input.matched.push(item);
+    if (item.feedItemId === input.targetFeedItemId) {
+      return { ok: true, addedOnPage, passedSince, foundTarget: true };
     }
-    if (checkFeedWindow(parsed.value.occurredMs, input.window)) {
-      input.matched.push(parsed.value.item);
-      if (input.limit !== undefined && input.matched.length >= input.limit) {
-        break;
-      }
-    }
+    if (input.limit !== undefined && input.matched.length >= input.limit) break;
   }
-  return { ok: true, addedOnPage, passedSince };
+  return { ok: true, addedOnPage, passedSince, foundTarget: false };
 }
 
 type PortalListOutcome =
@@ -381,16 +390,16 @@ export async function readPortalFeed(request: {
 }
 
 function evaluatePageStop(
+  step: Extract<FeedPageStep, { readonly ok: true }>,
   itemCount: number,
-  addedOnPage: number,
-  passedSince: boolean,
   start: number,
   total: number | null,
 ): "continue" | "stop" | "incomplete" {
-  const noProgress = itemCount === 0 || addedOnPage === 0;
+  if (step.foundTarget) return "stop";
+  const noProgress = itemCount === 0 || step.addedOnPage === 0;
   if (noProgress && total !== null && start < total) return "incomplete";
   const reachedTotal = total !== null && start >= total;
-  if (noProgress || passedSince || reachedTotal) return "stop";
+  if (noProgress || step.passedSince || reachedTotal) return "stop";
   return "continue";
 }
 
@@ -409,6 +418,7 @@ export async function readFeedItems(request: {
   readonly window: FeedWindow;
   readonly signal: AbortSignal;
   readonly maxPages?: number;
+  readonly targetFeedItemId?: number;
 }): Promise<FeedReadOutcome> {
   const pageLimit = request.maxPages ?? maxFeedPages;
   const matched: FeedItem[] = [];
@@ -436,6 +446,7 @@ export async function readFeedItems(request: {
       seenIds,
       matched,
       limit: request.limit,
+      targetFeedItemId: request.targetFeedItemId,
       window: request.window,
       session: request.session,
     });
@@ -447,9 +458,8 @@ export async function readFeedItems(request: {
     }
     start += listed.items.length;
     const stopState = evaluatePageStop(
+      step,
       listed.items.length,
-      step.addedOnPage,
-      step.passedSince,
       start,
       listed.total,
     );
@@ -470,10 +480,7 @@ export async function readFeedItems(request: {
     underItemLimit(matched.length, request.limit) &&
     !stoppedNaturally
   ) {
-    return {
-      kind: "truncated",
-      pagesFetched,
-    };
+    return { kind: "truncated", pagesFetched };
   }
 
   return {

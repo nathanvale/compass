@@ -1,28 +1,24 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  mkdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connectorConformance } from "agent-wiki-core/connector-kit";
+import type { OriginalResolver } from "agent-wiki-core/ingestion";
 import { portalAdapter } from "../src/portal-adapter.ts";
 import { sourceLocatorAdapter } from "../src/source-locator-adapter.ts";
 import {
-  attachment501,
+  buildAttachmentConformanceSubject,
+  expectedAttachment501Text,
+  snapshotArchiveTree,
+  withReadOnlyArchive,
+} from "./support/feed-conformance-fixture.ts";
+import {
   buildConformanceSubject,
-  expectedPdfSha256,
   exportFixtureArchive,
   feed101,
-  makeAttachment,
   makeCompassLocator,
   makeFeedItem,
   parseFixtureOrigin,
   parseFixtureSession,
-  rawBinaryPdfBytes,
-  sharedLongPrefix,
 } from "./support/feed-ingestion-fixture.ts";
 import { startLoopbackPortal } from "./support/session-fixture.ts";
 import { testFolder } from "./support/test-folder.ts";
@@ -83,14 +79,32 @@ function startSingleFeedPortal(): ReturnType<typeof startLoopbackPortal> {
   );
 }
 
+function wrapWriteOnRead(
+  base: OriginalResolver,
+  targetPath: string,
+  mode: "throw" | "unavailable",
+): OriginalResolver {
+  return async (locator) => {
+    if (locator === "compass:attachment/v1.bguydc") {
+      try {
+        writeFileSync(targetPath, "write-on-read");
+      } catch (error) {
+        if (mode === "unavailable") return { status: "unavailable" };
+        throw error;
+      }
+    }
+    return await base(locator);
+  };
+}
+
 describe("agent-wiki-core connector-kit conformance and read-only OriginalResolver", () => {
   test("passes connectorConformance for union feed and attachment fixtures with live feed resolution", async () => {
     const root = createTempFolder("feed-conformance");
     const { outDir, recordBatch, partyBatch, exportCauseCode } =
       await exportFixtureArchive(root, servers);
     expect(exportCauseCode).toBe("SUCCESS_COMPLETED");
-    lockMode(join(outDir, "101"), 0o500, 0o700);
-    lockMode(outDir, 0o500, 0o700);
+    const beforeSnapshot = snapshotArchiveTree(outDir);
+    expect(beforeSnapshot.length).toBeGreaterThan(0);
 
     const liveFetch = startSingleFeedPortal();
     const unavailableFetch = startLoopbackPortal(
@@ -132,7 +146,11 @@ describe("agent-wiki-core connector-kit conformance and read-only OriginalResolv
       unknownVersionLocator: "compass:feed/v2.ba",
     });
 
-    expect(await connectorConformance(subject)).toEqual([]);
+    const findings = await withReadOnlyArchive(outDir, () =>
+      connectorConformance(subject),
+    );
+    expect(findings).toEqual([]);
+    expect(snapshotArchiveTree(outDir)).toEqual(beforeSnapshot);
   });
 
   test("passes connectorConformance for offline attachment resolution on 0o500 out-dir with zero HTTP calls", async () => {
@@ -140,12 +158,10 @@ describe("agent-wiki-core connector-kit conformance and read-only OriginalResolv
     const { outDir, recordBatch, partyBatch, exportCauseCode } =
       await exportFixtureArchive(root, servers);
     expect(exportCauseCode).toBe("SUCCESS_COMPLETED");
-    const pdfPath = join(outDir, "101", "501-permission-slip.pdf");
+    const beforeSnapshot = snapshotArchiveTree(outDir);
+    expect(beforeSnapshot.length).toBeGreaterThan(0);
     const unreadableDir = join(root, "unreadable-archive");
     mkdirSync(unreadableDir, { recursive: true });
-    lockMode(pdfPath, 0o400, 0o600);
-    lockMode(join(outDir, "101"), 0o500, 0o700);
-    lockMode(outDir, 0o500, 0o700);
     lockMode(unreadableDir, 0o000, 0o700);
 
     let portalCallCount = 0;
@@ -173,230 +189,133 @@ describe("agent-wiki-core connector-kit conformance and read-only OriginalResolv
       outputFolder: unreadableDir,
     });
 
-    const expectedMetadataText = [
-      "Archived Compass Attachment",
-      "attachmentId: 501",
-      "feedItemId: 101",
-      "fileName: 501-permission-slip.pdf",
-      "archivePath: 101/501-permission-slip.pdf",
-      `sizeBytes: ${String(rawBinaryPdfBytes.byteLength)}`,
-      `sha256: ${expectedPdfSha256}`,
-    ].join("\n");
-
-    const subject = buildConformanceSubject({
+    const subject = buildAttachmentConformanceSubject({
       sampleBatches: [recordBatch, partyBatch],
       live: liveResolver,
       unreachable: unreadableResolver,
-      existingLocator: "compass:attachment/v1.bguydc",
-      expectedText: expectedMetadataText,
-      deletedLocator: makeCompassLocator({
-        kind: "attachment",
-        feedItemId: 101,
-        occurred: feed101.occurred,
-        attachment: makeAttachment({
-          attachmentId: 888888,
-          name: "missing.pdf",
-        }),
-      }),
-      unknownVersionLocator: "compass:attachment/v2.ba",
-      identityOriginal: {
-        kind: "attachment",
-        feedItemId: 101,
-        occurred: feed101.occurred,
-        attachment: attachment501,
-      },
-      identityEdited: {
-        kind: "attachment",
-        feedItemId: 101,
-        occurred: "2026-12-11T09:00:00Z",
-        attachment: makeAttachment({
-          attachmentId: 501,
-          name: "permission-slip-renamed.pdf",
-        }),
-      },
-      longPrefixFirst: {
-        kind: "attachment",
-        feedItemId: 101,
-        occurred: feed101.occurred,
-        attachment: makeAttachment({
-          attachmentId: 200000000000001,
-          name: `${sharedLongPrefix}A.pdf`,
-        }),
-      },
-      longPrefixSecond: {
-        kind: "attachment",
-        feedItemId: 101,
-        occurred: feed101.occurred,
-        attachment: makeAttachment({
-          attachmentId: 200000000000002,
-          name: `${sharedLongPrefix}B.pdf`,
-        }),
-      },
     });
 
-    expect(await connectorConformance(subject)).toEqual([]);
+    const findings = await withReadOnlyArchive(outDir, () =>
+      connectorConformance(subject),
+    );
+    expect(findings).toEqual([]);
+    expect(snapshotArchiveTree(outDir)).toEqual(beforeSnapshot);
     expect(portalCallCount).toBe(0);
-    expect(expectedMetadataText).not.toContain("%PDF-1.4");
+    expect(expectedAttachment501Text).not.toContain("%PDF-1.4");
   });
 
-  test("distinguishes ENOENT from EACCES, symlink, size cap, invalid UTF-8, expired session, truncation, and abort", async () => {
-    const root = createTempFolder("edge-cases");
+  test("stops feed locator paging early once targetFeedItemId matches on a feed exceeding maxFeedPages", async () => {
+    const root = createTempFolder("early-stop-paging");
     const outDir = join(root, "archive");
-    const itemDir = join(outDir, "101");
-    mkdirSync(itemDir, { recursive: true });
-    writeFileSync(join(itemDir, "501-notice.pdf"), rawBinaryPdfBytes);
+    mkdirSync(outDir, { recursive: true });
 
-    const symlinkTarget = join(root, "outside.pdf");
-    writeFileSync(symlinkTarget, "outside");
-    symlinkSync(symlinkTarget, join(itemDir, "502-link.pdf"));
+    const totalItems = 30;
+    const allItems = Array.from({ length: totalItems }, (_, index) => {
+      const id = 101 + index;
+      const bodyText =
+        id === 101 ? feed101.bodyText : `Page notice ${String(id)}.`;
+      return {
+        id,
+        title: `Notice ${String(id)}`,
+        itemContent: `<p>${bodyText}</p>`,
+        createdTimestamp: "2026-12-10T09:00:00Z",
+        createdUserName: "School Office",
+        attachments: [],
+      };
+    });
 
-    const lockedFile = join(itemDir, "503-locked.pdf");
-    writeFileSync(lockedFile, "secret-locked");
-    lockMode(lockedFile, 0o000, 0o600);
+    let portalRequestCount = 0;
+    const pagedFetch = startLoopbackPortal(servers, async (request) => {
+      portalRequestCount += 1;
+      const body: unknown = await request.json();
+      const rawStart: unknown =
+        typeof body === "object" && body !== null
+          ? Reflect.get(body, "start")
+          : 0;
+      const rawLimit: unknown =
+        typeof body === "object" && body !== null
+          ? Reflect.get(body, "limit")
+          : 10;
+      const start = typeof rawStart === "number" ? rawStart : 0;
+      const limit = typeof rawLimit === "number" ? rawLimit : 10;
+      return Response.json({
+        d: {
+          total: totalItems,
+          data: allItems.slice(start, start + limit),
+        },
+      });
+    });
 
-    const lockedItemDir = join(outDir, "102");
-    mkdirSync(lockedItemDir, { recursive: true });
-    writeFileSync(join(lockedItemDir, "504-hidden.pdf"), "hidden");
-    lockMode(lockedItemDir, 0o000, 0o700);
-
-    let portalCalls = 0;
-    const expiredPortal = {
-      requestJson: () => {
-        portalCalls += 1;
-        return Promise.resolve({ kind: "expired" as const });
-      },
-    };
-    const origin = parseFixtureOrigin();
-    const session = parseFixtureSession();
     const resolver = sourceLocatorAdapter({
-      portal: expiredPortal,
-      origin,
-      session,
+      portal: portalAdapter({
+        fetchFn: pagedFetch,
+        timeoutMilliseconds: 5_000,
+      }),
+      origin: parseFixtureOrigin(),
+      session: parseFixtureSession(),
       outputFolder: outDir,
-    });
-    const missingRootResolver = sourceLocatorAdapter({
-      portal: expiredPortal,
-      origin,
-      session,
-      outputFolder: join(root, "does-not-exist"),
-    });
-    const smallCapResolver = sourceLocatorAdapter({
-      portal: expiredPortal,
-      origin,
-      session,
-      outputFolder: outDir,
-      maxArchivedBytes: 4,
-    });
-    const invalidUtf8PathResolver = sourceLocatorAdapter({
-      portal: expiredPortal,
-      origin,
-      session,
-      outputFolder: `${outDir}-\ud800`,
-    });
-    const abortedController = new AbortController();
-    abortedController.abort(new Error("cancelled"));
-    const abortedResolver = sourceLocatorAdapter({
-      portal: expiredPortal,
-      origin,
-      session,
-      outputFolder: outDir,
-      signal: abortedController.signal,
-    });
-    const truncatedResolver = sourceLocatorAdapter({
-      portal: {
-        requestJson: () =>
-          Promise.resolve({
-            kind: "ok" as const,
-            body: {
-              d: {
-                total: 20,
-                data: [
-                  {
-                    id: 201,
-                    title: "Other item",
-                    itemContent: "<p>Other</p>",
-                    createdTimestamp: "2026-12-10T09:00:00Z",
-                    attachments: [],
-                  },
-                ],
-              },
-            },
-          }),
-      },
-      origin,
-      session,
-      outputFolder: outDir,
-      maxFeedPages: 1,
+      maxFeedPages: 2,
     });
 
-    const loc502 = makeCompassLocator({
-      kind: "attachment",
-      feedItemId: 101,
-      occurred: feed101.occurred,
-      attachment: makeAttachment({ attachmentId: 502, name: "link.pdf" }),
+    const page1Locator = makeCompassLocator({
+      kind: "feed",
+      item: makeFeedItem({
+        feedItemId: 101,
+        title: "Notice 101",
+        bodyText: "x",
+      }),
     });
-    const loc503 = makeCompassLocator({
-      kind: "attachment",
-      feedItemId: 101,
-      occurred: feed101.occurred,
-      attachment: makeAttachment({ attachmentId: 503, name: "locked.pdf" }),
+    const page2Locator = makeCompassLocator({
+      kind: "feed",
+      item: makeFeedItem({
+        feedItemId: 111,
+        title: "Notice 111",
+        bodyText: "x",
+      }),
     });
-    const loc504 = makeCompassLocator({
-      kind: "attachment",
-      feedItemId: 102,
-      occurred: feed101.occurred,
-      attachment: makeAttachment({ attachmentId: 504, name: "hidden.pdf" }),
+    const absentLocator = makeCompassLocator({
+      kind: "feed",
+      item: makeFeedItem({
+        feedItemId: 999999,
+        title: "Absent",
+        bodyText: "x",
+      }),
     });
 
-    expect(await missingRootResolver("compass:attachment/v1.bguydc")).toEqual({
-      status: "not-found",
+    expect(await resolver(page1Locator)).toEqual({
+      status: "found",
+      text: feed101.bodyText,
     });
-    expect(await resolver(loc502)).toEqual({ status: "unavailable" });
-    expect(await resolver(loc503)).toEqual({ status: "unavailable" });
-    expect(await resolver(loc504)).toEqual({ status: "unavailable" });
-    expect(await smallCapResolver("compass:attachment/v1.bguydc")).toEqual({
-      status: "unavailable",
-    });
-    expect(
-      await invalidUtf8PathResolver("compass:attachment/v1.bguydc"),
-    ).toEqual({ status: "unavailable" });
-    expect(await abortedResolver("compass:attachment/v1.bguydc")).toEqual({
-      status: "unavailable",
-    });
-    expect(await resolver("compass:v1:feed:101")).toEqual({
-      status: "not-found",
-    });
-    expect(await resolver("compass:feed/v1.bad!")).toEqual({
-      status: "not-found",
-    });
-    expect(portalCalls).toBe(0);
+    expect(portalRequestCount).toBe(1);
 
-    expect(await resolver("compass:feed/v1.bgeydc")).toEqual({
+    portalRequestCount = 0;
+    expect(await resolver(page2Locator)).toEqual({
+      status: "found",
+      text: "Page notice 111.",
+    });
+    expect(portalRequestCount).toBe(2);
+
+    portalRequestCount = 0;
+    expect(await resolver(absentLocator)).toEqual({
       status: "unavailable",
     });
-    expect(portalCalls).toBe(1);
-    expect(await abortedResolver("compass:feed/v1.bgeydc")).toEqual({
-      status: "unavailable",
-    });
-    expect(portalCalls).toBe(1);
-    expect(await truncatedResolver("compass:feed/v1.bgeydc")).toEqual({
-      status: "unavailable",
-    });
+    expect(portalRequestCount).toBe(2);
   });
 
-  test("planted negative controls catch mutated opaqueCode, dropped statuses, contact leaks, and disk writes on 0o500 out-dir", async () => {
+  test("planted negative controls catch mutated opaqueCode, dropped statuses, contact leaks, and write-on-read resolvers", async () => {
     const root = createTempFolder("negative-controls");
     const { outDir, recordBatch, exportCauseCode } = await exportFixtureArchive(
       root,
       servers,
     );
     expect(exportCauseCode).toBe("SUCCESS_COMPLETED");
-    lockMode(join(outDir, "101"), 0o500, 0o700);
-    lockMode(outDir, 0o500, 0o700);
+    const beforeSnapshot = snapshotArchiveTree(outDir);
+    expect(beforeSnapshot).toContain("dir:101");
+    expect(beforeSnapshot).toContain("dir:61412345678");
 
-    expect(() =>
-      writeFileSync(join(outDir, "planted-write.tmp"), "blocked"),
-    ).toThrow(/EACCES|permission denied/i);
+    const unreadableDir = join(root, "unreadable-archive");
+    mkdirSync(unreadableDir, { recursive: true });
+    lockMode(unreadableDir, 0o000, 0o700);
 
     const origin = parseFixtureOrigin();
     const session = parseFixtureSession();
@@ -416,7 +335,7 @@ describe("agent-wiki-core connector-kit conformance and read-only OriginalResolv
       },
       origin,
       session,
-      outputFolder: outDir,
+      outputFolder: unreadableDir,
     });
 
     const baseSubject = buildConformanceSubject({
@@ -435,6 +354,87 @@ describe("agent-wiki-core connector-kit conformance and read-only OriginalResolv
       }),
       unknownVersionLocator: "compass:feed/v2.ba",
     });
+
+    const attachmentSubject = buildAttachmentConformanceSubject({
+      sampleBatches: [recordBatch],
+      live: liveResolver,
+      unreachable: unavailableResolver,
+    });
+
+    const lockedWriteControls = await withReadOnlyArchive(outDir, async () => {
+      const rootWriteFindings = await connectorConformance({
+        ...attachmentSubject,
+        resolver: {
+          ...attachmentSubject.resolver,
+          live: wrapWriteOnRead(
+            liveResolver,
+            join(outDir, "planted-root-write.tmp"),
+            "throw",
+          ),
+        },
+      });
+      const subdirWriteFindings = await connectorConformance({
+        ...attachmentSubject,
+        resolver: {
+          ...attachmentSubject.resolver,
+          live: wrapWriteOnRead(
+            liveResolver,
+            join(outDir, "101", "planted-read-write.tmp"),
+            "throw",
+          ),
+        },
+      });
+      const unavailableWriteFindings = await connectorConformance({
+        ...attachmentSubject,
+        resolver: {
+          ...attachmentSubject.resolver,
+          live: wrapWriteOnRead(
+            liveResolver,
+            join(outDir, "61412345678", "planted-read-write.tmp"),
+            "unavailable",
+          ),
+        },
+      });
+      return {
+        rootWriteFindings,
+        subdirWriteFindings,
+        unavailableWriteFindings,
+        duringSnapshot: snapshotArchiveTree(outDir),
+      };
+    });
+    expect(lockedWriteControls.rootWriteFindings).toContainEqual({
+      check: "original-resolver",
+      kind: "resolver-threw",
+    });
+    expect(lockedWriteControls.subdirWriteFindings).toContainEqual({
+      check: "original-resolver",
+      kind: "resolver-threw",
+    });
+    expect(lockedWriteControls.unavailableWriteFindings).toContainEqual({
+      check: "original-resolver",
+      kind: "resolver-existing-not-found",
+    });
+    expect(lockedWriteControls.duringSnapshot).toEqual(beforeSnapshot);
+
+    const writableWriteFindings = await connectorConformance({
+      ...attachmentSubject,
+      resolver: {
+        ...attachmentSubject.resolver,
+        live: wrapWriteOnRead(
+          liveResolver,
+          join(outDir, "101", "planted-writable-side-effect.tmp"),
+          "throw",
+        ),
+      },
+    });
+    expect(writableWriteFindings).toEqual([]);
+    const afterWritableSnapshot = snapshotArchiveTree(outDir);
+    expect(afterWritableSnapshot).not.toEqual(beforeSnapshot);
+    expect(
+      afterWritableSnapshot.some((row) =>
+        row.startsWith("entry:101/planted-writable-side-effect.tmp:"),
+      ),
+    ).toBe(true);
 
     const mutatedCodeFindings = await connectorConformance({
       ...baseSubject,

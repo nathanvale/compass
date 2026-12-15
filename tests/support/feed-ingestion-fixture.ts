@@ -28,7 +28,7 @@ import {
   writeSecureConfig,
 } from "./session-fixture.ts";
 
-type CompassRecordFixture =
+export type CompassRecordFixture =
   | { readonly kind: "feed"; readonly item: FeedItem }
   | {
       readonly kind: "attachment";
