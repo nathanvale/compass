@@ -62,6 +62,8 @@ describe("feed export pure rules and import purity", () => {
     ).toBe(false);
 
     expect(parseExportSubject({ record: "child-1" }).ok).toBe(true);
+    expect(parseExportSubject({ record: "alice@example.com" }).ok).toBe(false);
+    expect(parseExportSubject({ record: "+61400111222" }).ok).toBe(false);
     expect(parseExportSubject({ party: validPartyKey }).ok).toBe(true);
     expect(
       parseExportSubject({ record: "child-1", party: validPartyKey }).ok,

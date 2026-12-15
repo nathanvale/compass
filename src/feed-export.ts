@@ -224,6 +224,25 @@ export function parseExportSubject(raw: unknown): RuleCheck<ExportSubject> {
         "--record must be a non-empty record ID without leading/trailing whitespace or control characters.",
       );
     }
+    const recordCheck = checkBatch(
+      {
+        version: 1,
+        source: "compass",
+        window: {
+          from: "2000-01-01T00:00:00Z",
+          through: "2000-01-02T00:00:00Z",
+        },
+        records: [rawRecord],
+        items: [],
+      },
+      feedIngestionDeclarations,
+    );
+    if (!recordCheck.ok) {
+      const summary = recordCheck.findings
+        .map((finding) => `${finding.position}:${finding.kind}`)
+        .join(", ");
+      return fail(`--record is not a valid BatchV1 record ID (${summary}).`);
+    }
     return succeed({ kind: "record", record: rawRecord });
   }
   if (typeof rawParty !== "string" || !partyKeyPattern.test(rawParty)) {

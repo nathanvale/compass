@@ -431,4 +431,38 @@ describe("compass feed export CLI integration", () => {
       causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
     });
   });
+
+  test("refuses contact-value --record values upfront with DOMAIN_PRECONDITION_UNMET without touching the Portal", async () => {
+    let portalRequests = 0;
+    const { outDir, batchOut, cli } = setupExportCli({
+      handler: () => {
+        portalRequests += 1;
+        return Response.json({ d: { data: [], total: 0 } });
+      },
+    });
+
+    for (const badRecord of ["alice@example.com", "+61400111222"]) {
+      const result = await runEnvelope(cli, [
+        "feed",
+        "export",
+        "--since",
+        "2026-12-10T00:00:00Z",
+        "--until",
+        "2026-12-11T00:00:00Z",
+        "--record",
+        badRecord,
+        "--out-dir",
+        outDir,
+        "--batch-out",
+        batchOut,
+        "--json",
+      ]);
+      expect(result).toMatchObject({
+        exitCode: 3,
+        causeCode: "DOMAIN_PRECONDITION_UNMET",
+      });
+    }
+    expect(portalRequests).toBe(0);
+    expect(existsSync(batchOut)).toBe(false);
+  });
 });
