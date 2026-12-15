@@ -2,6 +2,9 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { AttachmentId, DownloadPath, RuleCheck } from "./rules.ts";
 
+export type { ArchivedAttachmentOutcome } from "./archived-attachment.ts";
+export { readArchivedAttachment } from "./archived-attachment.ts";
+
 const maxAttachmentNameLength = 120;
 const controlCharacterPattern = /\p{Cc}/u;
 

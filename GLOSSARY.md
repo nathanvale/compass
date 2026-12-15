@@ -64,8 +64,12 @@ An actionable banner on a **Portal**, such as a payment reminder or an attendanc
 _Avoid_: Warning, banner, notification
 
 **Attachment**:
-A downloadable document or image on a **Portal** linked to a **Feed item**, distinct from local files on disk; identified by its attachment ID and **Download path**; see also **Source locator**.
+A downloadable document or image on a **Portal** linked to a **Feed item**, distinct from local files on disk; identified by its attachment ID and **Download path**; see also **Source locator** and **Archived attachment**.
 _Avoid_: File, asset, media
+
+**Archived attachment**:
+A local copy of a **Portal** **Attachment** saved on disk under `<out-dir>/<feedItemId>/<attachmentId>-<safe-name>` by `compass feed download` or `compass feed export`, read offline without network calls; see also **Attachment** and **Source locator**.
+_Avoid_: Cached copy, disk file
 
 **Download path**:
 A validated relative path under `/Services/FileDownload/` on a **Portal** that addresses one **Attachment**; see also **Attachment**.
