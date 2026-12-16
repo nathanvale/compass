@@ -2,7 +2,7 @@
 
 Use this checklist on a real macOS APFS machine to verify the end-to-end Version 2 flow that CI cannot exercise: root-owned custody, APFS read-only ACLs, `/usr/bin/security -i` macOS Keychain writes, `credentials exec`, live Compass Portal DOM/MFA/CAPTCHA behavior, and `wiki-personal` ingestion.
 
-Replace every placeholder (`<owner>`, `<school-portal>`, `<portal-username>`, `<credential-rule>`, `<record-id>`, `<party-key>`, `<archive-dir>`, `<batch-json-path>`, `<cookie-file-path>`) with local values. Never commit real school origins, personal names, or 1Password vault/item IDs to this repository.
+Replace every placeholder (`<owner>`, `<namespace>`, `<school-portal>`, `<portal-username>`, `<credential-rule>`, `<record-id>`, `<party-key>`, `<archive-dir>`, `<batch-json-path>`, `<cookie-file-path>`) with local values. Set `<namespace>` to a vendor domain you own (for example, `example.com`), or omit the `<namespace>/` segment to use the default `/usr/local/etc/compass/login.json` path. Never commit real school origins, personal names, or 1Password vault/item IDs to this repository.
 
 ## Prerequisites
 
@@ -16,26 +16,44 @@ Replace every placeholder (`<owner>`, `<school-portal>`, `<portal-username>`, `<
 
 ## 1. Install Root-Owned Helper, Pinned Chromium, and `login.json`
 
-All helper binaries, the pinned Chromium executable, and `/usr/local/etc/nathanvale.com/compass/login.json` must sit under `root:wheel` directories that `<owner>` cannot write, rename, or replace.
+All helper binaries, the pinned Chromium executable, and `/usr/local/etc/<namespace>/compass/login.json` must sit under `root:wheel` directories that `<owner>` cannot write, rename, or replace.
 
-1. Create the root-owned directories and install the helper wrapper and pinned Chromium binary under `/usr/local/libexec/nathanvale.com/compass/`:
+By default, `compass-login-helper` reads `/usr/local/etc/compass/login.json`. For namespaced installs such as `/usr/local/etc/<namespace>/compass/login.json`, pin `export COMPASS_LOGIN_CONFIG_DIR="/usr/local/etc/<namespace>/compass"` directly inside the root-owned `0555 root:wheel` launcher script at `/usr/local/libexec/<namespace>/compass/compass-login-helper`. Pinning it in the launcher guarantees that both `--login` (under `credentials exec`) and `--reset-circuit` (run directly) use the exact same config path and prevents callers from overriding it. `compass-login-helper` still enforces full root custody (`0400 root:wheel`, `root:wheel` ancestor chain, single `user:<owner> allow read` APFS ACL) on any configured path and fails closed on empty or relative values.
+
+1. Create the root-owned directories and install the bundled helper (`./dist/compass-login-helper.js`), `bunfig.toml`, launcher script, and pinned Chromium binary under `/usr/local/libexec/<namespace>/compass/`:
 
 ```sh
-sudo install -d -o root -g wheel -m 0755 /usr/local/libexec/nathanvale.com /usr/local/libexec/nathanvale.com/compass /usr/local/etc/nathanvale.com /usr/local/etc/nathanvale.com/compass
-sudo install -o root -g wheel -m 0555 ./dist/compass-login-helper /usr/local/libexec/nathanvale.com/compass/compass-login-helper
-sudo install -o root -g wheel -m 0444 ./bunfig.toml /usr/local/libexec/nathanvale.com/compass/bunfig.toml
+sudo install -d -o root -g wheel -m 0755 /usr/local/libexec/<namespace> /usr/local/libexec/<namespace>/compass /usr/local/etc/<namespace> /usr/local/etc/<namespace>/compass
+sudo install -o root -g wheel -m 0444 ./dist/compass-login-helper.js /usr/local/libexec/<namespace>/compass/compass-login-helper.js
+sudo install -o root -g wheel -m 0444 ./bunfig.toml /usr/local/libexec/<namespace>/compass/bunfig.toml
 ```
 
-Confirm the installed wrapper invokes Bun with `--no-env-file --config /usr/local/libexec/nathanvale.com/compass/bunfig.toml` and `bunfig.toml` sets `env = false` so a working-directory `.env` or `bunfig.toml` file cannot poison the helper. Install the pinned Chromium binary under `/usr/local/libexec/nathanvale.com/compass/chromium/` owned by `root:wheel` with mode `0555` (non-writable by `<owner>`).
+Create `/usr/local/libexec/<namespace>/compass/compass-login-helper` as a root-owned `0555 root:wheel` launcher script:
 
-2. Create `/usr/local/etc/nathanvale.com/compass/login.json` (`<= 64 KiB`, regular file, never a symlink) matching `compass-login-helper`'s `RootLoginConfig` schema (pinned `chromiumExecutablePath`, state paths, selectors, and placeholder Portal origin):
+```sh
+#!/bin/sh
+set -eu
+export COMPASS_LOGIN_CONFIG_DIR="/usr/local/etc/<namespace>/compass"
+exec /usr/local/bin/bun --no-env-file --config="/usr/local/libexec/<namespace>/compass/bunfig.toml" "/usr/local/libexec/<namespace>/compass/compass-login-helper.js" "$@"
+```
+
+Lock the launcher script to `0555 root:wheel`:
+
+```sh
+sudo chown root:wheel /usr/local/libexec/<namespace>/compass/compass-login-helper
+sudo chmod 0555 /usr/local/libexec/<namespace>/compass/compass-login-helper
+```
+
+Confirm `bunfig.toml` sets `env = false` so a working-directory `.env` or `bunfig.toml` file cannot poison the helper. Install the pinned Chromium binary under `/usr/local/libexec/<namespace>/compass/chromium/` owned by `root:wheel` with mode `0555` (non-writable by `<owner>`).
+
+2. Create `/usr/local/etc/<namespace>/compass/login.json` (`<= 64 KiB`, regular file, never a symlink) matching `compass-login-helper`'s `RootLoginConfig` schema (pinned `chromiumExecutablePath`, state paths, selectors, and placeholder Portal origin):
 
 ```json
 {
   "portalOrigin": "https://<school-portal>.compass.education",
   "loginPath": "/login.aspx",
   "username": "<portal-username>",
-  "chromiumExecutablePath": "/usr/local/libexec/nathanvale.com/compass/chromium/chrome",
+  "chromiumExecutablePath": "/usr/local/libexec/<namespace>/compass/chromium/chrome",
   "lockFilePath": "/Users/<owner>/.local/state/compass/helper.lock",
   "circuitBreakerPath": "/Users/<owner>/.local/state/compass/circuit.json",
   "timeoutMilliseconds": 30000,
@@ -51,30 +69,30 @@ Confirm the installed wrapper invokes Bun with `--no-env-file --config /usr/loca
 }
 ```
 
-3. Lock `/usr/local/etc/nathanvale.com/compass/login.json` to `0400 root:wheel` and attach a single APFS read-only ACL for `<owner>` (zero write, delete, or chown permissions):
+3. Lock `/usr/local/etc/<namespace>/compass/login.json` to `0400 root:wheel` and attach a single APFS read-only ACL for `<owner>` (zero write, delete, or chown permissions):
 
 ```sh
-sudo chown root:wheel /usr/local/etc/nathanvale.com/compass/login.json
-sudo chmod 0400 /usr/local/etc/nathanvale.com/compass/login.json
-sudo chmod -N /usr/local/etc/nathanvale.com/compass/login.json
-sudo chmod +a "user:<owner> allow read" /usr/local/etc/nathanvale.com/compass/login.json
+sudo chown root:wheel /usr/local/etc/<namespace>/compass/login.json
+sudo chmod 0400 /usr/local/etc/<namespace>/compass/login.json
+sudo chmod -N /usr/local/etc/<namespace>/compass/login.json
+sudo chmod +a "user:<owner> allow read" /usr/local/etc/<namespace>/compass/login.json
 ```
 
 4. Verify custody and ACLs before running the helper:
 
 ```sh
-stat -f "%Sp %Su:%Sg %z %N" /usr/local /usr/local/etc /usr/local/etc/nathanvale.com /usr/local/etc/nathanvale.com/compass /usr/local/etc/nathanvale.com/compass/login.json /usr/local/libexec /usr/local/libexec/nathanvale.com /usr/local/libexec/nathanvale.com/compass /usr/local/libexec/nathanvale.com/compass/compass-login-helper /usr/local/libexec/nathanvale.com/compass/chromium /usr/local/libexec/nathanvale.com/compass/chromium/chrome
-ls -le /usr/local/etc/nathanvale.com/compass/login.json
+stat -f "%Sp %Su:%Sg %z %N" /usr/local /usr/local/etc /usr/local/etc/<namespace> /usr/local/etc/<namespace>/compass /usr/local/etc/<namespace>/compass/login.json /usr/local/libexec /usr/local/libexec/<namespace> /usr/local/libexec/<namespace>/compass /usr/local/libexec/<namespace>/compass/compass-login-helper /usr/local/libexec/<namespace>/compass/compass-login-helper.js /usr/local/libexec/<namespace>/compass/bunfig.toml /usr/local/libexec/<namespace>/compass/chromium /usr/local/libexec/<namespace>/compass/chromium/chrome
+ls -le /usr/local/etc/<namespace>/compass/login.json
 ```
 
-Expected: every ancestor directory is owned by `root:wheel` and non-writable by non-root; `/usr/local/etc/nathanvale.com/compass/login.json` is `-r-------- root:wheel` with exactly one ACL entry `0: user:<owner> allow read`; `/usr/local/libexec/nathanvale.com/compass/compass-login-helper` and `/usr/local/libexec/nathanvale.com/compass/chromium/chrome` are `-r-xr-xr-x root:wheel`.
+Expected: every ancestor directory is owned by `root:wheel` and non-writable by non-root; `/usr/local/etc/<namespace>/compass/login.json` is `-r-------- root:wheel` with exactly one ACL entry `0: user:<owner> allow read`; `/usr/local/libexec/<namespace>/compass/compass-login-helper` and `/usr/local/libexec/<namespace>/compass/chromium/chrome` are `-r-xr-xr-x root:wheel`; `/usr/local/libexec/<namespace>/compass/compass-login-helper.js` and `/usr/local/libexec/<namespace>/compass/bunfig.toml` are `-r--r--r-- root:wheel`.
 
 ## 2. Exchange Session via `credentials exec` and Verify Keychain Round-Trip
 
 1. Run the helper through `credentials exec`:
 
 ```sh
-credentials exec <credential-rule> -- /usr/local/libexec/nathanvale.com/compass/compass-login-helper --login
+credentials exec <credential-rule> -- /usr/local/libexec/<namespace>/compass/compass-login-helper --login
 ```
 
 Expected:
@@ -151,10 +169,10 @@ A failed login trips the helper-owned 1-failure circuit breaker (`circuit-open`,
 2. Reset the circuit breaker manually as a human operator:
 
 ```sh
-/usr/local/libexec/nathanvale.com/compass/compass-login-helper --reset-circuit
+/usr/local/libexec/<namespace>/compass/compass-login-helper --reset-circuit
 ```
 
-3. Retry step 2 (`credentials exec <credential-rule> -- /usr/local/libexec/nathanvale.com/compass/compass-login-helper --login`).
+3. Retry step 2 (`credentials exec <credential-rule> -- /usr/local/libexec/<namespace>/compass/compass-login-helper --login`).
 
 ### Human Handoff Fallback (MFA or CAPTCHA)
 
