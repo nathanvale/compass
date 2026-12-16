@@ -34,7 +34,7 @@ Create `/usr/local/libexec/<namespace>/compass/compass-login-helper` as a root-o
 #!/bin/sh
 set -eu
 export COMPASS_LOGIN_CONFIG_DIR="/usr/local/etc/<namespace>/compass"
-exec /usr/local/bin/bun --no-env-file --config "/usr/local/libexec/<namespace>/compass/bunfig.toml" "/usr/local/libexec/<namespace>/compass/compass-login-helper.js" "$@"
+exec /usr/local/bin/bun --no-env-file --config="/usr/local/libexec/<namespace>/compass/bunfig.toml" "/usr/local/libexec/<namespace>/compass/compass-login-helper.js" "$@"
 ```
 
 Lock the launcher script to `0555 root:wheel`:
