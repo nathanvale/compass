@@ -3,11 +3,10 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { attachmentAdapter } from "../src/portal/attachment-adapter.ts";
 import { buildCli } from "../src/commands.ts";
-import { checkPortalState } from "../src/portal/rules.ts";
-import { portalAdapter } from "../src/portal/adapter.ts";
+import { checkPortalState, portalAdapter } from "../src/portal/adapter.ts";
 import { PortalOrigin, RedactedSession } from "../src/portal/rules.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
 import type { CredentialRefreshAdapter } from "../src/session/adapter.ts";
-import { portalSessionProbe } from "../src/session/adapter.ts";
 import { sourceLocatorAdapter } from "../src/commands/source-locator-adapter.ts";
 import {
   createMemorySessionAdapter,

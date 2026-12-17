@@ -4,11 +4,9 @@ import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
 import { RedactedSession } from "../src/portal/rules.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
 import type { CredentialRefreshAdapter } from "../src/session/adapter.ts";
-import {
-  credentialRefreshAdapter,
-  portalSessionProbe,
-} from "../src/session/adapter.ts";
+import { credentialRefreshAdapter } from "../src/session/adapter.ts";
 import {
   createMemorySessionAdapter,
   exampleOrigin,

@@ -25,10 +25,8 @@ import {
   portalRefusalMap,
 } from "./portal/refusal/rules.ts";
 import type { RuleCheck } from "./portal/rules.ts";
-import type {
-  CredentialRefreshAdapter,
-  PortalProbe,
-} from "./session/adapter.ts";
+import type { PortalProbe } from "./portal/session-probe.ts";
+import type { CredentialRefreshAdapter } from "./session/adapter.ts";
 import type { SessionAdapter } from "./session/rules.ts";
 import {
   credentialRefreshAdapter,

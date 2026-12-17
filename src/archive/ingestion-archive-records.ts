@@ -3,15 +3,15 @@ import {
   writeArchiveJson,
 } from "./ingestion-archive-store.ts";
 import type {
-  MailAttachmentKey,
-  MailMessageId,
-  PortalStubId,
-  SchoolId,
-  SourceMessageId,
-} from "../mail/rules.ts";
+  DeadLetterArchiveInput,
+  PortalStubArchiveInput,
+} from "./rules.ts";
+import type { MailAttachmentKey } from "../mail/rules.ts";
 import { redactedMailText } from "../mail/locator/rules.ts";
-import type { FeedItemId, RuleCheck } from "../portal/rules.ts";
+import type { RuleCheck } from "../portal/rules.ts";
 import { readRuleRecord } from "../portal/rules.ts";
+
+export type { DeadLetterArchiveInput, PortalStubArchiveInput };
 
 export const maxArchiveJsonBytes = 10 * 1024 * 1024;
 const maxDeadLetterTextLength = 300;
@@ -97,27 +97,6 @@ export type DeadLetterEntry = {
   readonly occurred: string;
   readonly recordedAt: string;
 };
-
-export type PortalStubArchiveInput =
-  | {
-      readonly stubId: PortalStubId;
-      readonly kind: "news-stub";
-      readonly feedItemId: FeedItemId;
-      readonly feedLocator: string;
-      readonly title: string;
-      readonly occurred: string;
-      readonly mailMessageId: MailMessageId;
-      readonly schoolId: SchoolId;
-    }
-  | {
-      readonly stubId: PortalStubId;
-      readonly kind: "portal-download";
-      readonly downloadUuid: string;
-      readonly name: string;
-      readonly parentMailLocator: string;
-      readonly occurred: string;
-      readonly mailMessageId: MailMessageId;
-    };
 
 function formatDeadLetterText(raw: string): string {
   return limitArchiveText(
@@ -333,17 +312,6 @@ export async function readPortalStubs(
     parsePortalStubWire,
   );
 }
-
-export type DeadLetterArchiveInput = {
-  readonly key: string;
-  readonly code: string;
-  readonly reason: string;
-  readonly sourceMessageId: SourceMessageId;
-  readonly mailMessageId: MailMessageId | null;
-  readonly from: string;
-  readonly subject: string;
-  readonly occurred: string;
-};
 
 function buildPortalStubRecord(input: PortalStubArchiveInput): PortalStubEntry {
   switch (input.kind) {

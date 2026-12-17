@@ -4,15 +4,21 @@ import {
   readFeedText,
   readWindowText,
 } from "./window/rules.ts";
-import type { PortalOrigin, RedactedSession, RuleCheck } from "./rules.ts";
+import type { PortalAdapter } from "./adapter.ts";
+import type {
+  FeedAttachment,
+  FeedAttachmentKind,
+  FeedItem,
+  PortalOrigin,
+  RedactedSession,
+  RuleCheck,
+} from "./rules.ts";
 import {
   AttachmentId,
   DownloadPath,
   FeedItemId,
   redactedSessionText,
 } from "./rules.ts";
-import type { PortalAdapter } from "./adapter.ts";
-import type { FeedAttachment, FeedAttachmentKind, FeedItem } from "./rules.ts";
 
 const defaultFeedPageSize = 10;
 const maxFeedPages = 50;

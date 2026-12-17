@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import type { AttachmentId, RuleCheck } from "../../portal/rules.ts";
-import { FeedItemId } from "../../portal/rules.ts";
+import type { AttachmentId, RuleCheck } from "../portal/rules.ts";
+import { FeedItemId } from "../portal/rules.ts";
 
 const defaultMaxArchivedBytes = 50 * 1024 * 1024;
 const maxMetadataSummaryBytes = 4096;

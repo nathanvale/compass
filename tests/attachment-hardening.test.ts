@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { attachmentAdapter } from "../src/portal/attachment-adapter.ts";
-import { readAttachmentState } from "../src/attachment/rules.ts";
+import { readAttachmentState } from "../src/portal/attachment-path.ts";
 import {
   AttachmentId,
   DownloadPath,

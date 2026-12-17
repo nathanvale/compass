@@ -17,7 +17,7 @@ import {
 } from "../portal/refusal/rules.ts";
 import type { PortalOrigin, RuleCheck } from "../portal/rules.ts";
 import { RedactedSession } from "../portal/rules.ts";
-import type { PortalProbe } from "../session/adapter.ts";
+import type { PortalProbe } from "../portal/session-probe.ts";
 import type { SessionAdapter } from "../session/rules.ts";
 import { recordSessionAdapter } from "../session/adapter.ts";
 import { buildSessionCheckCommand } from "./session-check.ts";

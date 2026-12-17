@@ -1,5 +1,5 @@
 import type { OriginalOutcome } from "agent-wiki-core/ingestion";
-import { readArchivedAttachment } from "../attachment/rules.ts";
+import { readArchivedAttachment } from "./archived-attachment.ts";
 import { captureContentTypes, maxCaptureBytes } from "../capture/rules.ts";
 import {
   buildAttachmentLocator,

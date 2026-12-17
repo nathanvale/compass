@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { buildCli } from "../src/commands.ts";
 import { portalAdapter } from "../src/portal/adapter.ts";
 import { RedactedSession } from "../src/portal/rules.ts";
-import { portalSessionProbe } from "../src/session/adapter.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
 import {
   exampleOrigin,
   runEnvelope,
@@ -282,7 +282,7 @@ describe("compass alert list and bounded portal client", () => {
         `import { buildCli } from ${JSON.stringify(join(repoRoot, "src/commands.ts"))};`,
         `import { portalAdapter } from ${JSON.stringify(join(repoRoot, "src/portal/adapter.ts"))};`,
         `import { RedactedSession } from ${JSON.stringify(join(repoRoot, "src/portal/rules.ts"))};`,
-        `import { portalSessionProbe } from ${JSON.stringify(join(repoRoot, "src/session/adapter.ts"))};`,
+        `import { portalSessionProbe } from ${JSON.stringify(join(repoRoot, "src/portal/session-probe.ts"))};`,
         `const loopbackOrigin = ${JSON.stringify(`http://127.0.0.1:${String(stalledServer.port)}`)};`,
         `const exampleOrigin = ${JSON.stringify(exampleOrigin)};`,
         `const parsed = RedactedSession.parse(${JSON.stringify(syntheticCookie)});`,

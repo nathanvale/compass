@@ -10,11 +10,11 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { checkPortalState } from "./adapter.ts";
 import {
   buildAttachmentFolder,
   checkAttachmentPath,
-} from "../attachment/rules.ts";
-import { checkPortalState } from "./rules.ts";
+} from "./attachment-path.ts";
 import type {
   AttachmentId,
   DownloadPath,

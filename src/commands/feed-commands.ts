@@ -3,7 +3,6 @@ import { command, station } from "agent-cli-kernel";
 import type { CliHelpGroup } from "./cli-help.ts";
 import type { PortalAdapter } from "../portal/adapter.ts";
 import { readPortalSession } from "./portal-config.ts";
-import type { FeedItem } from "../portal/rules.ts";
 import { readFeedItems } from "../portal/feed.ts";
 import {
   buildPortalChallengeRule,
@@ -14,13 +13,14 @@ import {
   portalRefusalRecord,
   portalRuleWords,
 } from "../portal/refusal/rules.ts";
-import type { FeedWindow } from "../portal/window/rules.ts";
-import { formatPortalText, readFeedWindow } from "../portal/window/rules.ts";
 import type {
+  FeedItem,
   PortalConfig,
   RedactedSession,
   RuleCheck,
 } from "../portal/rules.ts";
+import type { FeedWindow } from "../portal/window/rules.ts";
+import { formatPortalText, readFeedWindow } from "../portal/window/rules.ts";
 import type { SessionAdapter } from "../session/rules.ts";
 
 export type PortalReadSetup = {

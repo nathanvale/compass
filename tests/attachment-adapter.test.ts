@@ -26,10 +26,8 @@ import {
   PortalOrigin,
   RedactedSession,
 } from "../src/portal/rules.ts";
-import {
-  credentialRefreshAdapter,
-  portalSessionProbe,
-} from "../src/session/adapter.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
+import { credentialRefreshAdapter } from "../src/session/adapter.ts";
 import {
   exampleOrigin,
   runFullEnvelope,

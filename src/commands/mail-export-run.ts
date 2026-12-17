@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import {
   buildAttachmentFolder,
   readAttachmentState,
-} from "../attachment/rules.ts";
+} from "../portal/attachment-path.ts";
 import { writeBatchOutput } from "../portal/feed-batch.ts";
 import type { ExportSubject, ExportWindow, StoreEpoch } from "../feed/rules.ts";
 import { feedIngestionDeclarations } from "../feed/rules.ts";
@@ -33,7 +33,7 @@ import {
   buildMailAttachmentLocator,
   buildMailExportBatch,
 } from "../mail/locator/rules.ts";
-import type { MailWindowItem, MailWindowPolicyResult } from "./mail-window.ts";
+import type { MailWindowItem, MailWindowPolicyResult } from "../mail/window.ts";
 
 type PreBlobAbort = {
   readonly kind: "pre-blob";

@@ -13,7 +13,7 @@ import {
 } from "../src/mail/rules.ts";
 import { applyMailPolicy } from "../src/mail/policy.ts";
 import { redactedMailText } from "../src/mail/locator/rules.ts";
-import { applyMailWindowPolicy } from "../src/commands/mail-window.ts";
+import { applyMailWindowPolicy } from "../src/mail/window.ts";
 
 function mustParse<T>(
   result:

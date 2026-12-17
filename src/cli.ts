@@ -7,7 +7,7 @@ import {
   configFolderPath,
   portalFolderPath,
 } from "./commands/portal-config.ts";
-import { portalSessionProbe } from "./session/adapter.ts";
+import { portalSessionProbe } from "./portal/session-probe.ts";
 
 async function main(): Promise<number> {
   const { contract, setup } = buildCli({

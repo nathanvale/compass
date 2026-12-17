@@ -7,7 +7,7 @@ import type { stateAddon } from "agent-cli-kernel/addons/state";
 import {
   buildAttachmentFolder,
   readAttachmentState,
-} from "../attachment/rules.ts";
+} from "../portal/attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
 import { feedExportOptions, writeBatchOutput } from "../portal/feed-batch.ts";
 import { feedIngestionDeclarations } from "../feed/rules.ts";

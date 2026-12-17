@@ -19,7 +19,7 @@ import {
 import { portalAdapter } from "../../src/portal/adapter.ts";
 import type { FeedAttachment, FeedItem } from "../../src/portal/rules.ts";
 import { PortalOrigin, RedactedSession } from "../../src/portal/rules.ts";
-import { portalSessionProbe } from "../../src/session/adapter.ts";
+import { portalSessionProbe } from "../../src/portal/session-probe.ts";
 import {
   exampleOrigin,
   runEnvelope,

@@ -11,7 +11,7 @@ import type { MailConfig } from "../mail/rules.ts";
 import { ByteLimit, EpochMs, readMailConfig } from "../mail/rules.ts";
 import type { MailExportState } from "./mail-export-run.ts";
 import { runMailExport } from "./mail-export-run.ts";
-import { applyMailWindowPolicy } from "./mail-window.ts";
+import { applyMailWindowPolicy } from "../mail/window.ts";
 import {
   buildMailExportRules,
   mailExportCompleted,

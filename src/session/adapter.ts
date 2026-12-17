@@ -7,19 +7,13 @@ import type {
 } from "agent-cli-kernel";
 import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import { checkPortalState } from "../portal/rules.ts";
 import type { PortalOrigin, RefreshMode } from "../portal/rules.ts";
-import {
-  RedactedSession,
-  readCredentialMapItem,
-  redactedSessionText,
-} from "../portal/rules.ts";
-import type { PortalRequest, SessionAdapter } from "./rules.ts";
+import { RedactedSession, readCredentialMapItem } from "../portal/rules.ts";
+import type { SessionAdapter } from "./rules.ts";
 
 const keychainService = "compass.session";
 const encodedPrefix = "b64:";
 const canonicalBase64Pattern = /^[A-Za-z0-9+/]+={0,2}$/;
-const probeTimeoutMilliseconds = 10_000;
 
 type CredentialRefreshResult =
   | { readonly ok: true; readonly session: RedactedSession }
@@ -31,18 +25,6 @@ export type CredentialRefreshAdapter = (request: {
   readonly refreshMode: RefreshMode;
   readonly programs: ProgramsCapability;
 }) => Promise<CredentialRefreshResult>;
-
-type PortalProbeResult =
-  | { readonly kind: "valid" }
-  | { readonly kind: "challenged" }
-  | { readonly kind: "expired" }
-  | { readonly kind: "unavailable"; readonly reason: string };
-
-export type PortalProbe = (
-  origin: PortalOrigin,
-  session: RedactedSession,
-  signal: AbortSignal,
-) => Promise<PortalProbeResult>;
 
 function decodeBase64Payload(payload: string): string | null {
   if (
@@ -178,42 +160,6 @@ export function credentialRefreshAdapter(
     const parsed = RedactedSession.parse(result.stdout);
     if (!parsed.ok) return { ok: false, reason: parsed.reason };
     return { ok: true, session: parsed.value };
-  };
-}
-
-export function portalSessionProbe(fetchFn: PortalRequest): PortalProbe {
-  return async (origin, session, signal) => {
-    const combined = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(probeTimeoutMilliseconds),
-    ]);
-    try {
-      const response = await fetchFn(
-        `${origin.value}/Services/Mobile.svc/GetCurrentUserDetails`,
-        {
-          method: "GET",
-          headers: {
-            Cookie: session.reveal(),
-            Accept: "application/json",
-          },
-          redirect: "manual",
-          signal: combined,
-        },
-      );
-      const checked = await checkPortalState(response, session);
-      if (!checked.ok) return checked.outcome;
-      await response.body?.cancel().catch((_error: unknown) => undefined);
-      return { kind: "valid" };
-    } catch (error) {
-      const reason =
-        error instanceof Error && error.name === "TimeoutError"
-          ? "Portal probe timed out."
-          : "Portal could not be reached.";
-      return {
-        kind: "unavailable",
-        reason: redactedSessionText(reason, session),
-      };
-    }
   };
 }
 

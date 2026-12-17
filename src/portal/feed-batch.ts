@@ -13,16 +13,20 @@ import {
   buildAttachmentFolder,
   checkAttachmentFolder,
   checkAttachmentPath,
-} from "../attachment/rules.ts";
-import { readCauseCode } from "./rules.ts";
-import type { FeedAttachment, FeedItem } from "./rules.ts";
+} from "./attachment-path.ts";
 import {
   formatPortalRefusalText,
   portalRefusalRecord,
   portalStateRefusal,
 } from "./refusal/rules.ts";
-import type { PortalConfig, RedactedSession, RuleCheck } from "./rules.ts";
-import { AttachmentId, DownloadPath } from "./rules.ts";
+import type {
+  FeedAttachment,
+  FeedItem,
+  PortalConfig,
+  RedactedSession,
+  RuleCheck,
+} from "./rules.ts";
+import { AttachmentId, DownloadPath, readCauseCode } from "./rules.ts";
 
 const controlCharacterPattern = /\p{Cc}/u;
 

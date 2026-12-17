@@ -13,7 +13,7 @@ import { attachmentAdapter } from "../src/portal/attachment-adapter.ts";
 import { buildCli } from "../src/commands.ts";
 import { portalAdapter } from "../src/portal/adapter.ts";
 import { RedactedSession } from "../src/portal/rules.ts";
-import { portalSessionProbe } from "../src/session/adapter.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
 import {
   exampleOrigin,
   runFullEnvelope,

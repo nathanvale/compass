@@ -4,11 +4,10 @@ import type {
   IngestionDeclarations,
 } from "agent-wiki-core/ingestion";
 import { checkBatch, opaqueBytes, opaqueCode } from "agent-wiki-core/ingestion";
-import type { FeedItem } from "../portal/rules.ts";
+import type { FeedItem, RuleCheck } from "../portal/rules.ts";
+import { AttachmentId, FeedItemId, readRuleRecord } from "../portal/rules.ts";
 import type { FeedWindow } from "../portal/window/rules.ts";
 import { readWindowText } from "../portal/window/rules.ts";
-import type { RuleCheck } from "../portal/rules.ts";
-import { AttachmentId, FeedItemId, readRuleRecord } from "../portal/rules.ts";
 
 const defaultLookbackDaysValue = 7;
 const maxLookbackDaysValue = 30;

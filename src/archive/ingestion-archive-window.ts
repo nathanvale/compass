@@ -15,12 +15,11 @@ import {
   checkArchiveFolderPath,
   readArchiveJson,
 } from "./ingestion-archive-store.ts";
-import { readCauseCode } from "../portal/rules.ts";
 import { ContentFingerprint, MailMessageId } from "../mail/rules.ts";
 import type { ResolvedStubExportItem } from "../mail/locator/rules.ts";
 import { buildCaptureLocator } from "../mail/locator/rules.ts";
 import type { RuleCheck } from "../portal/rules.ts";
-import { FeedItemId, readRuleRecord } from "../portal/rules.ts";
+import { FeedItemId, readCauseCode, readRuleRecord } from "../portal/rules.ts";
 
 export type CaptureSnapshotRecord = {
   readonly version: 1;

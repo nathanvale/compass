@@ -1,10 +1,59 @@
 import type { PortalRequest } from "../session/rules.ts";
-import { checkPortalState } from "./rules.ts";
 import type { PortalOrigin, RedactedSession } from "./rules.ts";
 import { redactedSessionText } from "./rules.ts";
 
 const portalJsonLimitBytes = 10 * 1024 * 1024;
 const defaultPortalTimeoutMilliseconds = 15_000;
+
+type PortalStateCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly outcome: { readonly kind: "challenged" } }
+  | { readonly ok: false; readonly outcome: { readonly kind: "expired" } }
+  | {
+      readonly ok: false;
+      readonly outcome: {
+        readonly kind: "unavailable";
+        readonly reason: string;
+      };
+    };
+
+function isChallengedResponse(response: Response): boolean {
+  return (
+    response.headers.get("cf-mitigated")?.trim().toLowerCase() === "challenge"
+  );
+}
+
+function isExpiredStatus(status: number): boolean {
+  return status === 401 || status === 403 || (status >= 300 && status < 400);
+}
+
+export async function checkPortalState(
+  response: Response,
+  session: RedactedSession,
+): Promise<PortalStateCheck> {
+  if (isChallengedResponse(response)) {
+    await response.body?.cancel().catch((_error: unknown) => undefined);
+    return { ok: false, outcome: { kind: "challenged" } };
+  }
+  if (isExpiredStatus(response.status)) {
+    await response.body?.cancel().catch((_error: unknown) => undefined);
+    return { ok: false, outcome: { kind: "expired" } };
+  }
+  if (response.status < 200 || response.status >= 300) {
+    await response.body?.cancel().catch((_error: unknown) => undefined);
+    return {
+      ok: false,
+      outcome: {
+        kind: "unavailable",
+        reason: redactedSessionText(
+          `Portal responded with HTTP ${String(response.status)}.`,
+          session,
+        ),
+      },
+    };
+  }
+  return { ok: true };
+}
 
 type PortalJsonOutcome =
   | { readonly kind: "ok"; readonly body: unknown }

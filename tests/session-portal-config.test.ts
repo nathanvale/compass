@@ -18,11 +18,9 @@ import {
 } from "../src/commands/portal-config.ts";
 import { portalRefusalMap } from "../src/portal/refusal/rules.ts";
 import { PortalOrigin, RedactedSession } from "../src/portal/rules.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
 import type { PortalRequest, SessionAdapter } from "../src/session/rules.ts";
-import {
-  credentialRefreshAdapter,
-  portalSessionProbe,
-} from "../src/session/adapter.ts";
+import { credentialRefreshAdapter } from "../src/session/adapter.ts";
 import { buildSessionCommands } from "../src/commands/session-commands.ts";
 import { testFolder } from "./support/test-folder.ts";
 

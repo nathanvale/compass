@@ -7,7 +7,11 @@ import type {
   SourceMessageId,
 } from "./rules.ts";
 import { MailAddress, PortalStubId } from "./rules.ts";
-import { buildDeadLetterKey, buildMailLocator } from "./locator/rules.ts";
+import {
+  buildDeadLetterKey,
+  buildMailLocator,
+  redactedMailText,
+} from "./locator/rules.ts";
 import type { PortalDownloadStubInput } from "./policy-text.ts";
 import {
   readFeedItemId,
@@ -15,7 +19,6 @@ import {
   readMailBodyText,
   readPortalDownloads,
 } from "./policy-text.ts";
-import { redactedMailText } from "./locator/rules.ts";
 import type { FeedItemId } from "../portal/rules.ts";
 
 const compassRelayAddress = "compass@compass.email";

@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { readArchivedAttachment } from "../src/attachment/archived/rules.ts";
+import { readArchivedAttachment } from "../src/archive/archived-attachment.ts";
 import { AttachmentId } from "../src/portal/rules.ts";
 import { sourceLocatorAdapter } from "../src/commands/source-locator-adapter.ts";
 import {

@@ -2,7 +2,7 @@ import type { commonCauses } from "agent-cli-kernel";
 import { changing, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import type { AttachmentAdapter } from "../portal/attachment-adapter.ts";
-import { readAttachmentState } from "../attachment/rules.ts";
+import { readAttachmentState } from "../portal/attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
 import type { FeedDownloadBatch } from "../portal/feed-batch.ts";
 import {

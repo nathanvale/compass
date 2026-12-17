@@ -1,9 +1,7 @@
 import { lstatSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { readCauseCode } from "../portal/rules.ts";
-import type { AttachmentId, DownloadPath, RuleCheck } from "../portal/rules.ts";
-
-export { readArchivedAttachment } from "./archived/rules.ts";
+import { readCauseCode } from "./rules.ts";
+import type { AttachmentId, DownloadPath, RuleCheck } from "./rules.ts";
 
 const maxAttachmentNameLength = 120;
 const controlCharacterPattern = /\p{Cc}/u;

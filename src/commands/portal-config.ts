@@ -3,14 +3,17 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize } from "node:path";
 import type { ProgramsCapability } from "agent-cli-kernel";
 import { xdgBaseFolder } from "agent-cli-kernel/xdg-base";
-import { readCauseCode } from "../portal/rules.ts";
 import { portalRefusalRecord } from "../portal/refusal/rules.ts";
 import type {
   PortalConfig,
   RedactedSession,
   RuleCheck,
 } from "../portal/rules.ts";
-import { readCredentialMap, readPortalConfig } from "../portal/rules.ts";
+import {
+  readCauseCode,
+  readCredentialMap,
+  readPortalConfig,
+} from "../portal/rules.ts";
 import type { SessionAdapter } from "../session/rules.ts";
 
 const configDirEnv = "COMPASS_CONFIG_DIR";

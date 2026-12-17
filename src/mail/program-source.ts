@@ -14,7 +14,7 @@ import {
   downloadStagedAttachment,
   writeStagedAttachment,
 } from "./attachment.ts";
-import { readCauseCode } from "../portal/rules.ts";
+import { readCauseCode, readRuleRecord } from "../portal/rules.ts";
 import type { MailAddress, MailConfig } from "./rules.ts";
 import { SourceMessageId } from "./rules.ts";
 import { readMailDataBytes, readMailDataSize } from "./text.ts";
@@ -30,7 +30,6 @@ import {
   readProgramJson,
   readProgramRefusalText,
 } from "./program-rules.ts";
-import { readRuleRecord } from "../portal/rules.ts";
 
 const outputLimitBytes = 16 * 1024 * 1024;
 const defaultTimeoutMilliseconds = 30_000;

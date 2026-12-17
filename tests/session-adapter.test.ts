@@ -3,10 +3,8 @@ import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCli } from "../src/commands.ts";
 import { configFolderPath } from "../src/commands/portal-config.ts";
-import {
-  platformSessionAdapter,
-  portalSessionProbe,
-} from "../src/session/adapter.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
+import { platformSessionAdapter } from "../src/session/adapter.ts";
 import { PortalOrigin, RedactedSession } from "../src/portal/rules.ts";
 import {
   createMemorySessionAdapter,

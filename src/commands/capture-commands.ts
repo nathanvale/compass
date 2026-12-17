@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import type { commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import { checkAttachmentFolder } from "../attachment/rules.ts";
+import { checkAttachmentFolder } from "../portal/attachment-path.ts";
 import type { CaptureAddRequest } from "./capture-add.ts";
 import { buildCaptureAddCommand } from "./capture-add.ts";
 import { buildCaptureExportCommand } from "./capture-export.ts";

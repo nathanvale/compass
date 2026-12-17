@@ -1,7 +1,7 @@
 import type { commonCauses } from "agent-cli-kernel";
 import { changing } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import { checkAttachmentFolder } from "../attachment/rules.ts";
+import { checkAttachmentFolder } from "../portal/attachment-path.ts";
 import {
   buildCaptureAddRules,
   captureAddCompleted,

@@ -9,7 +9,7 @@ import {
   sep,
 } from "node:path";
 import type { commonCauses } from "agent-cli-kernel";
-import { checkAttachmentFolder } from "../attachment/rules.ts";
+import { checkAttachmentFolder } from "../portal/attachment-path.ts";
 import { checkBatchOutputPath } from "../portal/feed-batch.ts";
 import type { ExportSubject } from "../feed/rules.ts";
 import { ExportWindow, StoreEpoch, parseExportSubject } from "../feed/rules.ts";

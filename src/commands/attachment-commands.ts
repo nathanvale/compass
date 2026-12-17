@@ -8,7 +8,7 @@ import type {
 import {
   checkAttachmentPath,
   readAttachmentState,
-} from "../attachment/rules.ts";
+} from "../portal/attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
 import { readPortalSession } from "./portal-config.ts";
 import {

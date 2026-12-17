@@ -17,8 +17,8 @@ import { ContentFingerprint } from "../mail/rules.ts";
 import {
   buildMailAttachmentSnapshotId,
   buildMailSnapshotId,
+  redactedMailText,
 } from "../mail/locator/rules.ts";
-import { redactedMailText } from "../mail/locator/rules.ts";
 import type { RuleCheck } from "../portal/rules.ts";
 import { readRuleRecord } from "../portal/rules.ts";
 

@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import type { ParsedPath, commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
-import { checkAttachmentFolder } from "../attachment/rules.ts";
+import { checkAttachmentFolder } from "../portal/attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
 import type { DeadLetterEntry } from "../archive/ingestion-archive.ts";
 import { buildIngestionArchive } from "../archive/ingestion-archive.ts";

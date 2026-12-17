@@ -1,12 +1,12 @@
 import type {
   DeadLetterArchiveInput,
   PortalStubArchiveInput,
-} from "../archive/ingestion-archive.ts";
-import type { MailMessage, MailMessageRefusal } from "../mail/attachment.ts";
-import type { MailAttachmentKey, MailConfig } from "../mail/rules.ts";
-import { buildDeadLetterKey } from "../mail/locator/rules.ts";
-import type { MailPolicyOutcome } from "../mail/policy.ts";
-import { applyMailPolicy } from "../mail/policy.ts";
+} from "../archive/rules.ts";
+import type { MailMessage, MailMessageRefusal } from "./attachment.ts";
+import { buildDeadLetterKey } from "./locator/rules.ts";
+import type { MailPolicyOutcome } from "./policy.ts";
+import { applyMailPolicy } from "./policy.ts";
+import type { MailAttachmentKey, MailConfig } from "./rules.ts";
 
 export type MailWindowItem = Extract<
   MailPolicyOutcome,

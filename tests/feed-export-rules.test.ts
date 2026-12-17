@@ -161,7 +161,7 @@ describe("feed export pure rules and import purity", () => {
     expect(parseSourceLocator("compass:feed/v1.bad!").kind).toBe("invalid");
   });
 
-  test("src/feed-export.ts has zero node:* imports and zero process.env reads (with planted negative controls)", () => {
+  test("src/feed/rules.ts has zero node:* imports and zero process.env reads (with planted negative controls)", () => {
     const source = readFileSync(feedExportSourcePath, "utf8");
     expect(checkFeedExportPurity(source)).toEqual([]);
     expect(

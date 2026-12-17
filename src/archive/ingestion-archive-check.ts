@@ -19,8 +19,8 @@ import type { ResolvedStubExportItem } from "../mail/locator/rules.ts";
 import {
   buildMailAttachmentLocator,
   buildMailAttachmentSnapshotId,
+  redactedMailText,
 } from "../mail/locator/rules.ts";
-import { redactedMailText } from "../mail/locator/rules.ts";
 import type { RuleCheck } from "../portal/rules.ts";
 import { FeedItemId, readRuleRecord } from "../portal/rules.ts";
 
