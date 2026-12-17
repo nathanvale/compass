@@ -1,11 +1,12 @@
 import { runProcess } from "agent-cli-kernel";
+import { runEntry } from "../scripts/refusal-entry.ts";
 import { attachmentAdapter } from "./attachment-adapter.ts";
 import { buildCli } from "./commands.ts";
 import { portalAdapter } from "./portal-adapter.ts";
 import { configFolderPath, portalFolderPath } from "./portal-config.ts";
 import { portalSessionProbe } from "./session-adapter.ts";
 
-if (import.meta.main) {
+async function main(): Promise<number> {
   const { contract, setup } = buildCli({
     configFolder: configFolderPath(process.env),
     stateFolder: portalFolderPath(process.env),
@@ -14,4 +15,15 @@ if (import.meta.main) {
     attachments: attachmentAdapter({ fetchFn: fetch }),
   });
   await runProcess(contract, setup)(process.argv.slice(2));
+  return typeof process.exitCode === "number" ? process.exitCode : 0;
 }
+
+if (import.meta.main)
+  await runEntry(
+    {
+      check: "compass",
+      repair:
+        "check local Compass configuration and environment variables, then run compass --help.",
+    },
+    main,
+  );
