@@ -60,6 +60,17 @@ export type MailMessageRefusal = {
   readonly code: string;
 };
 
+type AttachmentDownloadResult =
+  | {
+      readonly ok: true;
+      readonly outputPath: string;
+      readonly bytes: number;
+      readonly fingerprint: ContentFingerprint;
+    }
+  | (MailRefusal & {
+      readonly failureKind: "per-message-not-found" | "systemic";
+    });
+
 export type MailSource = {
   readonly checkHealth: (request: { readonly signal: AbortSignal }) => Promise<
     | {
@@ -93,17 +104,7 @@ export type MailSource = {
     readonly outputPath: string;
     readonly maxBytes: ByteLimit;
     readonly signal: AbortSignal;
-  }) => Promise<
-    | {
-        readonly ok: true;
-        readonly outputPath: string;
-        readonly bytes: number;
-        readonly fingerprint: ContentFingerprint;
-      }
-    | (MailRefusal & {
-        readonly failureKind: "per-message-not-found" | "systemic";
-      })
-  >;
+  }) => Promise<AttachmentDownloadResult>;
 };
 
 export function checkMailAttachment(part: {
@@ -144,6 +145,9 @@ const pathFail = (
   reason: string,
 ): { readonly ok: false; readonly reason: string } => ({ ok: false, reason });
 
+const noFollowFlag =
+  typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+
 async function checkAttachmentOutputPath(
   outputPath: string,
 ): Promise<
@@ -154,43 +158,36 @@ async function checkAttachmentOutputPath(
     const parentStat = await lstat(parentDir);
     if (parentStat.isSymbolicLink())
       return pathFail(
-        `Refusing symlink parent directory ${parentDir} (ELOOP).`,
+        `Refusing symlink parent directory ${parentDir} (ELOOP). Repair: pass a real directory for outputPath.`,
       );
     if (!parentStat.isDirectory())
       return pathFail(
-        `Refusing non-directory parent path ${parentDir} (ENOTDIR).`,
+        `Refusing non-directory parent path ${parentDir} (ENOTDIR). Repair: pass an outputPath inside an existing directory.`,
       );
   } catch (error) {
     return pathFail(
-      `Could not inspect parent directory ${parentDir} (${readCauseCode(error)}).`,
+      `Could not inspect parent directory ${parentDir} (${readCauseCode(error)}). Repair: ensure the parent directory exists and is accessible.`,
     );
   }
   try {
     const stat = await lstat(outputPath);
     if (stat.isSymbolicLink())
-      return pathFail(`Refusing symlink output path ${outputPath} (ELOOP).`);
+      return pathFail(
+        `Refusing symlink output path ${outputPath} (ELOOP). Repair: remove the symlink or choose a regular outputPath.`,
+      );
     if (!stat.isFile())
       return pathFail(
-        `Refusing non-regular output path ${outputPath} (EINVAL).`,
+        `Refusing non-regular output path ${outputPath} (EINVAL). Repair: choose a regular file path for outputPath.`,
       );
     return { ok: true };
   } catch (error) {
     const code = readCauseCode(error);
     if (code === "ENOENT") return { ok: true };
-    return pathFail(`Could not inspect output path ${outputPath} (${code}).`);
+    return pathFail(
+      `Could not inspect output path ${outputPath} (${code}). Repair: check output path permissions and retry.`,
+    );
   }
 }
-
-type AttachmentDownloadResult =
-  | {
-      readonly ok: true;
-      readonly outputPath: string;
-      readonly bytes: number;
-      readonly fingerprint: ContentFingerprint;
-    }
-  | (MailRefusal & {
-      readonly failureKind: "per-message-not-found" | "systemic";
-    });
 
 const attachmentAbortFail = (): MailRefusal & {
   readonly failureKind: "systemic";
@@ -222,8 +219,6 @@ async function writeTempAttachmentBytes(
 ): Promise<
   { readonly ok: true } | { readonly ok: false; readonly reason: string }
 > {
-  const noFollow =
-    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
   let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
   try {
     handle = await open(
@@ -231,7 +226,7 @@ async function writeTempAttachmentBytes(
       fsConstants.O_CREAT |
         fsConstants.O_EXCL |
         fsConstants.O_WRONLY |
-        noFollow,
+        noFollowFlag,
       0o600,
     );
     await handle.writeFile(bytes);
@@ -243,38 +238,46 @@ async function writeTempAttachmentBytes(
   } catch (error) {
     return {
       ok: false,
-      reason: `Could not write staged attachment ${stagingPath} (${readCauseCode(error)}).`,
+      reason: `Could not write staged attachment ${stagingPath} (${readCauseCode(error)}). Repair: check directory permissions and disk space, then retry.`,
     };
   } finally {
     if (handle !== undefined) await handle.close().catch(() => undefined);
   }
 }
 
-async function publishStagedAttachment(options: {
+type PublishAttachmentOptions = {
   readonly stagingPath: string;
   readonly outputPath: string;
   readonly bytes: number;
   readonly fingerprint: ContentFingerprint;
-}): Promise<{
+  readonly signal: AbortSignal;
+};
+
+type PublishAttachmentOutcome = {
   readonly published: boolean;
   readonly result: AttachmentDownloadResult;
-}> {
+};
+
+async function publishStagedAttachment(
+  options: PublishAttachmentOptions,
+): Promise<PublishAttachmentOutcome> {
   const parentDir = dirname(options.outputPath);
-  const noFollow =
-    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
   let dirHandle: Awaited<ReturnType<typeof open>>;
   try {
-    dirHandle = await open(parentDir, fsConstants.O_RDONLY | noFollow);
+    dirHandle = await open(parentDir, fsConstants.O_RDONLY | noFollowFlag);
   } catch (error) {
     return {
       published: false,
       result: attachmentProviderFail(
-        `Could not open attachment directory ${parentDir} (${readCauseCode(error)}).`,
+        `Could not open attachment directory ${parentDir} (${readCauseCode(error)}). Repair: ensure the directory exists and is readable, then retry.`,
       ),
     };
   }
   let published = false;
   try {
+    if (options.signal.aborted) {
+      return { published: false, result: attachmentAbortFail() };
+    }
     await rename(options.stagingPath, options.outputPath);
     published = true;
     try {
@@ -285,7 +288,7 @@ async function publishStagedAttachment(options: {
         return {
           published: true,
           result: attachmentProviderFail(
-            `Could not sync attachment directory ${parentDir} (${code}).`,
+            `Attachment was published to ${options.outputPath} but directory ${parentDir} could not be synced (${code}). Repair: verify the file contents, then rerun the download once the filesystem is healthy.`,
           ),
         };
       }
@@ -303,12 +306,28 @@ async function publishStagedAttachment(options: {
     return {
       published,
       result: attachmentProviderFail(
-        `Could not publish downloaded attachment to ${options.outputPath} (${readCauseCode(error)}).`,
+        `Could not publish downloaded attachment to ${options.outputPath} (${readCauseCode(error)}). Repair: verify target path permissions and retry.`,
       ),
     };
   } finally {
     await dirHandle.close().catch(() => undefined);
   }
+}
+
+async function recheckAndPublishAttachment(
+  options: PublishAttachmentOptions,
+): Promise<PublishAttachmentOutcome> {
+  if (options.signal.aborted)
+    return { published: false, result: attachmentAbortFail() };
+  const rechecked = await checkAttachmentOutputPath(options.outputPath);
+  if (options.signal.aborted)
+    return { published: false, result: attachmentAbortFail() };
+  if (!rechecked.ok)
+    return {
+      published: false,
+      result: attachmentProviderFail(rechecked.reason),
+    };
+  return await publishStagedAttachment(options);
 }
 
 export async function writeStagedAttachment(options: {
@@ -320,7 +339,7 @@ export async function writeStagedAttachment(options: {
   if (options.signal.aborted) return attachmentAbortFail();
   if (options.bytes.byteLength > options.maxBytes) {
     return attachmentProviderFail(
-      `Decoded attachment size exceeds maxBytes (${String(options.maxBytes)}).`,
+      `Decoded attachment size exceeds maxBytes (${String(options.maxBytes)}). Repair: raise maxBytes or skip this attachment.`,
     );
   }
   const safeOut = await checkAttachmentOutputPath(options.outputPath);
@@ -338,25 +357,17 @@ export async function writeStagedAttachment(options: {
   try {
     const written = await writeTempAttachmentBytes(stagingPath, options.bytes);
     if (!written.ok) return attachmentProviderFail(written.reason);
-    if (options.signal.aborted) return attachmentAbortFail();
-    const rechecked = await checkAttachmentOutputPath(options.outputPath);
-    if (!rechecked.ok) return attachmentProviderFail(rechecked.reason);
-    const outcome = await publishStagedAttachment({
+    const outcome = await recheckAndPublishAttachment({
       stagingPath,
       outputPath: options.outputPath,
       bytes: options.bytes.byteLength,
       fingerprint: fingerprint.value,
+      signal: options.signal,
     });
     published = outcome.published;
     return outcome.result;
   } finally {
-    if (!published) {
-      try {
-        await unlink(stagingPath);
-      } catch {
-        void 0;
-      }
-    }
+    if (!published) await unlink(stagingPath).catch(() => undefined);
   }
 }
 
@@ -399,26 +410,17 @@ export async function downloadStagedAttachment(options: {
           }
         : attachmentProviderFail(verified.reason);
     }
-    if (options.signal.aborted) return attachmentAbortFail();
-    const rechecked = await checkAttachmentOutputPath(options.outputPath);
-    if (options.signal.aborted) return attachmentAbortFail();
-    if (!rechecked.ok) return attachmentProviderFail(rechecked.reason);
-    const outcome = await publishStagedAttachment({
+    const outcome = await recheckAndPublishAttachment({
       stagingPath,
       outputPath: options.outputPath,
       bytes: verified.bytes,
       fingerprint: verified.fingerprint,
+      signal: options.signal,
     });
     published = outcome.published;
     return outcome.result;
   } finally {
-    if (!published) {
-      try {
-        await unlink(stagingPath);
-      } catch {
-        void 0;
-      }
-    }
+    if (!published) await unlink(stagingPath).catch(() => undefined);
   }
 }
 
@@ -438,18 +440,19 @@ async function readAttachmentContentFingerprint(options: {
       readonly reason: string;
     }
 > {
-  const noFollow =
-    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
   let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
   try {
-    handle = await open(options.outputPath, fsConstants.O_RDONLY | noFollow);
+    handle = await open(
+      options.outputPath,
+      fsConstants.O_RDONLY | noFollowFlag,
+    );
     const fdStat = await handle.stat();
     if (!fdStat.isFile() || fdStat.size > options.maxBytes) {
       return {
         ok: false,
         kind: "error",
         reason:
-          "Downloaded attachment failed regular-file or size verification.",
+          "Downloaded attachment failed regular-file or size verification. Repair: verify maxBytes and disk state, then retry.",
       };
     }
     const chunk = Buffer.alloc(Math.min(64 * 1024, options.maxBytes + 1));
@@ -472,7 +475,7 @@ async function readAttachmentContentFingerprint(options: {
           ok: false,
           kind: "error",
           reason:
-            "Downloaded attachment exceeded maxBytes during verification.",
+            "Downloaded attachment exceeded maxBytes during verification. Repair: raise maxBytes or skip this attachment.",
         };
       }
       hash.update(chunk.subarray(0, bytesRead));
@@ -488,7 +491,7 @@ async function readAttachmentContentFingerprint(options: {
     return {
       ok: false,
       kind: "error",
-      reason: `Could not verify downloaded attachment on disk (${readCauseCode(error)}).`,
+      reason: `Could not verify downloaded attachment on disk (${readCauseCode(error)}). Repair: check disk permissions and retry.`,
     };
   } finally {
     if (handle !== undefined) await handle.close().catch(() => undefined);

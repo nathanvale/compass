@@ -417,16 +417,16 @@ export function buildProgramMailSource(options: {
           const decodedLength = readMailDataSize(payload.encodedData);
           if (decodedLength === null)
             return providerDownloadFail(
-              "Inline attachment data is empty or malformed base64url.",
+              "Inline attachment data is empty or malformed base64url. Repair: inspect the source message attachment payload.",
             );
           if (decodedLength > maxBytes.value)
             return providerDownloadFail(
-              `Attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
+              `Attachment size exceeds maxBytes (${String(maxBytes.value)}). Repair: raise maxBytes or skip this attachment.`,
             );
           const bytes = readMailDataBytes(payload.encodedData);
           if (bytes === null)
             return providerDownloadFail(
-              "Inline attachment data is empty or malformed base64url.",
+              "Inline attachment data is empty or malformed base64url. Repair: inspect the source message attachment payload.",
             );
           return await writeStagedAttachment({
             outputPath,
@@ -438,13 +438,16 @@ export function buildProgramMailSource(options: {
         case "remote": {
           if (target.sizeBytes > maxBytes.value)
             return providerDownloadFail(
-              `Attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
+              `Attachment size exceeds maxBytes (${String(maxBytes.value)}). Repair: raise maxBytes or skip this attachment.`,
             );
-          if (
-            !checkProgramArg(payload.attachmentId) ||
-            !checkProgramArg(outputPath)
-          )
-            return providerDownloadFail("Invalid attachmentId or outputPath.");
+          if (!checkProgramArg(payload.attachmentId))
+            return providerDownloadFail(
+              "Invalid attachmentId argument. Repair: pass a non-empty attachmentId without leading dashes or control characters.",
+            );
+          if (!checkProgramArg(outputPath))
+            return providerDownloadFail(
+              "Invalid outputPath argument. Repair: pass a non-empty outputPath without leading dashes or control characters.",
+            );
           return await downloadStagedAttachment({
             outputPath,
             maxBytes: maxBytes.value,
@@ -467,7 +470,7 @@ export function buildProgramMailSource(options: {
                 return {
                   ...providerFail(
                     readProgramRefusalText(run.result) ||
-                      "Attachment not found.",
+                      "Attachment not found. Repair: refresh the message listing and retry.",
                   ),
                   failureKind: "per-message-not-found",
                 };

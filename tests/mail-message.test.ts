@@ -203,4 +203,119 @@ describe("mail message inline attachment validation and charset decoding", () =>
     expect(overDl.ok).toBe(true);
     if (overDl.ok) expect(overDl.bytes).toBe(4);
   });
+
+  test("rejects non-string body.data while allowing absent body.data on containers and remote attachments", () => {
+    const msgId = mustParse(SourceMessageId.parse("msg_bad_data"));
+    const makePayload = (payload: Record<string, unknown>) =>
+      JSON.stringify({
+        message: {
+          id: "msg_bad_data",
+          internalDate: String(windowStart.value + 1_000),
+          labelIds: ["INBOX"],
+          payload,
+        },
+      });
+
+    for (const badData of [12345, null, { nested: true }, ["abc"]]) {
+      const textParsed = readProgramMailMessage(
+        msgId,
+        makePayload({
+          mimeType: "text/plain",
+          headers: [],
+          body: { data: badData, size: 5 },
+        }),
+      );
+      expect(textParsed.ok, JSON.stringify(badData)).toBe(false);
+      if (!textParsed.ok) {
+        expect(textParsed.reason).toContain("body.data must be a string");
+        expect(textParsed.reason).toContain("Repair:");
+      }
+    }
+
+    const containerAndRemote = readProgramMailMessage(
+      msgId,
+      makePayload({
+        mimeType: "multipart/mixed",
+        headers: [],
+        body: { size: 0 },
+        parts: [
+          {
+            partId: "1",
+            mimeType: "application/pdf",
+            filename: "doc.pdf",
+            headers: [
+              {
+                name: "Content-Disposition",
+                value: 'attachment; filename="doc.pdf"',
+              },
+            ],
+            body: { attachmentId: "att_remote_1", size: 42 },
+          },
+        ],
+      }),
+    );
+    expect(containerAndRemote.ok).toBe(true);
+  });
+
+  test("assigns distinct key.partId values to two inline attachments sharing the same filename and empty partId", () => {
+    const msgId = mustParse(SourceMessageId.parse("msg_dup_name"));
+    const pdfA = Buffer.from("%PDF-A", "utf8").toString("base64url");
+    const pdfB = Buffer.from("%PDF-B", "utf8").toString("base64url");
+    const parsed = readProgramMailMessage(
+      msgId,
+      JSON.stringify({
+        message: {
+          id: "msg_dup_name",
+          internalDate: String(windowStart.value + 1_000),
+          labelIds: ["INBOX"],
+          payload: {
+            mimeType: "multipart/mixed",
+            headers: [],
+            parts: [
+              {
+                partId: "",
+                mimeType: "application/pdf",
+                filename: "notice.pdf",
+                headers: [
+                  {
+                    name: "Content-Disposition",
+                    value: 'attachment; filename="notice.pdf"',
+                  },
+                ],
+                body: { data: pdfA, size: 6 },
+              },
+              {
+                partId: "",
+                mimeType: "application/pdf",
+                filename: "notice.pdf",
+                headers: [
+                  {
+                    name: "Content-Disposition",
+                    value: 'attachment; filename="notice.pdf"',
+                  },
+                ],
+                body: { data: pdfB, size: 6 },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.message.attachments).toHaveLength(2);
+    expect(parsed.message.attachments[0]?.filename).toBe("notice.pdf");
+    expect(parsed.message.attachments[1]?.filename).toBe("notice.pdf");
+    expect(parsed.message.attachments[0]?.key).toEqual({
+      kind: "mime",
+      partId: "inline-0",
+    });
+    expect(parsed.message.attachments[1]?.key).toEqual({
+      kind: "mime",
+      partId: "inline-1",
+    });
+    expect(parsed.message.attachments[0]?.key).not.toEqual(
+      parsed.message.attachments[1]?.key,
+    );
+  });
 });

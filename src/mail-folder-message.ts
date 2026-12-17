@@ -81,17 +81,110 @@ function parseRfc5322Headers(
   return headers;
 }
 
+function readQuotedParamValue(
+  headerValue: string,
+  startIndex: number,
+): { readonly value: string; readonly nextIndex: number } | null {
+  let value = "";
+  let index = startIndex + 1;
+  while (index < headerValue.length) {
+    const ch = headerValue[index];
+    if (ch === "\\" && index + 1 < headerValue.length) {
+      value += headerValue[index + 1] ?? "";
+      index += 2;
+      continue;
+    }
+    if (ch === '"') {
+      index += 1;
+      while (index < headerValue.length && headerValue[index] !== ";") {
+        index += 1;
+      }
+      return { value, nextIndex: index };
+    }
+    value += ch ?? "";
+    index += 1;
+  }
+  return null;
+}
+
+function skipToNextSemicolon(headerValue: string, startIndex: number): number {
+  let index = startIndex;
+  let inQuotes = false;
+  while (index < headerValue.length) {
+    const ch = headerValue[index];
+    if (inQuotes) {
+      if (ch === "\\" && index + 1 < headerValue.length) {
+        index += 2;
+        continue;
+      }
+      if (ch === '"') inQuotes = false;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ";") {
+      return index + 1;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+function skipParamChars(
+  headerValue: string,
+  startIndex: number,
+  skipSemicolon: boolean,
+): number {
+  let index = startIndex;
+  while (index < headerValue.length) {
+    const ch = headerValue[index];
+    if (ch !== " " && ch !== "\t" && (!skipSemicolon || ch !== ";")) break;
+    index += 1;
+  }
+  return index;
+}
+
+function readParamValue(
+  headerValue: string,
+  startIndex: number,
+): { readonly value: string; readonly nextIndex: number } | null {
+  const index = skipParamChars(headerValue, startIndex, false);
+  if (headerValue[index] === '"') {
+    return readQuotedParamValue(headerValue, index);
+  }
+  let end = index;
+  while (end < headerValue.length && headerValue[end] !== ";") {
+    end += 1;
+  }
+  return { value: headerValue.slice(index, end).trim(), nextIndex: end };
+}
+
 function extractHeaderParam(
   headerValue: string | undefined,
   paramName: string,
 ): string | undefined {
   if (headerValue === undefined) return undefined;
-  const pattern = new RegExp(
-    `(?:^|;)\\s*${paramName}\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))`,
-    "i",
-  );
-  const match = pattern.exec(headerValue);
-  return match?.[1] ?? match?.[2];
+  const target = paramName.toLowerCase();
+  let index = skipToNextSemicolon(headerValue, 0);
+  while (index < headerValue.length) {
+    index = skipParamChars(headerValue, index, true);
+    const nameStart = index;
+    while (
+      index < headerValue.length &&
+      headerValue[index] !== "=" &&
+      headerValue[index] !== ";"
+    ) {
+      index += 1;
+    }
+    const name = headerValue.slice(nameStart, index).trim().toLowerCase();
+    if (headerValue[index] !== "=") {
+      index += 1;
+      continue;
+    }
+    const parsed = readParamValue(headerValue, index + 1);
+    if (parsed === null) return undefined;
+    if (name === target) return parsed.value;
+    index = parsed.nextIndex;
+  }
+  return undefined;
 }
 
 const escapeRegExp = (value: string): string =>
@@ -232,9 +325,9 @@ function parseMimeTree(options: MimeWalkOptions): boolean {
     readMailHeader(headers, "Content-Type") ?? "text/plain; charset=utf-8";
   const mimeType =
     contentTypeRaw.split(";")[0]?.trim().toLowerCase() || "text/plain";
-  const boundary = extractHeaderParam(contentTypeRaw, "boundary");
-
-  if (mimeType.startsWith("multipart/") && boundary && boundary.length > 0) {
+  if (mimeType.startsWith("multipart/")) {
+    const boundary = extractHeaderParam(contentTypeRaw, "boundary");
+    if (boundary === undefined || boundary.length === 0) return false;
     return parseMultipartChildren(
       options,
       bodyLatin1,
@@ -245,7 +338,7 @@ function parseMimeTree(options: MimeWalkOptions): boolean {
   return collectEmlLeafPart({
     headers,
     contentTypeRaw,
-    mimeType: mimeType.startsWith("multipart/") ? "text/plain" : mimeType,
+    mimeType,
     bodyLatin1,
     partId: options.partId,
     inRelated: options.inRelated,

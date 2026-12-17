@@ -123,10 +123,16 @@ export function readMailTextPart(
   return new TextDecoder("utf-8").decode(bytes);
 }
 
+const passthroughTransferEncodings: ReadonlySet<string> = new Set([
+  "7bit",
+  "8bit",
+  "binary",
+]);
+
 function decodeHexEscapedBytes(
   input: string,
   underscoreAsSpace: boolean,
-): Buffer {
+): Buffer | null {
   const bytes: number[] = [];
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
@@ -134,13 +140,13 @@ function decodeHexEscapedBytes(
       bytes.push(0x20);
       continue;
     }
-    if (ch === "=" && i + 2 < input.length) {
+    if (ch === "=") {
+      if (i + 2 >= input.length) return null;
       const hex = input.slice(i + 1, i + 3);
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        bytes.push(Number.parseInt(hex, 16));
-        i += 2;
-        continue;
-      }
+      if (!/^[0-9A-Fa-f]{2}$/.test(hex)) return null;
+      bytes.push(Number.parseInt(hex, 16));
+      i += 2;
+      continue;
     }
     bytes.push(input.charCodeAt(i) & 0xff);
   }
@@ -155,7 +161,9 @@ export function readMailBodyBytes(
   if (lower === "base64") return decodeStrictBase64(bodyLatin1);
   if (lower === "quoted-printable")
     return decodeHexEscapedBytes(bodyLatin1.replace(/=\r?\n/g, ""), false);
-  return Buffer.from(bodyLatin1, "latin1");
+  if (passthroughTransferEncodings.has(lower))
+    return Buffer.from(bodyLatin1, "latin1");
+  return null;
 }
 
 function hasNonAscii(value: string): boolean {
@@ -188,10 +196,12 @@ function decodeEncodedWordToken(
     return { kind: "decoded", label, bytes, raw: fullMatch };
   }
   if (hasNonAscii(payload)) return { kind: "text", text: fullMatch };
+  const bytes = decodeHexEscapedBytes(payload, true);
+  if (bytes === null) return { kind: "text", text: fullMatch };
   return {
     kind: "decoded",
     label,
-    bytes: decodeHexEscapedBytes(payload, true),
+    bytes,
     raw: fullMatch,
   };
 }

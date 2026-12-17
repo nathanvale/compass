@@ -291,6 +291,10 @@ describe("buildProgramMailSource exit-code and argument rules", () => {
       signal: new AbortController().signal,
     });
     expect(dashRes.ok).toBe(false);
+    if (!dashRes.ok) {
+      expect(dashRes.reason).toContain("attachmentId");
+      expect(dashRes.reason).toContain("Repair:");
+    }
     const emptyIdRes = await dashSource.downloadAttachment({
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
@@ -305,6 +309,28 @@ describe("buildProgramMailSource exit-code and argument rules", () => {
       signal: new AbortController().signal,
     });
     expect(emptyIdRes.ok).toBe(false);
+    if (!emptyIdRes.ok) {
+      expect(emptyIdRes.reason).toContain("attachmentId");
+      expect(emptyIdRes.reason).toContain("Repair:");
+    }
+    const badOutRes = await dashSource.downloadAttachment({
+      target: {
+        sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
+        key: { kind: "mime", partId: "1" },
+        payload: { kind: "remote", attachmentId: "att_valid" },
+        filename: "doc.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 16,
+      },
+      outputPath: "--bad-out",
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(badOutRes.ok).toBe(false);
+    if (!badOutRes.ok) {
+      expect(badOutRes.reason).toContain("outputPath");
+      expect(badOutRes.reason).toContain("Repair:");
+    }
     expect(dashStub.requests).toHaveLength(0);
   });
 
@@ -354,39 +380,77 @@ describe("buildProgramMailSource exit-code and argument rules", () => {
     expect(readdirSync(realOut)).toEqual(["doc.pdf"]);
   });
 
-  test("rejects dash-prefixed and control-char attachmentId as GOG_PARSE_FAILED", () => {
+  test("rejects dash-prefixed and control-char attachmentId as GOG_PARSE_FAILED", async () => {
+    const root = testFolder("compass-30-gog-bad-attid-");
+    tempFolders.push(root);
     const msgId = mustParse(SourceMessageId.parse("msg_rules"));
     for (const badId of ["-ANGjdJ8_bad", "att\nctrl"]) {
-      const parsed = readProgramMailMessage(
-        msgId,
-        JSON.stringify({
-          message: {
-            id: "msg_rules",
-            internalDate: String(windowStart.value + 1_000),
-            labelIds: ["INBOX"],
-            payload: {
-              mimeType: "multipart/mixed",
-              headers: [],
-              parts: [
-                {
-                  partId: "1",
-                  mimeType: "application/pdf",
-                  filename: "doc.pdf",
-                  headers: [
-                    {
-                      name: "Content-Disposition",
-                      value: 'attachment; filename="doc.pdf"',
-                    },
-                  ],
-                  body: { attachmentId: badId, size: 10 },
-                },
-              ],
-            },
+      const malformedPayload = JSON.stringify({
+        message: {
+          id: "msg_rules",
+          internalDate: String(windowStart.value + 1_000),
+          labelIds: ["INBOX"],
+          payload: {
+            mimeType: "multipart/mixed",
+            headers: [],
+            parts: [
+              {
+                partId: "1",
+                mimeType: "application/pdf",
+                filename: "doc.pdf",
+                headers: [
+                  {
+                    name: "Content-Disposition",
+                    value: 'attachment; filename="doc.pdf"',
+                  },
+                ],
+                body: { attachmentId: badId, size: 10 },
+              },
+            ],
           },
-        }),
-      );
+        },
+      });
+      const parsed = readProgramMailMessage(msgId, malformedPayload);
       expect(parsed.ok, badId).toBe(false);
-      if (!parsed.ok) expect(parsed.reason, badId).toContain("attachmentId");
+      if (!parsed.ok) {
+        expect(parsed.reason, badId).toContain("attachmentId");
+        expect(parsed.reason, badId).toContain("Repair:");
+      }
+
+      const stub = makeStub((request) => {
+        if (request.args.includes("gmail.messages.search")) {
+          return makeResult(
+            0,
+            JSON.stringify({
+              count: 1,
+              has_more: false,
+              nextPageToken: "",
+              messages: [{ id: "msg_rules", threadId: "thr_1" }],
+            }),
+          );
+        }
+        return makeResult(0, malformedPayload);
+      });
+      const win = await buildProgramMailSource({
+        provider: {
+          kind: "gog",
+          account: mustParse(MailAddress.parse("parent@example.com")),
+          dkimPolicy: "require-gmail-topmost",
+        },
+        environment: { HOME: root, PATH: join(root, "bin") },
+        programs: stub.programs,
+        gogExecutable: boundaryContract.boundary.path(join(root, "bin", "gog")),
+      }).readWindow({
+        window: { effectiveSinceMs: windowStart, untilMs: windowEnd },
+        signal: new AbortController().signal,
+      });
+      expect(win.ok, badId).toBe(true);
+      if (win.ok) {
+        expect(win.messages, badId).toEqual([]);
+        expect(win.failures, badId).toHaveLength(1);
+        expect(win.failures[0]?.sourceMessageId.value, badId).toBe("msg_rules");
+        expect(win.failures[0]?.code, badId).toBe("GOG_PARSE_FAILED");
+      }
     }
   });
 });

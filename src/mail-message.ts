@@ -43,6 +43,65 @@ type CollectAttachmentOutcome =
   | { readonly status: "not-attachment" }
   | { readonly status: "invalid"; readonly reason: string };
 
+function collectGogRemoteAttachment(options: {
+  readonly attachmentId: string;
+  readonly isAttachment: boolean;
+  readonly partId: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly body: unknown;
+  readonly sourceMessageId: SourceMessageId;
+  readonly attachments: MailAttachmentTarget[];
+}): CollectAttachmentOutcome {
+  if (!options.isAttachment) return { status: "handled" };
+  if (!checkProgramArg(options.attachmentId)) {
+    return {
+      status: "invalid",
+      reason:
+        "gog gmail get contains unsafe attachmentId. Repair: inspect the raw message payload and retry.",
+    };
+  }
+  options.attachments.push({
+    sourceMessageId: options.sourceMessageId,
+    key: { kind: "mime", partId: options.partId || options.attachmentId },
+    payload: { kind: "remote", attachmentId: options.attachmentId },
+    filename: options.filename || options.partId || options.attachmentId,
+    contentType: options.mimeType || "application/octet-stream",
+    sizeBytes: readSafeSize(options.body),
+  });
+  return { status: "handled" };
+}
+
+function collectGogInlineAttachment(options: {
+  readonly bodyData: string;
+  readonly partId: string;
+  readonly filename: string;
+  readonly mimeType: string;
+  readonly sourceMessageId: SourceMessageId;
+  readonly attachments: MailAttachmentTarget[];
+}): CollectAttachmentOutcome {
+  const decoded = readMailDataBytes(options.bodyData);
+  if (decoded === null) {
+    return {
+      status: "invalid",
+      reason:
+        "gog gmail get contains invalid base64url attachment data. Repair: inspect the raw message attachment payload and retry.",
+    };
+  }
+  options.attachments.push({
+    sourceMessageId: options.sourceMessageId,
+    key: {
+      kind: "mime",
+      partId: options.partId || `inline-${String(options.attachments.length)}`,
+    },
+    payload: { kind: "inline", encodedData: options.bodyData },
+    filename: options.filename || options.partId || "attachment",
+    contentType: options.mimeType || "application/octet-stream",
+    sizeBytes: decoded.byteLength,
+  });
+  return { status: "handled" };
+}
+
 function collectGogPartAttachment(options: {
   readonly part: unknown;
   readonly body: unknown;
@@ -63,45 +122,38 @@ function collectGogPartAttachment(options: {
   });
   const attachmentId = readStringField(options.body, "attachmentId");
   if (attachmentId.length > 0) {
-    if (!isAttachment) return { status: "handled" };
-    if (!checkProgramArg(attachmentId)) {
-      return {
-        status: "invalid",
-        reason: "gog gmail get contains unsafe attachmentId.",
-      };
-    }
-    options.attachments.push({
+    return collectGogRemoteAttachment({
+      attachmentId,
+      isAttachment,
+      partId,
+      filename,
+      mimeType: options.mimeType,
+      body: options.body,
       sourceMessageId: options.sourceMessageId,
-      key: { kind: "mime", partId: partId || attachmentId },
-      payload: { kind: "remote", attachmentId },
-      filename: filename || partId || attachmentId,
-      contentType: options.mimeType || "application/octet-stream",
-      sizeBytes: readSafeSize(options.body),
+      attachments: options.attachments,
     });
-    return { status: "handled" };
   }
-  const bodyData = readStringField(options.body, "data");
-  if (bodyData.length > 0 && isAttachment) {
-    const decoded = readMailDataBytes(bodyData);
-    if (decoded === null) {
-      return {
-        status: "invalid",
-        reason: "gog gmail get contains invalid base64url attachment data.",
-      };
-    }
-    options.attachments.push({
+  const rawBodyData = readRuleRecord(options.body, "data");
+  if (rawBodyData !== undefined && typeof rawBodyData !== "string") {
+    return {
+      status: "invalid",
+      reason:
+        "gog gmail get body.data must be a string. Repair: inspect the raw message payload and retry.",
+    };
+  }
+  if (
+    typeof rawBodyData === "string" &&
+    rawBodyData.length > 0 &&
+    isAttachment
+  ) {
+    return collectGogInlineAttachment({
+      bodyData: rawBodyData,
+      partId,
+      filename,
+      mimeType: options.mimeType,
       sourceMessageId: options.sourceMessageId,
-      key: {
-        kind: "mime",
-        partId:
-          partId || filename || `inline-${String(options.attachments.length)}`,
-      },
-      payload: { kind: "inline", encodedData: bodyData },
-      filename: filename || partId || "attachment",
-      contentType: options.mimeType || "application/octet-stream",
-      sizeBytes: decoded.byteLength,
+      attachments: options.attachments,
     });
-    return { status: "handled" };
   }
   return { status: "not-attachment" };
 }
@@ -120,13 +172,21 @@ function collectGogTextPart(options: {
   if (options.mimeLower !== "text/plain" && options.mimeLower !== "text/html") {
     return { ok: true };
   }
-  const rawData = readStringField(options.body, "data");
-  if (rawData.length === 0) return { ok: true };
+  const rawData = readRuleRecord(options.body, "data");
+  if (rawData !== undefined && typeof rawData !== "string") {
+    return {
+      ok: false,
+      reason:
+        "gog gmail get body.data must be a string. Repair: inspect the raw message payload and retry.",
+    };
+  }
+  if (rawData === undefined || rawData.length === 0) return { ok: true };
   const decodedBytes = readMailDataBytes(rawData);
   if (decodedBytes === null) {
     return {
       ok: false,
-      reason: "gog gmail get contains invalid base64url body data.",
+      reason:
+        "gog gmail get contains invalid base64url body data. Repair: inspect the raw message body payload and retry.",
     };
   }
   const decoded = readMailTextPart(
@@ -148,7 +208,11 @@ function walkGogParts(options: {
   readonly attachments: MailAttachmentTarget[];
 }): WalkPartsOutcome {
   if (options.depth > maxMimeDepth) {
-    return { ok: false, reason: "gog gmail get MIME nesting exceeded depth." };
+    return {
+      ok: false,
+      reason:
+        "gog gmail get MIME nesting exceeded depth. Repair: inspect the raw message MIME structure.",
+    };
   }
   const mimeType = readStringField(options.part, "mimeType");
   const mimeLower = mimeType.toLowerCase();
@@ -207,7 +271,11 @@ export function readProgramMailMessage(
   try {
     parsed = JSON.parse(stdout);
   } catch {
-    return { ok: false, reason: "gog gmail get returned invalid JSON." };
+    return {
+      ok: false,
+      reason:
+        "gog gmail get returned invalid JSON. Repair: check gog CLI output and retry.",
+    };
   }
   const messageObj = readRuleRecord(parsed, "message");
   const internalDate = EpochMs.parse(
@@ -216,7 +284,7 @@ export function readProgramMailMessage(
   if (!internalDate.ok) {
     return {
       ok: false,
-      reason: `gog gmail get missing valid internalDate: ${internalDate.reason}`,
+      reason: `gog gmail get missing valid internalDate: ${internalDate.reason} Repair: inspect the raw message metadata and retry.`,
     };
   }
   const payload = readRuleRecord(messageObj, "payload");
