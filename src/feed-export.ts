@@ -27,7 +27,7 @@ export const feedIngestionDeclarations: IngestionDeclarations = {
   families: ["person", "family", "school", "organisation"],
   sources: {
     compass: {
-      channels: ["portal"],
+      channels: ["portal", "mail"],
       countName: { one: "notice", many: "notices" },
       locator: {
         identity: "source-id",
@@ -38,6 +38,8 @@ export const feedIngestionDeclarations: IngestionDeclarations = {
   kinds: {
     "feed-item": { text: false },
     attachment: { text: false },
+    "mail-item": { text: false },
+    "mail-attachment": { text: false },
   },
 };
 
@@ -195,7 +197,7 @@ export class ExportWindow {
   };
 }
 
-type ExportSubject =
+export type ExportSubject =
   | { readonly kind: "record"; readonly record: string }
   | { readonly kind: "party"; readonly party: string };
 
@@ -261,11 +263,11 @@ function encodeOpaqueId(numericId: number): string {
   return encoded.code;
 }
 
-function encodeFeedLocator(feedItemId: FeedItemId): string {
+export function buildFeedLocator(feedItemId: FeedItemId): string {
   return `compass:feed/v1.${encodeOpaqueId(feedItemId.value)}`;
 }
 
-function encodeAttachmentLocator(attachmentId: AttachmentId): string {
+export function buildAttachmentLocator(attachmentId: AttachmentId): string {
   return `compass:attachment/v1.${encodeOpaqueId(attachmentId.value)}`;
 }
 
@@ -309,7 +311,7 @@ export function parseSourceLocator(locator: string): DecodedCompassLocator {
   }
   if (kind === "feed") {
     const parsed = FeedItemId.parse(text);
-    if (!parsed.ok || encodeFeedLocator(parsed.value) !== locator) {
+    if (!parsed.ok || buildFeedLocator(parsed.value) !== locator) {
       return {
         kind: "invalid",
         reason: "Locator does not hold a canonical Feed item ID.",
@@ -318,7 +320,7 @@ export function parseSourceLocator(locator: string): DecodedCompassLocator {
     return { kind: "feed", feedItemId: parsed.value };
   }
   const parsed = AttachmentId.parse(text);
-  if (!parsed.ok || encodeAttachmentLocator(parsed.value) !== locator) {
+  if (!parsed.ok || buildAttachmentLocator(parsed.value) !== locator) {
     return {
       kind: "invalid",
       reason: "Locator does not hold a canonical Attachment ID.",
@@ -347,7 +349,7 @@ function appendAttachmentEntries(
     const attachmentEntryId = `attachment-${encodeOpaqueId(attachmentIdCheck.value.value)}`;
     if (seenIds.has(attachmentEntryId)) continue;
     seenIds.add(attachmentEntryId);
-    const attachmentLocator = encodeAttachmentLocator(attachmentIdCheck.value);
+    const attachmentLocator = buildAttachmentLocator(attachmentIdCheck.value);
     if (parseSourceLocator(attachmentLocator).kind !== "attachment") {
       return fail(
         "Internal invariant failed: Attachment locator did not round-trip.",
@@ -374,7 +376,7 @@ function appendFeedItemEntries(
   const feedIdCheck = FeedItemId.parse(item.feedItemId);
   if (!feedIdCheck.ok) return feedIdCheck;
   const feedEntryId = `feed-${encodeOpaqueId(feedIdCheck.value.value)}`;
-  const feedLocator = encodeFeedLocator(feedIdCheck.value);
+  const feedLocator = buildFeedLocator(feedIdCheck.value);
   if (parseSourceLocator(feedLocator).kind !== "feed") {
     return fail("Internal invariant failed: Feed locator did not round-trip.");
   }
@@ -390,6 +392,43 @@ function appendFeedItemEntries(
     });
   }
   return appendAttachmentEntries(item, subjectFields, seenIds, batchItems);
+}
+
+export function buildCompassBatch(input: {
+  readonly items: readonly IngestedItemV1[];
+  readonly window: ExportWindow;
+  readonly subject: ExportSubject;
+  readonly storeEpoch?: StoreEpoch;
+  readonly declarations?: IngestionDeclarations;
+}): RuleCheck<BatchV1> {
+  const candidate = {
+    version: 1,
+    source: "compass",
+    window: {
+      from: input.window.effectiveSince.value,
+      through: input.window.until.value,
+    },
+    records: input.subject.kind === "record" ? [input.subject.record] : [],
+    ...(input.subject.kind === "party"
+      ? { parties: [input.subject.party] }
+      : {}),
+    items: input.items,
+    ...(input.storeEpoch === undefined
+      ? {}
+      : { storeEpoch: input.storeEpoch.value }),
+  };
+
+  const checked = checkBatch(
+    candidate,
+    input.declarations ?? feedIngestionDeclarations,
+  );
+  if (!checked.ok) {
+    const summary = checked.findings
+      .map((finding) => `${finding.position}:${finding.kind}`)
+      .join(", ");
+    return fail(`Built BatchV1 failed contract check: ${summary}`);
+  }
+  return succeed(checked.value);
 }
 
 export function buildFeedExportBatch(input: {
@@ -413,32 +452,13 @@ export function buildFeedExportBatch(input: {
     if (!added.ok) return added;
   }
 
-  const candidate = {
-    version: 1,
-    source: "compass",
-    window: {
-      from: input.window.effectiveSince.value,
-      through: input.window.until.value,
-    },
-    records: input.subject.kind === "record" ? [input.subject.record] : [],
-    ...(input.subject.kind === "party"
-      ? { parties: [input.subject.party] }
-      : {}),
+  return buildCompassBatch({
     items: batchItems,
-    ...(input.storeEpoch === undefined
+    window: input.window,
+    subject: input.subject,
+    ...(input.storeEpoch === undefined ? {} : { storeEpoch: input.storeEpoch }),
+    ...(input.declarations === undefined
       ? {}
-      : { storeEpoch: input.storeEpoch.value }),
-  };
-
-  const checked = checkBatch(
-    candidate,
-    input.declarations ?? feedIngestionDeclarations,
-  );
-  if (!checked.ok) {
-    const summary = checked.findings
-      .map((finding) => `${finding.position}:${finding.kind}`)
-      .join(", ");
-    return fail(`Built BatchV1 failed contract check: ${summary}`);
-  }
-  return succeed(checked.value);
+      : { declarations: input.declarations }),
+  });
 }

@@ -290,8 +290,18 @@ describe("branded Mail config value classes (property-style class coverage)", ()
     expect(okDomain.ok).toBe(true);
     if (okDomain.ok) expect(okDomain.value.value).toBe("school.example.edu.au");
 
-    expect(MailMessageId.parse("").ok).toBe(false);
-    expect(MailMessageId.parse("has space").ok).toBe(false);
+    for (const badMessageId of [
+      "",
+      "has space",
+      "gog:42",
+      "eml-folder:42",
+      "msg-1@compass.email",
+      "<missing-at-sign>",
+      "<a@b@c>",
+      "<bad<nested>@compass.email>",
+    ]) {
+      expect(MailMessageId.parse(badMessageId).ok, badMessageId).toBe(false);
+    }
     expect(MailMessageId.parse("<msg-1@compass.email>").ok).toBe(true);
 
     for (const badEpoch of [

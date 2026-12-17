@@ -1,16 +1,11 @@
-import { isAbsolute, relative, sep } from "node:path";
 import type { commonCauses } from "agent-cli-kernel";
 import { changing, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import type { AttachmentAdapter } from "./attachment-adapter.ts";
-import {
-  checkAttachmentFolder,
-  readAttachmentState,
-} from "./attachment-path.ts";
+import { readAttachmentState } from "./attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
 import type { FeedDownloadBatch } from "./feed-batch.ts";
 import {
-  checkBatchOutputPath,
   checkFeedDownloadState,
   feedExportOptions,
   formatFeedDownloadRefusal,
@@ -18,12 +13,10 @@ import {
   runFeedDownloadBatch,
   writeBatchOutput,
 } from "./feed-batch.ts";
+import { parseExportInputs } from "./feed-export-input.ts";
 import {
-  ExportWindow,
-  StoreEpoch,
   buildFeedExportBatch,
   feedIngestionDeclarations,
-  parseExportSubject,
   parseSourceLocator,
 } from "./feed-export.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
@@ -35,7 +28,6 @@ import {
   noActionRequest,
   portalFeedReadRefusal,
   portalRefusalMap,
-  portalRefusalRecord,
   portalRuleWords,
   portalStateRequest,
 } from "./portal-refusal.ts";
@@ -51,39 +43,6 @@ type FeedExportSetup = {
   readonly state: ReturnType<typeof stateAddon>;
   readonly maxFeedPages?: number;
 };
-
-type RawExportInput = {
-  readonly "--since": string;
-  readonly "--until": string;
-  readonly "--record"?: string | undefined;
-  readonly "--party"?: string | undefined;
-  readonly "--lookback-days"?: number | undefined;
-  readonly "--out-dir": string;
-  readonly "--batch-out": string;
-  readonly "--store-epoch"?: number | undefined;
-};
-
-type ParsedExportInput =
-  | {
-      readonly ok: true;
-      readonly outDir: string;
-      readonly batchOut: string;
-      readonly window: ExportWindow;
-      readonly subject: Extract<
-        ReturnType<typeof parseExportSubject>,
-        { readonly ok: true }
-      >["value"];
-      readonly storeEpoch: StoreEpoch | undefined;
-    }
-  | {
-      readonly ok: false;
-      readonly causeCode:
-        | "DOMAIN_COMPASS_PATH_REFUSED"
-        | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
-        | "DOMAIN_COMPASS_WINDOW_INVALID"
-        | "DOMAIN_PRECONDITION_UNMET";
-      readonly record: ReturnType<typeof portalRefusalRecord>;
-    };
 
 const identity = "compass.feed.export";
 const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
@@ -109,104 +68,13 @@ const stateUnavailableRepairText =
 const partialDownloadRepairText =
   "Inspect the failed Attachment IDs and retry compass feed export; --batch-out was not written and already archived files will be skipped as already-present.";
 
-function parseFeedExportInputs(
-  input: RawExportInput,
-  stateFolder: RuleCheck<string>,
-): ParsedExportInput {
-  const folderCheck = checkAttachmentFolder(input["--out-dir"]);
-  if (!folderCheck.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
-      record: portalRefusalRecord(folderCheck.reason, pathRefusedRepairText),
-    };
-  }
-  const batchPathCheck = checkBatchOutputPath(input["--batch-out"]);
-  if (!batchPathCheck.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
-      record: portalRefusalRecord(batchPathCheck.reason, pathRefusedRepairText),
-    };
-  }
-  const batchRelativeToOutDir = relative(
-    folderCheck.value,
-    batchPathCheck.value,
-  );
-  if (
-    batchRelativeToOutDir === "" ||
-    (batchRelativeToOutDir !== ".." &&
-      !batchRelativeToOutDir.startsWith(`..${sep}`) &&
-      !isAbsolute(batchRelativeToOutDir))
-  ) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
-      record: portalRefusalRecord(
-        "Batch output path must not be inside --out-dir.",
-        batchInsideOutDirRepairText,
-      ),
-    };
-  }
-  if (!stateFolder.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-      record: portalRefusalRecord(
-        stateFolder.reason,
-        stateUnavailableRepairText,
-      ),
-    };
-  }
-  const windowCheck = ExportWindow.parse({
-    since: input["--since"],
-    until: input["--until"],
-    lookbackDays: input["--lookback-days"],
-  });
-  if (!windowCheck.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
-      record: portalRefusalRecord(windowCheck.reason, windowInvalidRepairText),
-    };
-  }
-  const subjectCheck = parseExportSubject({
-    record: input["--record"],
-    party: input["--party"],
-  });
-  if (!subjectCheck.ok) {
-    return {
-      ok: false,
-      causeCode: preconditionUnmet,
-      record: portalRefusalRecord(
-        subjectCheck.reason,
-        subjectInvalidRepairText,
-      ),
-    };
-  }
-  const storeEpochCheck =
-    input["--store-epoch"] === undefined
-      ? ({ ok: true, value: undefined } as const)
-      : StoreEpoch.parse(input["--store-epoch"]);
-  if (!storeEpochCheck.ok) {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_WINDOW_INVALID",
-      record: portalRefusalRecord(
-        storeEpochCheck.reason,
-        windowInvalidRepairText,
-      ),
-    };
-  }
-  return {
-    ok: true,
-    outDir: folderCheck.value,
-    batchOut: batchPathCheck.value,
-    window: windowCheck.value,
-    subject: subjectCheck.value,
-    storeEpoch: storeEpochCheck.value,
-  };
-}
+const feedInputRepairs = {
+  pathRefused: pathRefusedRepairText,
+  batchInsideOutDir: batchInsideOutDirRepairText,
+  stateUnavailable: stateUnavailableRepairText,
+  windowInvalid: windowInvalidRepairText,
+  subjectInvalid: subjectInvalidRepairText,
+} as const;
 
 function buildPartialExportFailure(
   summary: FeedDownloadBatch,
@@ -313,7 +181,11 @@ export function buildFeedExportCommand(setup: FeedExportSetup) {
       }),
     ],
     run: async (input, context) => {
-      const parsed = parseFeedExportInputs(input, setup.stateFolder);
+      const parsed = parseExportInputs(
+        input,
+        setup.stateFolder,
+        feedInputRepairs,
+      );
       if (!parsed.ok) {
         return context.result(
           { commandIdentity: identity, causeCode: parsed.causeCode },
