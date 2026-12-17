@@ -14,6 +14,7 @@ import type {
   ProgramsCapability,
 } from "agent-cli-kernel";
 import { contractFor } from "agent-cli-kernel";
+import type { MailAttachmentTarget } from "../src/mail-attachment.ts";
 import { commands } from "../src/commands.ts";
 import {
   ByteLimit,
@@ -130,7 +131,7 @@ describe("buildProgramMailSource attachment and input guards", () => {
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
         key: { kind: "mime", partId: "1" },
-        attachmentId: "att_01",
+        payload: { kind: "remote", attachmentId: "att_01" },
         filename: "doc.pdf",
         contentType: "application/pdf",
         sizeBytes: 18,
@@ -168,7 +169,7 @@ describe("buildProgramMailSource attachment and input guards", () => {
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
         key: { kind: "mime", partId: "1" },
-        attachmentId: "att_missing",
+        payload: { kind: "remote", attachmentId: "att_missing" },
         filename: "doc.pdf",
         contentType: "application/pdf",
         sizeBytes: 18,
@@ -334,10 +335,10 @@ describe("buildProgramMailSource attachment and input guards", () => {
     writeFileSync(outPath, "STALE_BYTES_1234");
     const freshBytes = Buffer.from("FRESH_BYTES_9876", "utf8");
     const seenOutArgs: string[] = [];
-    const target = {
+    const target: MailAttachmentTarget = {
       sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
-      key: { kind: "mime" as const, partId: "1" },
-      attachmentId: "att_01",
+      key: { kind: "mime", partId: "1" },
+      payload: { kind: "remote", attachmentId: "att_01" },
       filename: "report.pdf",
       contentType: "application/pdf",
       sizeBytes: freshBytes.length,

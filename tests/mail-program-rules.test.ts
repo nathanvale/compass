@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   ProgramRequest,
@@ -263,16 +263,17 @@ describe("buildProgramMailSource exit-code and argument rules", () => {
     }
 
     const dashStub = makeStub(() => makeResult(0, "{}"));
-    const dashRes = await buildProgramMailSource({
+    const dashSource = buildProgramMailSource({
       provider,
       environment: baseEnv,
       programs: dashStub.programs,
       gogExecutable,
-    }).downloadAttachment({
+    });
+    const dashRes = await dashSource.downloadAttachment({
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
         key: { kind: "mime", partId: "1" },
-        attachmentId: "--inject",
+        payload: { kind: "remote", attachmentId: "--inject" },
         filename: "doc.pdf",
         contentType: "application/pdf",
         sizeBytes: 16,
@@ -282,6 +283,61 @@ describe("buildProgramMailSource exit-code and argument rules", () => {
       signal: new AbortController().signal,
     });
     expect(dashRes.ok).toBe(false);
+    const emptyIdRes = await dashSource.downloadAttachment({
+      target: {
+        sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
+        key: { kind: "mime", partId: "1" },
+        payload: { kind: "remote", attachmentId: "" },
+        filename: "doc.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 16,
+      },
+      outputPath: join(root, "out.pdf"),
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(emptyIdRes.ok).toBe(false);
     expect(dashStub.requests).toHaveLength(0);
+  });
+
+  test("refuses when downloadStagedAttachment parent directory cannot be fsynced due to symlink", async () => {
+    const root = testFolder("compass-30-gog-dirsync-");
+    tempFolders.push(root);
+    const realOut = join(root, "real-out");
+    const linkOut = join(root, "link-out");
+    mkdirSync(realOut, { recursive: true });
+    symlinkSync(realOut, linkOut);
+    const stub = makeStub((request) => {
+      const targetOut = request.args[request.args.indexOf("--out") + 1] ?? "";
+      writeFileSync(targetOut, "PDF_BYTES");
+      return makeResult(0, JSON.stringify({ bytes: 9, path: targetOut }));
+    });
+    const res = await buildProgramMailSource({
+      provider: {
+        kind: "gog",
+        account: mustParse(MailAddress.parse("parent@example.com")),
+        dkimPolicy: "require-gmail-topmost",
+      },
+      environment: { HOME: root, PATH: join(root, "bin") },
+      programs: stub.programs,
+      gogExecutable: boundaryContract.boundary.path(join(root, "bin", "gog")),
+    }).downloadAttachment({
+      target: {
+        sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
+        key: { kind: "mime", partId: "1" },
+        payload: { kind: "remote", attachmentId: "att_01" },
+        filename: "doc.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 9,
+      },
+      outputPath: join(linkOut, "doc.pdf"),
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.causeCode).toBe("DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE");
+      expect(res.reason).toContain("ELOOP");
+    }
   });
 });

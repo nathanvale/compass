@@ -3,6 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type {
+  MailAttachmentPayload,
   MailMessage,
   MailRefusal,
   MailSource,
@@ -259,6 +260,61 @@ async function resolveFolderAttachmentPath(
   return { ok: true, path: resolvedFile };
 }
 
+async function downloadRemoteFolderAttachment(options: {
+  readonly folderPath: string;
+  readonly sourceMessageId: SourceMessageId;
+  readonly attachmentId: string;
+  readonly outputPath: string;
+  readonly maxBytes: number;
+  readonly signal: AbortSignal;
+}) {
+  const abortMsg = "Mail folder attachment download was aborted.";
+  const resolvedPath = await resolveFolderAttachmentPath(
+    options.folderPath,
+    options.sourceMessageId.value,
+  );
+  if (options.signal.aborted)
+    return folderDownloadFail(folderAborted(abortMsg));
+  if (!resolvedPath.ok)
+    return folderDownloadFail(folderUnavailable(resolvedPath.reason));
+  const readResult = await readBoundedRegularFile(
+    resolvedPath.path,
+    maxEmlBytes,
+    options.signal,
+  );
+  if (!readResult.ok)
+    return folderDownloadFail(
+      readResult.code === "ABORTED"
+        ? folderAborted(readResult.reason)
+        : folderUnavailable(readResult.reason),
+      readResult.code === "ENOENT" ? "per-message-not-found" : "systemic",
+    );
+  const parsed = readFolderMailMessage({
+    sourceMessageId: options.sourceMessageId,
+    rawBytes: readResult.bytes,
+  });
+  if (parsed === null)
+    return folderDownloadFail(
+      folderUnavailable(
+        `Could not parse EML message ${options.sourceMessageId.value}.`,
+      ),
+    );
+  const matchedPart = parsed.partsById.get(options.attachmentId);
+  if (matchedPart === undefined)
+    return folderDownloadFail(
+      folderUnavailable(
+        `Attachment part ${options.attachmentId} was not found.`,
+      ),
+      "per-message-not-found",
+    );
+  return await writeStagedAttachment({
+    outputPath: options.outputPath,
+    bytes: matchedPart.decodedBytes,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+  });
+}
+
 export function buildFolderMailSource(options: {
   readonly provider: FolderProviderConfig;
 }): MailSource {
@@ -341,49 +397,31 @@ export function buildFolderMailSource(options: {
             `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
           ),
         );
-      const resolvedPath = await resolveFolderAttachmentPath(
-        folderPath,
-        target.sourceMessageId.value,
-      );
-      if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
-      if (!resolvedPath.ok)
-        return folderDownloadFail(folderUnavailable(resolvedPath.reason));
-      const readResult = await readBoundedRegularFile(
-        resolvedPath.path,
-        maxEmlBytes,
-        signal,
-      );
-      if (!readResult.ok)
-        return folderDownloadFail(
-          readResult.code === "ABORTED"
-            ? folderAborted(readResult.reason)
-            : folderUnavailable(readResult.reason),
-          readResult.code === "ENOENT" ? "per-message-not-found" : "systemic",
-        );
-      const parsed = readFolderMailMessage({
-        sourceMessageId: target.sourceMessageId,
-        rawBytes: readResult.bytes,
-      });
-      if (parsed === null)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Could not parse EML message ${target.sourceMessageId.value}.`,
-          ),
-        );
-      const matchedPart = parsed.partsById.get(target.attachmentId);
-      if (matchedPart === undefined)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Attachment part ${target.attachmentId} was not found.`,
-          ),
-          "per-message-not-found",
-        );
-      return await writeStagedAttachment({
-        outputPath,
-        bytes: matchedPart.decodedBytes,
-        maxBytes: maxBytes.value,
-        signal,
-      });
+      const payload: MailAttachmentPayload = target.payload;
+      switch (payload.kind) {
+        case "inline": {
+          return await writeStagedAttachment({
+            outputPath,
+            bytes: Buffer.from(payload.encodedData, "base64url"),
+            maxBytes: maxBytes.value,
+            signal,
+          });
+        }
+        case "remote": {
+          return await downloadRemoteFolderAttachment({
+            folderPath,
+            sourceMessageId: target.sourceMessageId,
+            attachmentId: payload.attachmentId,
+            outputPath,
+            maxBytes: maxBytes.value,
+            signal,
+          });
+        }
+        default: {
+          const unhandled: never = payload;
+          return unhandled;
+        }
+      }
     },
   };
 }

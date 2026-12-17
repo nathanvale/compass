@@ -401,7 +401,10 @@ describe("buildProgramMailSource gog v0.48.1 contract", () => {
     const target = msg?.attachments[0];
     expect(target).toBeDefined();
     if (target === undefined) return;
-    expect(target.attachmentId).toBe("");
+    expect(target.payload).toEqual({
+      kind: "inline",
+      encodedData: pdf.toString("base64url"),
+    });
     expect(target.sizeBytes).toBe(pdf.byteLength);
 
     const callsBefore = requests.length;

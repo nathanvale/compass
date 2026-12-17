@@ -422,7 +422,7 @@ export function readFolderMailMessage(options: {
     attachments.push({
       sourceMessageId: options.sourceMessageId,
       key: { kind: "mime", partId: part.partId },
-      attachmentId: part.partId,
+      payload: { kind: "remote", attachmentId: part.partId },
       filename: part.filename,
       contentType: part.contentType,
       sizeBytes: part.decodedBytes.byteLength,

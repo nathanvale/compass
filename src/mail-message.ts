@@ -56,7 +56,7 @@ function collectGogPartAttachment(options: {
       options.attachments.push({
         sourceMessageId: options.sourceMessageId,
         key: { kind: "mime", partId: partId || attachmentId },
-        attachmentId,
+        payload: { kind: "remote", attachmentId },
         filename: filename || partId || attachmentId,
         contentType: options.mimeType || "application/octet-stream",
         sizeBytes: readSafeSize(options.body),
@@ -74,8 +74,7 @@ function collectGogPartAttachment(options: {
     options.attachments.push({
       sourceMessageId: options.sourceMessageId,
       key: { kind: "mime", partId: partId || filename || "inline" },
-      attachmentId: "",
-      inlineData: bodyData,
+      payload: { kind: "inline", encodedData: bodyData },
       filename: filename || partId || "attachment",
       contentType: options.mimeType || "application/octet-stream",
       sizeBytes,

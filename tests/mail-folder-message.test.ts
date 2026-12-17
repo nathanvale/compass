@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ByteLimit, EpochMs, SourceMessageId } from "../src/mail-config.ts";
 import { readFolderMailMessage } from "../src/mail-folder-message.ts";
@@ -265,7 +265,7 @@ describe("readFolderMailMessage MIME edge cases", () => {
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("eml:01-nodate.eml")),
         key: { kind: "mime", partId: "0" },
-        attachmentId: "0",
+        payload: { kind: "remote", attachmentId: "0" },
         filename: "doc.pdf",
         contentType: "application/pdf",
         sizeBytes: 10,
@@ -281,6 +281,56 @@ describe("readFolderMailMessage MIME edge cases", () => {
       );
       expect(downloaded.failureKind).toBe("systemic");
       expect(downloaded.reason.toLowerCase()).toContain("parse");
+    }
+  });
+
+  test("refuses when writeStagedAttachment parent directory cannot be fsynced due to symlink", async () => {
+    const root = createTempFolder("compass-30-eml-dirsync-");
+    const folder = join(root, "inbox");
+    const realOut = join(root, "real-out");
+    const linkOut = join(root, "link-out");
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(realOut, { recursive: true });
+    symlinkSync(realOut, linkOut);
+    const eml = [
+      "From: Compass <compass@compass.email>",
+      "To: parent@example.com",
+      "Subject: Dir fsync",
+      `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
+      "Message-ID: <dirsync@compass.email>",
+      "MIME-Version: 1.0",
+      'Content-Type: multipart/mixed; boundary="b_dirsync"',
+      "",
+      "--b_dirsync",
+      'Content-Type: application/pdf; name="doc.pdf"',
+      'Content-Disposition: attachment; filename="doc.pdf"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      Buffer.from("%PDF-1.4\n%%EOF\n", "utf8").toString("base64"),
+      "--b_dirsync--",
+      "",
+    ].join("\r\n");
+    writeFileSync(join(folder, "01.eml"), eml);
+    const source = makeFolderSource(folder);
+    const win = await source.readWindow({
+      window: defaultWindow,
+      signal: new AbortController().signal,
+    });
+    expect(win.ok).toBe(true);
+    if (!win.ok) return;
+    const target = win.messages[0]?.attachments[0];
+    expect(target).toBeDefined();
+    if (target === undefined) return;
+    const dl = await source.downloadAttachment({
+      target,
+      outputPath: join(linkOut, "out.pdf"),
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(dl.ok).toBe(false);
+    if (!dl.ok) {
+      expect(dl.causeCode).toBe("DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE");
+      expect(dl.reason).toContain("ELOOP");
     }
   });
 });

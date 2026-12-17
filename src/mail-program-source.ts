@@ -4,6 +4,7 @@ import type {
   ProgramsCapability,
 } from "agent-cli-kernel";
 import type {
+  MailAttachmentPayload,
   MailMessage,
   MailMessageRefusal,
   MailRefusal,
@@ -413,47 +414,60 @@ export function buildProgramMailSource(options: {
         return providerDownloadFail(
           `Attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
         );
-      if (target.inlineData !== undefined) {
-        const bytes = Buffer.from(target.inlineData, "base64url");
-        return await writeStagedAttachment({
-          outputPath,
-          bytes,
-          maxBytes: maxBytes.value,
-          signal,
-        });
+      const payload: MailAttachmentPayload = target.payload;
+      switch (payload.kind) {
+        case "inline": {
+          const bytes = Buffer.from(payload.encodedData, "base64url");
+          return await writeStagedAttachment({
+            outputPath,
+            bytes,
+            maxBytes: maxBytes.value,
+            signal,
+          });
+        }
+        case "remote": {
+          if (
+            !checkProgramArg(payload.attachmentId) ||
+            !checkProgramArg(outputPath)
+          )
+            return providerDownloadFail("Invalid attachmentId or outputPath.");
+          return await downloadStagedAttachment({
+            outputPath,
+            maxBytes: maxBytes.value,
+            signal,
+            fetchToPath: async (stagingPath) => {
+              const run = await invoke(
+                "gmail.attachment",
+                [
+                  "gmail",
+                  "attachment",
+                  target.sourceMessageId.value,
+                  payload.attachmentId,
+                  "--out",
+                  stagingPath,
+                ],
+                attachmentTimeoutMilliseconds,
+              );
+              if (!run.ok) return systemicFail(run);
+              if (run.result.exitCode === 5)
+                return {
+                  ...providerFail(
+                    readProgramRefusalText(run.result) ||
+                      "Attachment not found.",
+                  ),
+                  failureKind: "per-message-not-found",
+                };
+              return run.result.exitCode === 0
+                ? { ok: true }
+                : systemicFail(buildProgramRefusal(run.result));
+            },
+          });
+        }
+        default: {
+          const unhandled: never = payload;
+          return unhandled;
+        }
       }
-      if (!checkProgramArg(target.attachmentId) || !checkProgramArg(outputPath))
-        return providerDownloadFail("Invalid attachmentId or outputPath.");
-      return await downloadStagedAttachment({
-        outputPath,
-        maxBytes: maxBytes.value,
-        signal,
-        fetchToPath: async (stagingPath) => {
-          const run = await invoke(
-            "gmail.attachment",
-            [
-              "gmail",
-              "attachment",
-              target.sourceMessageId.value,
-              target.attachmentId,
-              "--out",
-              stagingPath,
-            ],
-            attachmentTimeoutMilliseconds,
-          );
-          if (!run.ok) return systemicFail(run);
-          if (run.result.exitCode === 5)
-            return {
-              ...providerFail(
-                readProgramRefusalText(run.result) || "Attachment not found.",
-              ),
-              failureKind: "per-message-not-found",
-            };
-          return run.result.exitCode === 0
-            ? { ok: true }
-            : systemicFail(buildProgramRefusal(run.result));
-        },
-      });
     },
   };
 }

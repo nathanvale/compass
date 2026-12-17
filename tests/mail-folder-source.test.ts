@@ -195,7 +195,7 @@ describe("buildFolderMailSource edge cases", () => {
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("eml:01.eml")),
         key: { kind: "mime", partId: "4" },
-        attachmentId: "4",
+        payload: { kind: "remote", attachmentId: "4" },
         filename: "permission.pdf",
         contentType: "application/pdf",
         sizeBytes: pdfBytes.length,
@@ -244,7 +244,7 @@ describe("buildFolderMailSource edge cases", () => {
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("eml:01.eml")),
         key: { kind: "mime", partId: "4" },
-        attachmentId: "4",
+        payload: { kind: "remote", attachmentId: "4" },
         filename: "permission.pdf",
         contentType: "application/pdf",
         sizeBytes: pdfBytes.length,
@@ -386,7 +386,10 @@ describe("buildFolderMailSource edge cases", () => {
     expect(readFileSync(existingPath, "utf8")).toBe("KEEP_ME_INTACT");
 
     const missingPartFail = await source.downloadAttachment({
-      target: { ...pdfTarget, attachmentId: "999" },
+      target: {
+        ...pdfTarget,
+        payload: { kind: "remote", attachmentId: "999" },
+      },
       outputPath: existingPath,
       maxBytes: mustParse(ByteLimit.parse(1024)),
       signal: new AbortController().signal,

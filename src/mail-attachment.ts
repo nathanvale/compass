@@ -12,11 +12,14 @@ import type {
 import { ContentFingerprint } from "./mail-config.ts";
 import type { RuleCheck } from "./rules.ts";
 
+export type MailAttachmentPayload =
+  | { readonly kind: "remote"; readonly attachmentId: string }
+  | { readonly kind: "inline"; readonly encodedData: string };
+
 export type MailAttachmentTarget = {
   readonly sourceMessageId: SourceMessageId;
   readonly key: MailAttachmentKey;
-  readonly attachmentId: string;
-  readonly inlineData?: string;
+  readonly payload: MailAttachmentPayload;
   readonly filename: string;
   readonly contentType: string;
   readonly sizeBytes: number;
@@ -196,6 +199,36 @@ const attachmentProviderFail = (
   failureKind: "systemic",
 });
 
+const ignoredDirSyncCodes: ReadonlySet<string> = new Set([
+  "EINVAL",
+  "EBADF",
+  "EISDIR",
+]);
+
+async function syncAttachmentDirectory(
+  dirPath: string,
+): Promise<
+  { readonly ok: true } | { readonly ok: false; readonly reason: string }
+> {
+  const noFollow =
+    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+  let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
+  try {
+    handle = await open(dirPath, fsConstants.O_RDONLY | noFollow);
+    await handle.sync();
+    return { ok: true };
+  } catch (error) {
+    const code = readCauseCode(error);
+    if (ignoredDirSyncCodes.has(code)) return { ok: true };
+    return {
+      ok: false,
+      reason: `Could not sync attachment directory ${dirPath} (${code}).`,
+    };
+  } finally {
+    if (handle !== undefined) await handle.close();
+  }
+}
+
 async function writeTempAttachmentBytes(
   stagingPath: string,
   bytes: Buffer,
@@ -228,6 +261,43 @@ async function writeTempAttachmentBytes(
   }
 }
 
+async function publishStagedAttachment(options: {
+  readonly stagingPath: string;
+  readonly outputPath: string;
+  readonly bytes: number;
+  readonly fingerprint: ContentFingerprint;
+}): Promise<{
+  readonly published: boolean;
+  readonly result: AttachmentDownloadResult;
+}> {
+  try {
+    await rename(options.stagingPath, options.outputPath);
+  } catch (error) {
+    return {
+      published: false,
+      result: attachmentProviderFail(
+        `Could not publish downloaded attachment to ${options.outputPath} (${readCauseCode(error)}).`,
+      ),
+    };
+  }
+  const synced = await syncAttachmentDirectory(dirname(options.outputPath));
+  if (!synced.ok) {
+    return {
+      published: true,
+      result: attachmentProviderFail(synced.reason),
+    };
+  }
+  return {
+    published: true,
+    result: {
+      ok: true,
+      outputPath: options.outputPath,
+      bytes: options.bytes,
+      fingerprint: options.fingerprint,
+    },
+  };
+}
+
 export async function writeStagedAttachment(options: {
   readonly outputPath: string;
   readonly bytes: Buffer;
@@ -258,20 +328,14 @@ export async function writeStagedAttachment(options: {
     if (options.signal.aborted) return attachmentAbortFail();
     const rechecked = await checkAttachmentOutputPath(options.outputPath);
     if (!rechecked.ok) return attachmentProviderFail(rechecked.reason);
-    try {
-      await rename(stagingPath, options.outputPath);
-    } catch (error) {
-      return attachmentProviderFail(
-        `Could not publish downloaded attachment to ${options.outputPath} (${readCauseCode(error)}).`,
-      );
-    }
-    published = true;
-    return {
-      ok: true,
+    const outcome = await publishStagedAttachment({
+      stagingPath,
       outputPath: options.outputPath,
       bytes: options.bytes.byteLength,
       fingerprint: fingerprint.value,
-    };
+    });
+    published = outcome.published;
+    return outcome.result;
   } finally {
     if (!published) {
       try {
@@ -293,34 +357,10 @@ export async function downloadStagedAttachment(options: {
         readonly failureKind: "per-message-not-found" | "systemic";
       })
   >;
-}): Promise<
-  | {
-      readonly ok: true;
-      readonly outputPath: string;
-      readonly bytes: number;
-      readonly fingerprint: ContentFingerprint;
-    }
-  | (MailRefusal & {
-      readonly failureKind: "per-message-not-found" | "systemic";
-    })
-> {
-  const abortFail = (): MailRefusal & { readonly failureKind: "systemic" } => ({
-    ok: false,
-    causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-    reason: "Mail attachment download was aborted.",
-    failureKind: "systemic",
-  });
-  const providerFail = (
-    reason: string,
-  ): MailRefusal & { readonly failureKind: "systemic" } => ({
-    ok: false,
-    causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-    reason,
-    failureKind: "systemic",
-  });
+}): Promise<AttachmentDownloadResult> {
   const safeOut = await checkAttachmentOutputPath(options.outputPath);
-  if (options.signal.aborted) return abortFail();
-  if (!safeOut.ok) return providerFail(safeOut.reason);
+  if (options.signal.aborted) return attachmentAbortFail();
+  if (!safeOut.ok) return attachmentProviderFail(safeOut.reason);
   const stagingPath = join(
     dirname(options.outputPath),
     `.compass-attachment-${randomUUID()}.tmp`,
@@ -328,7 +368,7 @@ export async function downloadStagedAttachment(options: {
   let published = false;
   try {
     const fetched = await options.fetchToPath(stagingPath);
-    if (options.signal.aborted) return abortFail();
+    if (options.signal.aborted) return attachmentAbortFail();
     if (!fetched.ok) return fetched;
     const verified = await readAttachmentContentFingerprint({
       outputPath: stagingPath,
@@ -343,23 +383,17 @@ export async function downloadStagedAttachment(options: {
             reason: verified.reason,
             failureKind: "systemic",
           }
-        : providerFail(verified.reason);
+        : attachmentProviderFail(verified.reason);
     }
-    if (options.signal.aborted) return abortFail();
-    try {
-      await rename(stagingPath, options.outputPath);
-    } catch (error) {
-      return providerFail(
-        `Could not publish downloaded attachment to ${options.outputPath} (${readCauseCode(error)}).`,
-      );
-    }
-    published = true;
-    return {
-      ok: true,
+    if (options.signal.aborted) return attachmentAbortFail();
+    const outcome = await publishStagedAttachment({
+      stagingPath,
       outputPath: options.outputPath,
       bytes: verified.bytes,
       fingerprint: verified.fingerprint,
-    };
+    });
+    published = outcome.published;
+    return outcome.result;
   } finally {
     if (!published) {
       try {

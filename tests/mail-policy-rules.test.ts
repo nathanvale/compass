@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import type { MailMessage } from "../src/mail-attachment.ts";
+import type {
+  MailAttachmentTarget,
+  MailMessage,
+} from "../src/mail-attachment.ts";
 import type { MailConfig } from "../src/mail-config.ts";
 import {
   EpochMs,
@@ -305,10 +308,10 @@ describe("applyMailPolicy DKIM and stub classification rules", () => {
     const sharedMessageId = mustParse(
       MailMessageId.parse("<dup-window@me1-mail01.in.jdlf.com.au>"),
     );
-    const sharedAttachment = {
+    const sharedAttachment: MailAttachmentTarget = {
       sourceMessageId: mustParse(SourceMessageId.parse("src-1")),
-      key: { kind: "mime", partId: "2" } as const,
-      attachmentId: "att-1",
+      key: { kind: "mime", partId: "2" },
+      payload: { kind: "remote", attachmentId: "att-1" },
       filename: "form.pdf",
       contentType: "application/pdf",
       sizeBytes: 128,
