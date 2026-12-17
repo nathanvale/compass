@@ -15,7 +15,7 @@ import {
   writeStagedAttachment,
 } from "./attachment.ts";
 import { readCauseCode, readRuleRecord } from "../portal/rules.ts";
-import type { MailAddress, MailConfig } from "./rules.ts";
+import type { MailAddress, MailConfig, SchoolDomain } from "./rules.ts";
 import { SourceMessageId } from "./rules.ts";
 import { readMailDataBytes, readMailDataSize } from "./text.ts";
 import { readProgramMailMessage } from "./message.ts";
@@ -24,6 +24,7 @@ import {
   buildMailRefusal,
   buildProgramCauseRefusal,
   buildProgramRefusal,
+  buildMailWindowText,
   checkMailProgramJson,
   checkProgramArg,
   checkProgramOutput,
@@ -306,12 +307,14 @@ const providerDownloadFail = (reason: string): SystemicRefusal =>
 
 export function buildProgramMailSource(options: {
   readonly provider: GogProviderConfig;
+  readonly directSchoolDomains?: readonly SchoolDomain[];
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly programs: ProgramsCapability;
   readonly gogExecutable: ParsedPath | null;
   readonly maxSearchPages?: number;
 }): MailSource {
   const maxPages = options.maxSearchPages ?? defaultMaxSearchPages;
+  const directSchoolDomains = options.directSchoolDomains ?? [];
   const programEnv = buildMailProgramEnvironment(options.environment);
 
   const invoke: GogInvoke = async (
@@ -368,7 +371,11 @@ export function buildProgramMailSource(options: {
       const parsed = readProgramJson(run.result.stdout);
       if (parsed === undefined)
         return providerFail("gog auth doctor returned invalid JSON.");
-      const doctorError = checkMailProgramJson(parsed);
+      const doctorError = checkMailProgramJson(
+        parsed,
+        options.provider.account.value,
+        options.provider.client,
+      );
       if (doctorError !== null)
         return buildMailRefusal(
           "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED",
@@ -388,7 +395,11 @@ export function buildProgramMailSource(options: {
       const before = EpochSeconds.fromMsCeil(
         window.untilMs.value + paddingMilliseconds,
       );
-      const query = `after:${after.toString()} before:${before.toString()}`;
+      const query = buildMailWindowText(
+        directSchoolDomains,
+        after.toString(),
+        before.toString(),
+      );
       const searched = await searchPagedMessageIds({
         invoke,
         query,
