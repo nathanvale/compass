@@ -31,12 +31,23 @@ const pathOptionManifest: Readonly<Record<string, PathOptionManifestEntry>> = {
     format: "plain-text",
     reason: "Reads a raw Session cookie string from a local path.",
   },
+  "capture add :: --file": {
+    kind: "non-json",
+    format: "document",
+    reason:
+      "Reads a locally saved PDF, DOCX, PNG, JPEG, TXT, or MD document for Capture staging.",
+  },
   "feed export :: --batch-out": {
     kind: "json",
     reason:
       "Writes an agent-wiki-core BatchV1 JSON document atomically to a local path.",
   },
   "mail export :: --batch-out": {
+    kind: "json",
+    reason:
+      "Writes an agent-wiki-core BatchV1 JSON document atomically to a local path.",
+  },
+  "capture export :: --batch-out": {
     kind: "json",
     reason:
       "Writes an agent-wiki-core BatchV1 JSON document atomically to a local path.",
@@ -140,7 +151,7 @@ describe("CLI docs and input-option manifest conformance", () => {
         !(command.route[0]?.startsWith("-") ?? false),
     );
     const readmeText = readFileSync(readmeLocation, "utf8");
-    expect(mountedCommands.length).toBe(13);
+    expect(mountedCommands.length).toBe(16);
     expect(checkReadmeRoutes(readmeText, mountedCommands)).toEqual([]);
   });
 
@@ -164,6 +175,7 @@ describe("CLI docs and input-option manifest conformance", () => {
     const stripped = readmeText.replaceAll("--batch-out", "");
     const missing = checkReadmeRoutes(stripped, discovered);
     expect(missing).toEqual([
+      'README.md does not document file option "--batch-out" for route "capture export".',
       'README.md does not document file option "--batch-out" for route "feed export".',
       'README.md does not document file option "--batch-out" for route "mail export".',
     ]);
@@ -214,11 +226,15 @@ describe("CLI docs and input-option manifest conformance", () => {
         : { "session import :: --file": sessionImportEntry },
     );
     expect(unclassified).toEqual([
+      "Unclassified file option: capture add :: --file",
+      "Unclassified file option: capture export :: --batch-out",
       "Unclassified file option: feed export :: --batch-out",
       "Unclassified file option: mail export :: --batch-out",
       "Unclassified file option: session import :: --file",
     ]);
     expect(outputMissing).toEqual([
+      "Unclassified file option: capture add :: --file",
+      "Unclassified file option: capture export :: --batch-out",
       "Unclassified file option: feed export :: --batch-out",
       "Unclassified file option: mail export :: --batch-out",
     ]);

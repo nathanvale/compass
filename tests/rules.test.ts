@@ -217,7 +217,9 @@ describe("opaque boundary types", () => {
         "Missing config. Repair: Inline repair.",
         "Create portal.json.",
       ),
-    ).toBe("Missing config. Repair: Inline repair.");
+    ).toBe(
+      "Missing config. Repair: Inline repair.\nRepair: Create portal.json.",
+    );
     expect(
       portalRefusalRecord("Missing config.", "Repair: Create portal.json.")
         .message,

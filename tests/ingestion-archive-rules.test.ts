@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   mkdirSync,
@@ -11,7 +12,13 @@ import { join } from "node:path";
 import { buildFeedLocator } from "../src/feed-export.ts";
 import { buildIngestionArchive } from "../src/ingestion-archive.ts";
 import {
+  readArchiveFingerprint,
+  readArchiveJson,
+  storeArchivePayload,
+} from "../src/ingestion-archive-store.ts";
+import {
   ByteLimit,
+  ContentFingerprint,
   MailMessageId,
   PortalStubId,
   SchoolId,
@@ -300,5 +307,33 @@ describe("IngestionArchive validation hardening", () => {
       },
     });
     expect(tamperedStage.ok, JSON.stringify(tamperedStage)).toBe(false);
+  });
+
+  test("storeArchivePayload, readArchiveFingerprint, and readArchiveJson reject FIFOs without blocking", async () => {
+    const root = createTempFolder("compass-33-fifo-");
+    const outDir = join(root, "archive");
+    const fifoPath = join(root, "staged.fifo");
+    const mkfifo = spawnSync("mkfifo", [fifoPath], { encoding: "utf8" });
+    expect(mkfifo.status).toBe(0);
+
+    const jsonResult = await readArchiveJson(fifoPath, 1024);
+    expect(jsonResult.kind).toBe("error");
+
+    const fpResult = await readArchiveFingerprint(fifoPath, 1024);
+    expect(fpResult.ok).toBe(false);
+
+    const dummyFingerprint = mustParse(
+      ContentFingerprint.parse("a".repeat(64)),
+    );
+    const storeResult = await storeArchivePayload({
+      outDir,
+      stagingPath: fifoPath,
+      expectedBytes: 16,
+      fingerprint: dummyFingerprint,
+    });
+    expect(storeResult.ok).toBe(false);
+    if (!storeResult.ok) {
+      expect(storeResult.reason).toContain("not a regular file");
+    }
   });
 });

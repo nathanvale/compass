@@ -34,12 +34,21 @@ export const feedIngestionDeclarations: IngestionDeclarations = {
         versions: [1],
       },
     },
+    "compass-capture": {
+      channels: ["capture"],
+      countName: { one: "capture", many: "captures" },
+      locator: {
+        identity: "content",
+        versions: [1],
+      },
+    },
   },
   kinds: {
     "feed-item": { text: false },
     attachment: { text: false },
     "mail-item": { text: false },
     "mail-attachment": { text: false },
+    "captured-item": { text: false },
   },
 };
 
@@ -69,7 +78,7 @@ function parseNonNegativeInteger(
   return fail(`${label} must be a non-negative safe integer.`);
 }
 
-class IsoTimestamp {
+export class IsoTimestamp {
   readonly #iso: string;
   readonly value: string;
   readonly epochMs: number;
@@ -395,6 +404,7 @@ function appendFeedItemEntries(
 }
 
 export function buildCompassBatch(input: {
+  readonly source?: "compass" | "compass-capture";
   readonly items: readonly IngestedItemV1[];
   readonly window: ExportWindow;
   readonly subject: ExportSubject;
@@ -403,7 +413,7 @@ export function buildCompassBatch(input: {
 }): RuleCheck<BatchV1> {
   const candidate = {
     version: 1,
-    source: "compass",
+    source: input.source ?? "compass",
     window: {
       from: input.window.effectiveSince.value,
       through: input.window.until.value,

@@ -1,5 +1,4 @@
 import {
-  limitArchiveText,
   readArchiveJson,
   writeArchiveJson,
 } from "./ingestion-archive-store.ts";
@@ -10,13 +9,22 @@ import type {
   SchoolId,
   SourceMessageId,
 } from "./mail-config.ts";
-import { ContentFingerprint } from "./mail-config.ts";
 import { redactedMailText } from "./mail-policy.ts";
 import type { FeedItemId, RuleCheck } from "./rules.ts";
 import { readRuleRecord } from "./rules.ts";
 
 export const maxArchiveJsonBytes = 10 * 1024 * 1024;
 const maxDeadLetterTextLength = 300;
+
+function limitArchiveText(input: string, maxCodeUnits: number): string {
+  if (input.length <= maxCodeUnits) return input;
+  let result = "";
+  for (const character of input) {
+    if (result.length + character.length > maxCodeUnits) break;
+    result += character;
+  }
+  return result;
+}
 
 export type MailItemSnapshotRecord = {
   readonly version: 1;
@@ -51,9 +59,11 @@ type PortalStubStateWire =
       readonly fingerprint: string;
       readonly resolvedAt: string;
       readonly locator: string;
+      readonly contentType?: string;
+      readonly sizeBytes?: number;
     };
 
-type PortalStubRecord =
+export type PortalStubEntry =
   | {
       readonly stubId: string;
       readonly kind: "news-stub";
@@ -136,8 +146,9 @@ function parseDeadLetterEntry(raw: unknown): DeadLetterEntry | null {
     typeof subject !== "string" ||
     typeof occurred !== "string" ||
     typeof recordedAt !== "string"
-  )
+  ) {
     return null;
+  }
   return {
     key,
     code,
@@ -158,14 +169,30 @@ function parsePortalStubState(raw: unknown): PortalStubStateWire | null {
   const fingerprint = readRuleRecord(raw, "fingerprint");
   const resolvedAt = readRuleRecord(raw, "resolvedAt");
   const locator = readRuleRecord(raw, "locator");
+  const contentType = readRuleRecord(raw, "contentType");
+  const sizeBytes = readRuleRecord(raw, "sizeBytes");
   if (
     typeof fingerprint !== "string" ||
     typeof resolvedAt !== "string" ||
     typeof locator !== "string"
-  ) {
+  )
     return null;
-  }
-  return { status: "resolved", fingerprint, resolvedAt, locator };
+  if (contentType !== undefined && typeof contentType !== "string") return null;
+  if (
+    sizeBytes !== undefined &&
+    (typeof sizeBytes !== "number" ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 0)
+  )
+    return null;
+  return {
+    status: "resolved",
+    fingerprint,
+    resolvedAt,
+    locator,
+    ...(contentType === undefined ? {} : { contentType }),
+    ...(sizeBytes === undefined ? {} : { sizeBytes }),
+  };
 }
 
 function parseNewsStubWire(
@@ -176,7 +203,7 @@ function parseNewsStubWire(
     readonly mailMessageId: string;
     readonly state: PortalStubStateWire;
   },
-): PortalStubRecord | null {
+): PortalStubEntry | null {
   const feedItemId = readRuleRecord(raw, "feedItemId");
   const feedLocator = readRuleRecord(raw, "feedLocator");
   const title = readRuleRecord(raw, "title");
@@ -207,7 +234,7 @@ function parseDownloadStubWire(
     readonly mailMessageId: string;
     readonly state: PortalStubStateWire;
   },
-): PortalStubRecord | null {
+): PortalStubEntry | null {
   const downloadUuid = readRuleRecord(raw, "downloadUuid");
   const name = readRuleRecord(raw, "name");
   const parentMailLocator = readRuleRecord(raw, "parentMailLocator");
@@ -227,7 +254,7 @@ function parseDownloadStubWire(
   };
 }
 
-function parsePortalStubWire(raw: unknown): PortalStubRecord | null {
+function parsePortalStubWire(raw: unknown): PortalStubEntry | null {
   const stubId = readRuleRecord(raw, "stubId");
   const kind = readRuleRecord(raw, "kind");
   const occurred = readRuleRecord(raw, "occurred");
@@ -243,8 +270,7 @@ function parsePortalStubWire(raw: unknown): PortalStubRecord | null {
   }
   const common = { stubId, occurred, mailMessageId, state };
   if (kind === "news-stub") return parseNewsStubWire(raw, common);
-  if (kind === "portal-download") return parseDownloadStubWire(raw, common);
-  return null;
+  return kind === "portal-download" ? parseDownloadStubWire(raw, common) : null;
 }
 
 async function readArchiveIndexList<T>(
@@ -298,7 +324,7 @@ export async function readDeadLetters(
 
 export async function readPortalStubs(
   stubsPath: string,
-): Promise<RuleCheck<readonly PortalStubRecord[]>> {
+): Promise<RuleCheck<readonly PortalStubEntry[]>> {
   return readArchiveIndexList(
     stubsPath,
     "portal-stubs",
@@ -319,9 +345,7 @@ export type DeadLetterArchiveInput = {
   readonly occurred: string;
 };
 
-function buildPortalStubRecord(
-  input: PortalStubArchiveInput,
-): PortalStubRecord {
+function buildPortalStubRecord(input: PortalStubArchiveInput): PortalStubEntry {
   switch (input.kind) {
     case "news-stub":
       return {
@@ -355,10 +379,10 @@ function buildPortalStubRecord(
 
 export async function writePortalStubs(options: {
   readonly outDir: string;
-  readonly existingStubs: readonly PortalStubRecord[];
+  readonly existingStubs: readonly PortalStubEntry[];
   readonly incomingStubs: readonly PortalStubArchiveInput[];
 }): Promise<RuleCheck<{ readonly count: number; readonly wrote: boolean }>> {
-  const stubMap = new Map<string, PortalStubRecord>(
+  const stubMap = new Map<string, PortalStubEntry>(
     options.existingStubs.map((stub) => [stub.stubId, stub]),
   );
   for (const incoming of options.incomingStubs) {
@@ -437,51 +461,5 @@ export async function writeDeadLetters(options: {
   return {
     ok: true,
     value: { deadLetterCount: dlqMap.size, newDeadLetterCount },
-  };
-}
-
-export function parseAttachmentSnapshot(
-  raw: unknown,
-  mailMessageId: MailMessageId,
-  key: MailAttachmentKey,
-  snapshotPath: string,
-): RuleCheck<{
-  readonly fingerprint: ContentFingerprint;
-  readonly sizeBytes: number;
-  readonly contentType: string;
-  readonly name: string;
-}> {
-  const keyRaw = readRuleRecord(raw, "attachmentKey");
-  const keyOk =
-    readRuleRecord(keyRaw, "kind") === key.kind &&
-    (key.kind === "mime"
-      ? readRuleRecord(keyRaw, "partId") === key.partId
-      : readRuleRecord(keyRaw, "downloadUuid") === key.downloadUuid);
-  const fingerprint = ContentFingerprint.parse(
-    readRuleRecord(raw, "fingerprint"),
-  );
-  const sizeBytes = readRuleRecord(raw, "sizeBytes");
-  const contentType = readRuleRecord(raw, "contentType");
-  const name = readRuleRecord(raw, "name");
-  if (
-    readRuleRecord(raw, "version") !== 1 ||
-    readRuleRecord(raw, "kind") !== "mail-attachment" ||
-    readRuleRecord(raw, "mailMessageId") !== mailMessageId.value ||
-    !keyOk ||
-    !fingerprint.ok ||
-    typeof sizeBytes !== "number" ||
-    !Number.isSafeInteger(sizeBytes) ||
-    sizeBytes < 0 ||
-    typeof contentType !== "string" ||
-    typeof name !== "string"
-  ) {
-    return {
-      ok: false,
-      reason: `Archive attachment snapshot at ${snapshotPath} is corrupt or mismatched. Repair: inspect or remove the corrupt snapshot and rerun.`,
-    };
-  }
-  return {
-    ok: true,
-    value: { fingerprint: fingerprint.value, sizeBytes, contentType, name },
   };
 }

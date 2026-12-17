@@ -76,6 +76,7 @@ Read-only commands write zero files to disk and acquire zero state locks:
 - `bun run start -- status` reports that the command-line tool runs.
 - `bun run start -- mail status` checks local Mail config (`mail.json`) and read-only Mail source readiness without requiring `portal.json` or mutating the mailbox.
 - `bun run start -- mail dead-letter --out-dir <dir>` lists sanitized Dead letter entries from the local Ingestion archive without mutating disk.
+- `bun run start -- capture stubs --out-dir <dir>` lists open Portal stubs (or all stubs with `--all`) from the local Ingestion archive without mutating disk or requiring `portal.json` or `mail.json`.
 - `bun run start -- pending` lists unfinished changing operations recorded in local state.
 - `bun run start -- session status` checks local Portal configuration and Keychain Session validity without printing secrets.
 - `bun run start -- feed list` lists recent Feed items (default `--limit 10`, plus optional `--since <iso>` and `--until <iso>` for a half-open `[since, until)` Window). Default human output prints titles, timestamps, text excerpts, and attachment counts; pass `--json` for raw HTML, priority, read state, and versioned `compass:v1:` Source locators.
@@ -88,7 +89,9 @@ Changing commands record operations through the kernel state add-on:
 - `bun run start -- attachment download` downloads one Attachment atomically and idempotently by `--attachment-id`, validated `--path` under `/Services/FileDownload/`, and `--out-dir`.
 - `bun run start -- feed download` downloads all Attachments for matched Feed items (default `--limit 10`, plus optional `--since <iso>` and `--until <iso>`) sequentially into `<out-dir>/<feedItemId>/<attachmentId>-<safe-name>`, skipping files already present and reporting any partial failures.
 - `bun run start -- feed export` pages a `[effectiveSince, until)` Window (with `--lookback-days` 0 to 30, default 7), archives linked Attachments into `--out-dir`, and atomically writes an `agent-wiki-core` `BatchV1` JSON file to `--batch-out` for either `--record <id>` or `--party <pk1_...>` (with optional `--store-epoch`), omitting `text` and using `opaqueCode` Source locators.
-- `bun run start -- mail export` reads a `[effectiveSince, until)` Window from the configured Mail source, applies Mail policy, archives Mail items, Mail attachments (via Claim Check), Portal stubs, and Dead letters into `--out-dir`, and atomically writes an `agent-wiki-core` `BatchV1` JSON file to `--batch-out` last for either `--record <id>` or `--party <pk1_...>` (with optional `--store-epoch`).
+- `bun run start -- mail export` reads a `[effectiveSince, until)` Window from the configured Mail source, applies Mail policy, archives Mail items, Mail attachments (via Claim Check), Portal stubs, and Dead letters into `--out-dir`, merges resolved Portal stubs (`channel: "mail"`), and atomically writes an `agent-wiki-core` `BatchV1` JSON file to `--batch-out` last for either `--record <id>` or `--party <pk1_...>` (with optional `--store-epoch`).
+- `bun run start -- capture add --file <path>` verifies a locally saved `.pdf`, `.docx`, `.png`, `.jpg`, `.jpeg`, `.txt`, or `.md` document (up to 50 MiB, refusing `.har`/`.html`/`.mhtml`/`.webarchive` and disguised text) and stages it into `--out-dir` in publish-last order to resolve `--stub-id <id>` or record a standalone Captured item (`--title <title> --occurred <iso>`) without writing a `BatchV1` file.
+- `bun run start -- capture export` exports standalone Captured items staged under `--out-dir` in `[effectiveSince, until)` and atomically writes a `source: "compass-capture"` `agent-wiki-core` `BatchV1` JSON file to `--batch-out` for either `--record <id>` or `--party <pk1_...>` (with optional `--store-epoch`).
 
 ## Public boundary
 
@@ -99,7 +102,7 @@ Keep your real Portal origin, Credential map, and Session cookies outside this r
 These files define the application, its vocabulary, and its agent setup:
 
 - `src/cli.ts` wires runtime dependencies and calls `buildCli` and `runProcess`.
-- `src/commands.ts` registers all 13 commands, declares `installedAddons`, and builds the contract with `contractFor`.
+- `src/commands.ts` registers all 16 commands, declares `installedAddons`, and builds the contract with `contractFor`.
 - `src/cli-help.ts` builds grouped `--help` metadata and curated `agentStart` commands.
 - `GLOSSARY.md` defines the canonical domain terms enforced by `bun run check:names`.
 - `CODING_STANDARDS.md` holds the repository coding standards and gate rules.
