@@ -19,6 +19,7 @@ export function buildMailSource(options: {
     case "gog":
       return buildProgramMailSource({
         provider,
+        directSchoolDomains: options.config.directSchoolDomains,
         environment: options.environment,
         programs: options.programs,
         gogExecutable: options.gogExecutable,

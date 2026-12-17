@@ -1,7 +1,10 @@
 import type { ProgramResult } from "agent-cli-kernel";
 import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { MailRefusal, MailRefusalCode } from "./attachment.ts";
+import type { SchoolDomain } from "./rules.ts";
 import { readRuleRecord } from "../portal/rules.ts";
+
+const compassRelaySender = "compass@compass.email";
 
 const controlCharacterPattern = /\p{Cc}/u;
 const credentialErrorPattern =
@@ -113,19 +116,123 @@ export const checkProgramArg = (value: string): boolean =>
   !value.startsWith("-") &&
   !controlCharacterPattern.test(value);
 
-export function checkMailProgramJson(parsed: unknown): string | null {
+export function buildMailWindowText(
+  directSchoolDomains: readonly SchoolDomain[],
+  afterSeconds: string,
+  beforeSeconds: string,
+): string {
+  const clauses = [`from:${compassRelaySender}`];
+  const seen = new Set<string>([compassRelaySender]);
+  for (const domain of directSchoolDomains) {
+    if (seen.has(domain.value)) continue;
+    seen.add(domain.value);
+    clauses.push(`from:${domain.value}`);
+  }
+  const senderClause =
+    clauses.length === 1 ? (clauses[0] ?? "") : `(${clauses.join(" OR ")})`;
+  return `${senderClause} after:${afterSeconds} before:${beforeSeconds}`;
+}
+
+type DoctorScanState = {
+  sawTargetCredential: boolean;
+  sawAnyRefresh: boolean;
+  sawTargetRefresh: boolean;
+  sawUnrelatedScopedError: boolean;
+};
+
+function inspectScopedDoctorEntry(
+  name: string,
+  entryStatus: string,
+  matchesTarget: boolean,
+  onTarget: () => void,
+  state: DoctorScanState,
+): string | null {
+  if (!matchesTarget) {
+    if (entryStatus === "error") state.sawUnrelatedScopedError = true;
+    return null;
+  }
+  onTarget();
+  return entryStatus === "error"
+    ? `gog auth doctor reported failing ${name}.`
+    : null;
+}
+
+function inspectDoctorEntry(
+  entry: unknown,
+  targetCredential: string,
+  targetRefresh: string | null,
+  state: DoctorScanState,
+): string | null {
+  const entryName = readRuleRecord(entry, "name");
+  const entryStatus = readRuleRecord(entry, "status");
+  if (typeof entryStatus !== "string")
+    return "gog auth doctor reported a malformed check entry.";
+  const name = typeof entryName === "string" ? entryName : "";
+  if (name.startsWith("credentials.")) {
+    return inspectScopedDoctorEntry(
+      name,
+      entryStatus,
+      name === targetCredential,
+      () => {
+        state.sawTargetCredential = true;
+      },
+      state,
+    );
+  }
+  if (name.startsWith("refresh.")) {
+    state.sawAnyRefresh = true;
+    return inspectScopedDoctorEntry(
+      name,
+      entryStatus,
+      targetRefresh !== null && name.toLowerCase() === targetRefresh,
+      () => {
+        state.sawTargetRefresh = true;
+      },
+      state,
+    );
+  }
+  return entryStatus === "error"
+    ? "gog auth doctor reported a failing check."
+    : null;
+}
+
+export function checkMailProgramJson(
+  parsed: unknown,
+  account?: string,
+  client?: string,
+): string | null {
   const status = readRuleRecord(parsed, "status");
-  if (status !== "ok")
-    return `gog auth doctor reported status ${String(status)}.`;
+  if (typeof status !== "string")
+    return "gog auth doctor reported a malformed status.";
   const checks = readRuleRecord(parsed, "checks");
   if (!Array.isArray(checks))
     return "gog auth doctor response is missing a checks array.";
+  const clientName = client ?? "default";
+  const targetCredential = `credentials.${clientName}`;
+  const targetRefresh =
+    account === undefined
+      ? null
+      : `refresh.${clientName}.${account.toLowerCase()}`;
+  const state: DoctorScanState = {
+    sawTargetCredential: false,
+    sawAnyRefresh: false,
+    sawTargetRefresh: false,
+    sawUnrelatedScopedError: false,
+  };
   for (const entry of checks) {
-    const entryStatus = readRuleRecord(entry, "status");
-    if (typeof entryStatus !== "string")
-      return "gog auth doctor reported a malformed check entry.";
-    if (entryStatus === "error")
-      return "gog auth doctor reported a failing check.";
+    const failure = inspectDoctorEntry(
+      entry,
+      targetCredential,
+      targetRefresh,
+      state,
+    );
+    if (failure !== null) return failure;
   }
-  return null;
+  if (status === "ok") return null;
+  const targetReady =
+    state.sawTargetCredential &&
+    (!state.sawAnyRefresh || state.sawTargetRefresh);
+  return targetReady && state.sawUnrelatedScopedError
+    ? null
+    : `gog auth doctor reported status ${status}.`;
 }
