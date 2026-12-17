@@ -1,11 +1,12 @@
 import { join } from "node:path";
 import type { CapturePayload } from "./capture-payload.ts";
-import type { IsoTimestamp } from "./feed-export.ts";
-import { buildFeedLocator } from "./feed-export.ts";
-import type {
-  MailAttachmentSnapshotRecord,
-  PortalStubEntry,
-} from "./ingestion-archive-records.ts";
+import { IsoTimestamp } from "./feed-export.ts";
+import {
+  buildStubTarget,
+  checkArchiveBlob,
+  checkCapturePreWrite,
+  checkResolvedStubState,
+} from "./ingestion-archive-check.ts";
 import {
   maxArchiveJsonBytes,
   readPortalStubs,
@@ -19,31 +20,8 @@ import {
 import type { CaptureSnapshotRecord } from "./ingestion-archive-window.ts";
 import { parseCaptureSnapshot } from "./ingestion-archive-window.ts";
 import type { ContentFingerprint, PortalStubId } from "./mail-config.ts";
-import { MailMessageId } from "./mail-config.ts";
-import {
-  buildCaptureLocator,
-  buildMailAttachmentLocator,
-  buildMailAttachmentSnapshotId,
-} from "./mail-locator.ts";
-import { redactedMailText } from "./mail-policy.ts";
+import { buildCaptureLocator } from "./mail-locator.ts";
 import type { RuleCheck } from "./rules.ts";
-import { FeedItemId } from "./rules.ts";
-
-type FeedCaptureSnapshotRecord = {
-  readonly version: 1;
-  readonly kind: "feed-item";
-  readonly locator: string;
-  readonly feedItemId: number;
-  readonly stubId: string;
-  readonly mailMessageId: string;
-  readonly schoolId: string;
-  readonly title: string;
-  readonly occurred: string;
-  readonly contentType: string;
-  readonly sizeBytes: number;
-  readonly fingerprint: string;
-  readonly recordedAt: string;
-};
 
 export type StageCaptureInput =
   | {
@@ -59,6 +37,27 @@ export type StageCaptureInput =
       readonly payload: CapturePayload;
       readonly recordedAt: string;
     };
+
+type StageCaptureBlobResult = RuleCheck<{
+  readonly blobPath: string;
+  readonly written: boolean;
+}>;
+
+type StageCaptureCommitResult = RuleCheck<{
+  readonly snapshotPath: string;
+  readonly stubsPath: string | null;
+}>;
+
+export type StageCaptureActions = {
+  readonly writeBlob: (
+    operation: () => Promise<StageCaptureBlobResult>,
+  ) => Promise<StageCaptureBlobResult>;
+  readonly skipBlob: (reason: string) => Promise<void>;
+  readonly commitArchive: (
+    operation: () => Promise<StageCaptureCommitResult>,
+  ) => Promise<StageCaptureCommitResult>;
+  readonly skipCommit: (reason: string) => Promise<void>;
+};
 
 type StageCaptureOutcome = {
   readonly status: "staged" | "already-present";
@@ -88,99 +87,22 @@ export type StageCaptureResult =
       readonly wroteAny: boolean;
     };
 
-type PreparedStubTarget = {
-  readonly locator: string;
-  readonly relativeSegments: readonly string[];
-  readonly fileName: string;
-  readonly title: string;
-  readonly snapshotPayload:
-    | FeedCaptureSnapshotRecord
-    | MailAttachmentSnapshotRecord;
-};
-
-function prepareStubTarget(
-  stub: PortalStubEntry,
-  payload: CapturePayload,
-  recordedAt: string,
-): RuleCheck<PreparedStubTarget> {
-  if (stub.kind === "news-stub") {
-    const feedId = FeedItemId.parse(stub.feedItemId);
-    if (!feedId.ok) {
-      return {
-        ok: false,
-        reason: `Portal stub "${stub.stubId}" has invalid feedItemId: ${feedId.reason}`,
-      };
-    }
-    const locator = buildFeedLocator(feedId.value);
-    const snapshotPayload: FeedCaptureSnapshotRecord = {
-      version: 1,
-      kind: "feed-item",
-      locator,
-      feedItemId: feedId.value.value,
-      stubId: stub.stubId,
-      mailMessageId: stub.mailMessageId,
-      schoolId: stub.schoolId,
-      title: stub.title,
-      occurred: stub.occurred,
-      contentType: payload.contentType,
-      sizeBytes: payload.sizeBytes,
-      fingerprint: payload.fingerprint.value,
-      recordedAt,
-    };
-    return {
-      ok: true,
-      value: {
-        locator,
-        relativeSegments: ["snapshots", "feed"],
-        fileName: `${String(feedId.value.value)}.json`,
-        title: stub.title,
-        snapshotPayload,
-      },
-    };
-  }
-  const mailMessageId = MailMessageId.parse(stub.mailMessageId);
-  if (!mailMessageId.ok) {
-    return {
-      ok: false,
-      reason: `Portal stub "${stub.stubId}" has invalid mailMessageId: ${mailMessageId.reason}`,
-    };
-  }
-  const key = {
-    kind: "portal-download" as const,
-    downloadUuid: stub.downloadUuid.toLowerCase(),
-  };
-  const locator = buildMailAttachmentLocator(mailMessageId.value, key);
-  const snapshotPayload: MailAttachmentSnapshotRecord = {
-    version: 1,
-    kind: "mail-attachment",
-    locator,
-    parentLocator: stub.parentMailLocator,
-    mailMessageId: mailMessageId.value.value,
-    attachmentKey: key,
-    name: redactedMailText(stub.name),
-    contentType: payload.contentType,
-    sizeBytes: payload.sizeBytes,
-    fingerprint: payload.fingerprint.value,
-    occurred: stub.occurred,
-  };
-  return {
-    ok: true,
-    value: {
-      locator,
-      relativeSegments: ["snapshots", "mail-attachment"],
-      fileName: `${buildMailAttachmentSnapshotId(mailMessageId.value, key)}.json`,
-      title: stub.name,
-      snapshotPayload,
-    },
-  };
+function archiveFailure(reason: string, wroteAny = false): StageCaptureResult {
+  return { ok: false, kind: "archive-error", reason, wroteAny };
 }
 
-async function commitBlobAndSnapshot(options: {
+function conflictFailure(reason: string): StageCaptureResult {
+  return { ok: false, kind: "conflict", reason };
+}
+
+async function runBlobAndCommit(options: {
   readonly outDir: string;
   readonly payload: CapturePayload;
   readonly relativeSegments: readonly string[];
   readonly fileName: string;
   readonly snapshotPayload: unknown;
+  readonly stubsPayload: unknown;
+  readonly hooks: StageCaptureActions | undefined;
 }): Promise<
   | {
       readonly ok: true;
@@ -195,12 +117,16 @@ async function commitBlobAndSnapshot(options: {
       readonly wroteAny: boolean;
     }
 > {
-  const committedBlob = await storeArchivePayload({
-    outDir: options.outDir,
-    stagingPath: options.payload.path,
-    expectedBytes: options.payload.sizeBytes,
-    fingerprint: options.payload.fingerprint,
-  });
+  const runBlob = (): Promise<StageCaptureBlobResult> =>
+    storeArchivePayload({
+      outDir: options.outDir,
+      stagingPath: options.payload.path,
+      expectedBytes: options.payload.sizeBytes,
+      fingerprint: options.payload.fingerprint,
+    });
+  const committedBlob = options.hooks
+    ? await options.hooks.writeBlob(runBlob)
+    : await runBlob();
   if (!committedBlob.ok) {
     return {
       ok: false,
@@ -209,40 +135,61 @@ async function commitBlobAndSnapshot(options: {
       wroteAny: false,
     };
   }
-  const writtenSnapshot = await writeArchiveJson({
-    outDir: options.outDir,
-    relativeSegments: options.relativeSegments,
-    fileName: options.fileName,
-    payload: options.snapshotPayload,
-    maxBytes: maxArchiveJsonBytes,
-  });
-  if (!writtenSnapshot.ok) {
+
+  const runCommit = async (): Promise<StageCaptureCommitResult> => {
+    const writtenSnapshot = await writeArchiveJson({
+      outDir: options.outDir,
+      relativeSegments: options.relativeSegments,
+      fileName: options.fileName,
+      payload: options.snapshotPayload,
+      maxBytes: maxArchiveJsonBytes,
+    });
+    if (!writtenSnapshot.ok) return writtenSnapshot;
+    if (options.stubsPayload === null) {
+      return {
+        ok: true,
+        value: { snapshotPath: writtenSnapshot.value, stubsPath: null },
+      };
+    }
+    const writtenStubs = await writeArchiveJson({
+      outDir: options.outDir,
+      relativeSegments: [],
+      fileName: "portal-stubs.json",
+      payload: options.stubsPayload,
+      maxBytes: maxArchiveJsonBytes,
+    });
+    if (!writtenStubs.ok) return writtenStubs;
+    return {
+      ok: true,
+      value: {
+        snapshotPath: writtenSnapshot.value,
+        stubsPath: writtenStubs.value,
+      },
+    };
+  };
+  const committedArchive = options.hooks
+    ? await options.hooks.commitArchive(runCommit)
+    : await runCommit();
+  if (!committedArchive.ok) {
     return {
       ok: false,
       kind: "archive-error",
-      reason: writtenSnapshot.reason,
-      wroteAny: committedBlob.value.written,
+      reason: committedArchive.reason,
+      wroteAny: true,
     };
   }
   return {
     ok: true,
     blobPath: committedBlob.value.blobPath,
     wroteBlob: committedBlob.value.written,
-    snapshotPath: writtenSnapshot.value,
+    snapshotPath: committedArchive.value.snapshotPath,
   };
-}
-
-function archiveFailure(reason: string, wroteAny = false): StageCaptureResult {
-  return { ok: false, kind: "archive-error", reason, wroteAny };
-}
-
-function conflictFailure(reason: string): StageCaptureResult {
-  return { ok: false, kind: "conflict", reason };
 }
 
 async function stageStubResolution(
   outDir: string,
   input: Extract<StageCaptureInput, { readonly kind: "resolve-stub" }>,
+  hooks: StageCaptureActions | undefined,
 ): Promise<StageCaptureResult> {
   const rootCheck = await checkArchiveFolderPath(outDir, []);
   if (rootCheck.kind === "error") return archiveFailure(rootCheck.reason);
@@ -251,9 +198,8 @@ async function stageStubResolution(
       `Portal stub "${input.stubId.value}" was not found because portal-stubs.json does not exist in ${outDir}.`,
     );
   }
-  const loadedStubs = await readPortalStubs(
-    join(rootCheck.path, "portal-stubs.json"),
-  );
+  const stubsPath = join(rootCheck.path, "portal-stubs.json");
+  const loadedStubs = await readPortalStubs(stubsPath);
   if (!loadedStubs.ok) return archiveFailure(loadedStubs.reason);
   const stubIndex = loadedStubs.value.findIndex(
     (entry) => entry.stubId === input.stubId.value,
@@ -264,26 +210,32 @@ async function stageStubResolution(
       `Portal stub "${input.stubId.value}" was not found in portal-stubs.json.`,
     );
   }
-  const prepared = prepareStubTarget(existing, input.payload, input.recordedAt);
+  const prepared = buildStubTarget(existing, input.payload, input.recordedAt);
   if (!prepared.ok) return archiveFailure(prepared.reason);
   const { locator, relativeSegments, fileName, title, snapshotPayload } =
     prepared.value;
-  const blobPath = join(
-    rootCheck.path,
-    "blobs",
-    "sha256",
-    input.payload.fingerprint.value,
-  );
-  const snapshotPath = join(rootCheck.path, ...relativeSegments, fileName);
 
   if (existing.state.status === "resolved") {
     if (existing.state.fingerprint !== input.payload.fingerprint.value) {
-      return {
-        ok: false,
-        kind: "conflict",
-        reason: `Portal stub "${existing.stubId}" is already resolved with ContentFingerprint ${existing.state.fingerprint}; refusing mismatched payload ${input.payload.fingerprint.value}.`,
-      };
+      return conflictFailure(
+        `Portal stub "${existing.stubId}" is already resolved with ContentFingerprint ${existing.state.fingerprint}; refusing mismatched payload ${input.payload.fingerprint.value}.`,
+      );
     }
+    const expectedSizeBytes =
+      existing.state.sizeBytes ?? input.payload.sizeBytes;
+    const verified = await checkResolvedStubState({
+      outDir,
+      stubId: existing.stubId,
+      expectedSizeBytes,
+      fingerprint: input.payload.fingerprint,
+      relativeSegments,
+      fileName,
+    });
+    if (!verified.ok) return archiveFailure(verified.reason);
+    await hooks?.skipBlob("Capture payload CAS blob is already present.");
+    await hooks?.skipCommit(
+      "Capture snapshot and Portal stub state are already present.",
+    );
     return {
       ok: true,
       value: {
@@ -292,9 +244,9 @@ async function stageStubResolution(
         locator,
         fingerprint: input.payload.fingerprint,
         contentType: existing.state.contentType ?? input.payload.contentType,
-        sizeBytes: existing.state.sizeBytes ?? input.payload.sizeBytes,
-        blobPath,
-        snapshotPath,
+        sizeBytes: expectedSizeBytes,
+        blobPath: verified.value.blobPath,
+        snapshotPath: verified.value.snapshotPath,
         title,
         occurred: existing.occurred,
         stubId: existing.stubId,
@@ -306,15 +258,6 @@ async function stageStubResolution(
     };
   }
 
-  const committed = await commitBlobAndSnapshot({
-    outDir,
-    payload: input.payload,
-    relativeSegments,
-    fileName,
-    snapshotPayload,
-  });
-  if (!committed.ok) return committed;
-
   const resolvedState = {
     status: "resolved" as const,
     fingerprint: input.payload.fingerprint.value,
@@ -323,24 +266,33 @@ async function stageStubResolution(
     sizeBytes: input.payload.sizeBytes,
     resolvedAt: input.recordedAt,
   };
-  const updatedStubs = loadedStubs.value.map((entry, index) =>
-    index === stubIndex ? { ...entry, state: resolvedState } : entry,
-  );
-  const writtenStubs = await writeArchiveJson({
+  const stubsPayload = {
+    version: 1,
+    stubs: loadedStubs.value.map((entry, index) =>
+      index === stubIndex ? { ...entry, state: resolvedState } : entry,
+    ),
+  };
+  const preWrite = await checkCapturePreWrite({
     outDir,
-    relativeSegments: [],
-    fileName: "portal-stubs.json",
-    payload: { version: 1, stubs: updatedStubs },
-    maxBytes: maxArchiveJsonBytes,
+    fingerprint: input.payload.fingerprint,
+    relativeSegments,
+    fileName,
+    snapshotPayload,
+    stubsPath,
+    stubsPayload,
   });
-  if (!writtenStubs.ok) {
-    return {
-      ok: false,
-      kind: "archive-error",
-      reason: writtenStubs.reason,
-      wroteAny: true,
-    };
-  }
+  if (!preWrite.ok) return archiveFailure(preWrite.reason);
+
+  const committed = await runBlobAndCommit({
+    outDir,
+    payload: input.payload,
+    relativeSegments,
+    fileName,
+    snapshotPayload,
+    stubsPayload,
+    hooks,
+  });
+  if (!committed.ok) return committed;
 
   return {
     ok: true,
@@ -364,79 +316,83 @@ async function stageStubResolution(
   };
 }
 
+async function checkExistingStandaloneCapture(options: {
+  readonly outDir: string;
+  readonly locator: string;
+  readonly existingPath: string;
+  readonly input: Extract<StageCaptureInput, { readonly kind: "standalone" }>;
+  readonly hooks: StageCaptureActions | undefined;
+}): Promise<StageCaptureResult | null> {
+  const loaded = await readArchiveJson(
+    options.existingPath,
+    maxArchiveJsonBytes,
+  );
+  if (loaded.kind === "missing") return null;
+  if (loaded.kind === "error") return archiveFailure(loaded.reason);
+  const parsed = parseCaptureSnapshot(loaded.value, options.existingPath);
+  if (!parsed.ok) return archiveFailure(parsed.reason);
+  const parsedOccurred = IsoTimestamp.parse(parsed.value.occurred);
+  const sameInstant =
+    parsedOccurred.ok &&
+    parsedOccurred.value.epochMs === options.input.occurred.epochMs;
+  if (parsed.value.title !== options.input.title || !sameInstant) {
+    return conflictFailure(
+      `Captured item for ContentFingerprint ${options.input.payload.fingerprint.value} already exists with title "${parsed.value.title}" and occurred "${parsed.value.occurred}"; refusing conflicting metadata.`,
+    );
+  }
+  const blobCheck = await checkArchiveBlob(
+    options.outDir,
+    options.input.payload.fingerprint,
+    parsed.value.sizeBytes,
+    `existing Captured item ${options.locator}`,
+  );
+  if (!blobCheck.ok) return archiveFailure(blobCheck.reason);
+  await options.hooks?.skipBlob("Capture payload CAS blob is already present.");
+  await options.hooks?.skipCommit("Capture snapshot is already present.");
+  return {
+    ok: true,
+    value: {
+      status: "already-present",
+      mode: "standalone",
+      locator: options.locator,
+      fingerprint: options.input.payload.fingerprint,
+      contentType: parsed.value.contentType,
+      sizeBytes: parsed.value.sizeBytes,
+      blobPath: blobCheck.value,
+      snapshotPath: options.existingPath,
+      title: parsed.value.title,
+      occurred: parsed.value.occurred,
+      wroteBlob: false,
+      wroteSnapshot: false,
+      wroteStubs: false,
+    },
+  };
+}
+
 async function stageStandaloneCapture(
   outDir: string,
   input: Extract<StageCaptureInput, { readonly kind: "standalone" }>,
+  hooks: StageCaptureActions | undefined,
 ): Promise<StageCaptureResult> {
   const locator = buildCaptureLocator(input.payload.fingerprint);
   const fileName = `${input.payload.fingerprint.value}.json`;
-  const captureDirCheck = await checkArchiveFolderPath(outDir, [
-    "snapshots",
-    "capture",
-  ]);
+  const relativeSegments = ["snapshots", "capture"] as const;
+  const captureDirCheck = await checkArchiveFolderPath(
+    outDir,
+    relativeSegments,
+  );
   if (captureDirCheck.kind === "error") {
-    return {
-      ok: false,
-      kind: "archive-error",
-      reason: captureDirCheck.reason,
-      wroteAny: false,
-    };
+    return archiveFailure(captureDirCheck.reason);
   }
   if (captureDirCheck.kind === "ok") {
-    const existingPath = join(captureDirCheck.path, fileName);
-    const loaded = await readArchiveJson(existingPath, maxArchiveJsonBytes);
-    if (loaded.kind === "error") {
-      return {
-        ok: false,
-        kind: "archive-error",
-        reason: loaded.reason,
-        wroteAny: false,
-      };
-    }
-    if (loaded.kind === "found") {
-      const parsed = parseCaptureSnapshot(loaded.value, existingPath);
-      if (!parsed.ok) {
-        return {
-          ok: false,
-          kind: "archive-error",
-          reason: parsed.reason,
-          wroteAny: false,
-        };
-      }
-      if (
-        parsed.value.title === input.title &&
-        parsed.value.occurred === input.occurred.value
-      ) {
-        return {
-          ok: true,
-          value: {
-            status: "already-present",
-            mode: "standalone",
-            locator,
-            fingerprint: input.payload.fingerprint,
-            contentType: parsed.value.contentType,
-            sizeBytes: parsed.value.sizeBytes,
-            blobPath: join(
-              outDir,
-              "blobs",
-              "sha256",
-              input.payload.fingerprint.value,
-            ),
-            snapshotPath: existingPath,
-            title: parsed.value.title,
-            occurred: parsed.value.occurred,
-            wroteBlob: false,
-            wroteSnapshot: false,
-            wroteStubs: false,
-          },
-        };
-      }
-      return {
-        ok: false,
-        kind: "conflict",
-        reason: `Captured item for ContentFingerprint ${input.payload.fingerprint.value} already exists with title "${parsed.value.title}" and occurred "${parsed.value.occurred}"; refusing conflicting metadata.`,
-      };
-    }
+    const existingResult = await checkExistingStandaloneCapture({
+      outDir,
+      locator,
+      existingPath: join(captureDirCheck.path, fileName),
+      input,
+      hooks,
+    });
+    if (existingResult !== null) return existingResult;
   }
 
   const snapshot: CaptureSnapshotRecord = {
@@ -450,12 +406,25 @@ async function stageStandaloneCapture(
     fingerprint: input.payload.fingerprint.value,
     recordedAt: input.recordedAt,
   };
-  const committed = await commitBlobAndSnapshot({
+  const preWrite = await checkCapturePreWrite({
     outDir,
-    payload: input.payload,
-    relativeSegments: ["snapshots", "capture"],
+    fingerprint: input.payload.fingerprint,
+    relativeSegments,
     fileName,
     snapshotPayload: snapshot,
+    stubsPath: null,
+    stubsPayload: null,
+  });
+  if (!preWrite.ok) return archiveFailure(preWrite.reason);
+
+  const committed = await runBlobAndCommit({
+    outDir,
+    payload: input.payload,
+    relativeSegments,
+    fileName,
+    snapshotPayload: snapshot,
+    stubsPayload: null,
+    hooks,
   });
   if (!committed.ok) return committed;
 
@@ -482,9 +451,10 @@ async function stageStandaloneCapture(
 export async function stageArchiveCapture(
   outDir: string,
   input: StageCaptureInput,
+  hooks?: StageCaptureActions,
 ): Promise<StageCaptureResult> {
   if (input.kind === "resolve-stub") {
-    return stageStubResolution(outDir, input);
+    return stageStubResolution(outDir, input, hooks);
   }
-  return stageStandaloneCapture(outDir, input);
+  return stageStandaloneCapture(outDir, input, hooks);
 }

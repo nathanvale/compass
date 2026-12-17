@@ -1,7 +1,14 @@
 import type { commonCauses } from "agent-cli-kernel";
-import { changing, station } from "agent-cli-kernel";
+import { changing } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
 import { checkAttachmentFolder } from "./attachment-path.ts";
+import {
+  buildCaptureAddRules,
+  captureAddCompleted,
+  captureAddIdentity,
+  captureAddOptions,
+  captureAddRepairs,
+} from "./capture-add-rules.ts";
 import { maxCaptureBytes, readCapturePayload } from "./capture-payload.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
 import type { IsoTimestamp } from "./feed-export.ts";
@@ -11,13 +18,9 @@ import { checkArchivePath } from "./ingestion-archive-store.ts";
 import type { PortalStubId } from "./mail-config.ts";
 import { ByteLimit } from "./mail-config.ts";
 import {
-  buildArchiveStateRules,
   formatPortalRefusalText,
   noActionRequest,
-  portalActionStep,
-  portalRefusalMap,
   portalRefusalRecord,
-  portalRuleWords,
   portalStateRefusal,
 } from "./portal-refusal.ts";
 import type { RuleCheck } from "./rules.ts";
@@ -34,6 +37,7 @@ type CaptureAddSetup = {
   readonly stateFolder: RuleCheck<string>;
   readonly clock: () => number;
   readonly state: ReturnType<typeof stateAddon>;
+  readonly buildArchive?: typeof buildIngestionArchive;
   readonly parseRequest: (input: {
     readonly "--stub-id"?: string | undefined;
     readonly "--title"?: string | undefined;
@@ -41,124 +45,15 @@ type CaptureAddSetup = {
   }) => RuleCheck<CaptureAddRequest>;
 };
 
-const completed = "SUCCESS_COMPLETED" satisfies keyof typeof commonCauses;
-const captureAddIdentity = "compass.capture.add";
+const captureAddUnchanged =
+  "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 
-const captureAddRepairs = {
-  path: "Pass a valid non-symlink Ingestion archive directory to --out-dir.",
-  refused:
-    "Pass either --stub-id <id> OR both --title <title> and --occurred <iso> with a regular non-symlink .pdf, .docx, .png, .jpg, .jpeg, .txt, or .md document up to 50 MiB.",
-  conflict:
-    "Run compass capture stubs --out-dir <dir> --all to inspect existing Portal stubs and staged metadata before retrying.",
-  held: "Wait for the active Ingestion archive operation to finish, then retry compass capture add.",
-  stateUnavailable:
-    "Check the local state and Ingestion archive folder permissions and disk space, then retry.",
-  partialUnknown:
-    "Run compass pending and inspect the Ingestion archive before retrying compass capture add.",
-} as const;
-
-const stringSlot = (maxLength: number) =>
-  ({
-    kind: "string",
-    minLength: 1,
-    maxLength,
-    choices: null,
-    pattern: null,
-  }) as const;
-
-function buildCaptureAddStations() {
-  const identity = captureAddIdentity;
-  return [
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: completed,
-      trigger:
-        "Capture payload was verified and staged into the Ingestion archive in publish-last order without writing a BatchV1 file.",
-      repairAction: null,
-      guidance: { next: { kind: "done" } },
-      independentObservable: `${identity}:completed`,
-    }),
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: "DOMAIN_COMPASS_CAPTURE_REFUSED",
-      trigger:
-        "The capture flags were invalid or the payload failed extension, symlink, size, magic-byte, or text-content checks.",
-      repairAction: captureAddRepairs.refused,
-      guidance: {
-        next: { kind: "instruction", text: captureAddRepairs.refused },
-      },
-      independentObservable: `${identity}:capture-refused`,
-    }),
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: "DOMAIN_COMPASS_CAPTURE_CONFLICT",
-      trigger:
-        "The --stub-id was not found, the stub is already resolved with a different ContentFingerprint, or a standalone capture already exists with conflicting metadata.",
-      repairAction: captureAddRepairs.conflict,
-      guidance: {
-        handoff: {
-          owner: "human",
-          reason:
-            "Capture staging conflicted with existing Portal stub or standalone Captured item metadata.",
-          inspect: [
-            {
-              kind: "instruction",
-              text: captureAddRepairs.conflict,
-            },
-          ],
-        },
-      },
-      independentObservable: `${identity}:capture-conflict`,
-    }),
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
-      trigger: "The --out-dir path is invalid or a symlink.",
-      repairAction: captureAddRepairs.path,
-      guidance: {
-        next: { kind: "instruction", text: captureAddRepairs.path },
-      },
-      independentObservable: `${identity}:path-refused`,
-    }),
-    ...buildArchiveStateRules({
-      identity,
-      heldRepair: captureAddRepairs.held,
-      stateUnavailableTrigger:
-        "The local state journal or Ingestion archive failed before staging completed.",
-      stateUnavailableReason:
-        "The local state journal or Ingestion archive could not be prepared.",
-      stateUnavailableRepair: captureAddRepairs.stateUnavailable,
-    }),
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
-      trigger:
-        "Staging into the Ingestion archive failed after partial writes or could not be confirmed on disk.",
-      repairAction: captureAddRepairs.partialUnknown,
-      guidance: {
-        handoff: {
-          owner: "human",
-          reason: "Capture staging did not confirm all archive writes on disk.",
-          inspect: [portalActionStep],
-        },
-      },
-      independentObservable: `${identity}:partial-unknown`,
-    }),
-  ] as const;
-}
-
-function classifyStagedResult(
-  staged: StageCaptureResult | null,
-  transactionState: string,
-  outDir: string,
-):
+type ClassifiedStagedResult =
   | {
       readonly ok: true;
+      readonly causeCode:
+        | typeof captureAddCompleted
+        | typeof captureAddUnchanged;
       readonly message: string;
       readonly data: Readonly<Record<string, string | number>>;
     }
@@ -167,62 +62,91 @@ function classifyStagedResult(
       readonly causeCode:
         | "DOMAIN_COMPASS_CAPTURE_CONFLICT"
         | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
+        | "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT"
         | "DOMAIN_COMPASS_PARTIAL_DOWNLOAD";
-      readonly message: string;
-      readonly includeTransaction: boolean;
-    } {
-  if (staged === null) {
+      readonly reason: string;
+      readonly repair: string;
+    };
+
+function buildStagedSuccessData(
+  staged: Extract<StageCaptureResult, { readonly ok: true }>["value"],
+): Readonly<Record<string, string | number>> {
+  return {
+    status: staged.status,
+    mode: staged.mode,
+    locator: staged.locator,
+    fingerprint: staged.fingerprint.value,
+    contentType: staged.contentType,
+    sizeBytes: staged.sizeBytes,
+    title: staged.title,
+    occurred: staged.occurred,
+    ...(staged.stubId === undefined ? {} : { stubId: staged.stubId }),
+    ...(staged.stubKind === undefined ? {} : { stubKind: staged.stubKind }),
+  };
+}
+
+function classifyStagedResult(
+  staged: StageCaptureResult | null,
+  transactionState: string,
+  outDir: string,
+): ClassifiedStagedResult {
+  const failureReason =
+    staged === null
+      ? "Capture staging did not produce a result."
+      : staged.ok
+        ? "Capture staging completion could not be confirmed on disk."
+        : staged.reason;
+
+  if (transactionState === "partially-completed") {
     return {
       ok: false,
-      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-      message: formatPortalRefusalText(
-        "Capture staging did not produce a result.",
-        captureAddRepairs.stateUnavailable,
-      ),
-      includeTransaction: false,
+      causeCode: "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT",
+      reason: failureReason,
+      repair: captureAddRepairs.partialUnknown,
     };
   }
-  if (!staged.ok) {
-    if (staged.kind === "conflict") {
-      return {
-        ok: false,
-        causeCode: "DOMAIN_COMPASS_CAPTURE_CONFLICT",
-        message: formatPortalRefusalText(
-          staged.reason,
-          captureAddRepairs.conflict,
-        ),
-        includeTransaction: false,
-      };
-    }
-    return staged.wroteAny
-      ? {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
-          message: formatPortalRefusalText(
-            staged.reason,
-            captureAddRepairs.partialUnknown,
-          ),
-          includeTransaction: true,
-        }
-      : {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-          message: formatPortalRefusalText(
-            staged.reason,
-            captureAddRepairs.stateUnavailable,
-          ),
-          includeTransaction: false,
-        };
-  }
-  if (transactionState !== "completed") {
+  if (transactionState === "unknown") {
     return {
       ok: false,
       causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
-      message: formatPortalRefusalText(
-        "Capture staging completion could not be confirmed on disk.",
-        captureAddRepairs.partialUnknown,
-      ),
-      includeTransaction: true,
+      reason: failureReason,
+      repair: captureAddRepairs.partialUnknown,
+    };
+  }
+  if (transactionState === "unchanged") {
+    if (
+      staged !== null &&
+      staged.ok &&
+      staged.value.status === "already-present"
+    ) {
+      return {
+        ok: true,
+        causeCode: captureAddUnchanged,
+        message: `Capture payload is already staged (${staged.value.locator}) in ${outDir}.`,
+        data: buildStagedSuccessData(staged.value),
+      };
+    }
+    if (staged !== null && !staged.ok && staged.kind === "conflict") {
+      return {
+        ok: false,
+        causeCode: "DOMAIN_COMPASS_CAPTURE_CONFLICT",
+        reason: staged.reason,
+        repair: captureAddRepairs.conflict,
+      };
+    }
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      reason: failureReason,
+      repair: captureAddRepairs.stateUnavailable,
+    };
+  }
+  if (staged === null || !staged.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
+      reason: failureReason,
+      repair: captureAddRepairs.partialUnknown,
     };
   }
   const summaryVerb =
@@ -231,74 +155,14 @@ function classifyStagedResult(
       : "Staged Capture payload";
   return {
     ok: true,
+    causeCode: captureAddCompleted,
     message: `${summaryVerb} (${staged.value.locator}) in ${outDir}.`,
-    data: {
-      status: staged.value.status,
-      mode: staged.value.mode,
-      locator: staged.value.locator,
-      fingerprint: staged.value.fingerprint.value,
-      contentType: staged.value.contentType,
-      sizeBytes: staged.value.sizeBytes,
-      title: staged.value.title,
-      occurred: staged.value.occurred,
-      ...(staged.value.stubId === undefined
-        ? {}
-        : { stubId: staged.value.stubId }),
-      ...(staged.value.stubKind === undefined
-        ? {}
-        : { stubKind: staged.value.stubKind }),
-    },
+    data: buildStagedSuccessData(staged.value),
   };
 }
 
-function captureAddOption<
-  const Name extends string,
-  const Required extends boolean,
->(name: Name, summary: string, required: Required, maxLength: number) {
-  return {
-    name,
-    aliases: [],
-    summary,
-    required,
-    repeatable: false,
-    value: stringSlot(maxLength),
-  } as const;
-}
-
-const captureAddOptions = [
-  captureAddOption(
-    "--file",
-    "Local document path to verify and stage (.pdf, .docx, .png, .jpg, .jpeg, .txt, or .md).",
-    true,
-    2048,
-  ),
-  captureAddOption(
-    "--out-dir",
-    "Unified Ingestion archive root directory.",
-    true,
-    2048,
-  ),
-  captureAddOption(
-    "--stub-id",
-    "Portal stub ID to resolve from portal-stubs.json (mutually exclusive with --title and --occurred).",
-    false,
-    256,
-  ),
-  captureAddOption(
-    "--title",
-    "Title for a standalone Captured item (requires --occurred; mutually exclusive with --stub-id).",
-    false,
-    512,
-  ),
-  captureAddOption(
-    "--occurred",
-    "ISO-8601 occurrence timestamp for a standalone Captured item (requires --title; mutually exclusive with --stub-id).",
-    false,
-    64,
-  ),
-] as const;
-
 export function buildCaptureAddCommand(setup: CaptureAddSetup) {
+  const createArchive = setup.buildArchive ?? buildIngestionArchive;
   return changing({
     identity: captureAddIdentity,
     route: ["capture", "add"],
@@ -315,7 +179,7 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
     ifNoResult: setup.state.descriptor.ifNoResult,
     heldLockCause: "DOMAIN_COMPASS_HELD",
     unresolvedCaseCause: "DOMAIN_COMPASS_UNRESOLVED",
-    stations: buildCaptureAddStations(),
+    stations: buildCaptureAddRules(),
     run: async (input, context) => {
       const request = setup.parseRequest(input);
       if (!request.ok) {
@@ -370,7 +234,7 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
         );
       }
 
-      const archive = buildIngestionArchive({ outDir: folderCheck.value });
+      const archive = createArchive({ outDir: folderCheck.value });
       const recordedAt = new Date(setup.clock()).toISOString();
       const stageBox: { current: StageCaptureResult | null } = {
         current: null,
@@ -408,19 +272,30 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
                   payload: payloadCheck.value,
                   recordedAt,
                 },
+            {
+              writeBlob: (operation) =>
+                transaction.record("archive.blob.write", operation, (result) =>
+                  result.ok
+                    ? checkArchivePath(result.value.blobPath)
+                    : Promise.resolve(false),
+                ),
+              skipBlob: (reason) =>
+                transaction.notNeeded({ effect: "archive.blob.write", reason }),
+              commitArchive: (operation) =>
+                transaction.record(
+                  "archive.commit",
+                  operation,
+                  async (result) =>
+                    result.ok &&
+                    (await checkArchivePath(result.value.snapshotPath)) &&
+                    (result.value.stubsPath === null ||
+                      (await checkArchivePath(result.value.stubsPath))),
+                ),
+              skipCommit: (reason) =>
+                transaction.notNeeded({ effect: "archive.commit", reason }),
+            },
           );
           stageBox.current = staged;
-          if (!staged.ok) return;
-          await transaction.record(
-            "archive.blob.write",
-            () => Promise.resolve(staged.value.blobPath),
-            (blobPath) => checkArchivePath(blobPath),
-          );
-          await transaction.record(
-            "archive.commit",
-            () => Promise.resolve(staged.value.snapshotPath),
-            (snapshotPath) => checkArchivePath(snapshotPath),
-          );
         },
       );
 
@@ -445,22 +320,38 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
         folderCheck.value,
       );
       if (!classified.ok) {
+        if (
+          classified.causeCode === "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT" ||
+          classified.causeCode === "DOMAIN_COMPASS_PARTIAL_DOWNLOAD"
+        ) {
+          return context.result(
+            {
+              commandIdentity: captureAddIdentity,
+              causeCode: classified.causeCode,
+            },
+            {
+              message: formatPortalRefusalText(
+                classified.reason,
+                classified.repair,
+              ),
+              data: null,
+              transaction: outcome.proof,
+            },
+          );
+        }
         return context.result(
           {
             commandIdentity: captureAddIdentity,
             causeCode: classified.causeCode,
           },
-          classified.includeTransaction
-            ? {
-                message: classified.message,
-                data: null,
-                transaction: outcome.proof,
-              }
-            : portalRefusalRecord(classified.message, ""),
+          portalRefusalRecord(classified.reason, classified.repair),
         );
       }
       return context.result(
-        { commandIdentity: captureAddIdentity, causeCode: completed },
+        {
+          commandIdentity: captureAddIdentity,
+          causeCode: classified.causeCode,
+        },
         {
           message: classified.message,
           data: classified.data,

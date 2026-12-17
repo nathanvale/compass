@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -289,5 +290,38 @@ describe("readCapturePayload (AC-08)", () => {
     });
     expect(aborted.ok).toBe(false);
     if (!aborted.ok) expect(aborted.reason).toContain("cancelled");
+
+    const fifoPath = join(root, "pipe.pdf");
+    const mkfifo = spawnSync("mkfifo", [fifoPath], { encoding: "utf8" });
+    expect(mkfifo.status).toBe(0);
+    const fifoResult = await readCapturePayload({ path: fifoPath });
+    expect(fifoResult.ok).toBe(false);
+    if (!fifoResult.ok) expect(fifoResult.reason).toContain("regular document");
+
+    const multiChunkPath = join(root, "large.txt");
+    writeFileSync(multiChunkPath, "safe line\n".repeat(40_000));
+    const midController = new AbortController();
+    let readsObserved = 0;
+    const midSignal = new Proxy(midController.signal, {
+      get(target, prop) {
+        if (prop === "aborted") {
+          readsObserved += 1;
+          if (readsObserved >= 3) {
+            midController.abort();
+            return true;
+          }
+          return false;
+        }
+        const value: unknown = Reflect.get(target, prop);
+        return value;
+      },
+    });
+    const midAborted = await readCapturePayload({
+      path: multiChunkPath,
+      signal: midSignal,
+    });
+    expect(midAborted.ok).toBe(false);
+    expect(readsObserved).toBeGreaterThanOrEqual(3);
+    if (!midAborted.ok) expect(midAborted.reason).toContain("cancelled");
   });
 });

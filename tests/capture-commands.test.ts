@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { checkBatch, opaqueCode } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
 import { feedIngestionDeclarations } from "../src/feed-export.ts";
-import { buildCaptureLocator } from "../src/mail-locator.ts";
 import { readRuleRecord } from "../src/rules.ts";
 import {
   runMailEnvelope,
@@ -388,6 +387,5 @@ describe("Capture standalone staging and Capture export (AC-09)", () => {
     expect(truncated.exitCode, JSON.stringify(truncated.result)).toBe(3);
     expect(truncated.result.causeCode).toBe("DOMAIN_COMPASS_WINDOW_TRUNCATED");
     expect(existsSync(join(root, "truncated.json"))).toBe(false);
-    expect(buildCaptureLocator).toBeDefined();
   });
 });

@@ -27,6 +27,7 @@ type CaptureCommandsSetup = {
   readonly clock: () => number;
   readonly state: ReturnType<typeof stateAddon>;
   readonly maxBatchItems?: number;
+  readonly buildArchive?: typeof buildIngestionArchive;
 };
 
 const unchanged = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
@@ -247,6 +248,9 @@ export function buildCaptureCommands(setup: CaptureCommandsSetup) {
     clock: setup.clock,
     state: setup.state,
     parseRequest: parseCaptureAddRequest,
+    ...(setup.buildArchive === undefined
+      ? {}
+      : { buildArchive: setup.buildArchive }),
   });
 
   const captureExport = buildCaptureExportCommand({

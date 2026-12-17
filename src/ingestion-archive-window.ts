@@ -1,6 +1,10 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { IsoTimestamp } from "./feed-export.ts";
+import {
+  checkArchiveBlob,
+  checkResolvedStubArchive,
+} from "./ingestion-archive-check.ts";
 import type { PortalStubEntry } from "./ingestion-archive-records.ts";
 import {
   maxArchiveJsonBytes,
@@ -156,6 +160,21 @@ export async function listArchiveStubs(
   };
 }
 
+async function resolveArchiveBlobsDir(
+  outDir: string,
+  label: string,
+): Promise<RuleCheck<string>> {
+  const blobsCheck = await checkArchiveFolderPath(outDir, ["blobs", "sha256"]);
+  if (blobsCheck.kind === "ok") return { ok: true, value: blobsCheck.path };
+  return {
+    ok: false,
+    reason:
+      blobsCheck.kind === "error"
+        ? blobsCheck.reason
+        : `CAS blobs directory blobs/sha256 is missing for ${label}.`,
+  };
+}
+
 export async function listArchiveResolvedStubs(
   outDir: string,
   window: { readonly effectiveSinceMs: number; readonly untilMs: number },
@@ -163,10 +182,30 @@ export async function listArchiveResolvedStubs(
   const loaded = await loadArchivePortalStubs(outDir);
   if (!loaded.ok) return loaded;
   const items: ResolvedStubExportItem[] = [];
+  let blobsDir: string | null = null;
   for (const stub of loaded.value) {
+    if (stub.state.status !== "resolved") continue;
     const converted = convertResolvedStub(stub, window);
     if (!converted.ok) return converted;
-    if (converted.value !== null) items.push(converted.value);
+    if (converted.value === null) continue;
+    if (blobsDir === null) {
+      const blobsCheck = await resolveArchiveBlobsDir(
+        outDir,
+        `resolved Portal stub "${stub.stubId}"`,
+      );
+      if (!blobsCheck.ok) return blobsCheck;
+      blobsDir = blobsCheck.value;
+    }
+    const verified = await checkResolvedStubArchive({
+      outDir,
+      blobsDir,
+      stubId: stub.stubId,
+      fingerprint: stub.state.fingerprint,
+      expectedSizeBytes: stub.state.sizeBytes,
+      item: converted.value,
+    });
+    if (!verified.ok) return verified;
+    items.push(converted.value);
   }
   return { ok: true, value: items };
 }
@@ -193,6 +232,25 @@ async function readOneCaptureSnapshot(
   return { ok: true, value: inWindow ? parsed.value : null };
 }
 
+async function readVerifiedCaptureItem(
+  outDir: string,
+  entryPath: string,
+  window: { readonly effectiveSinceMs: number; readonly untilMs: number },
+): Promise<RuleCheck<CaptureSnapshotRecord | null>> {
+  const item = await readOneCaptureSnapshot(entryPath, window);
+  if (!item.ok || item.value === null) return item;
+  const fingerprint = ContentFingerprint.parse(item.value.fingerprint);
+  if (!fingerprint.ok) return fingerprint;
+  const blobCheck = await checkArchiveBlob(
+    outDir,
+    fingerprint.value,
+    item.value.sizeBytes,
+    `Captured item ${item.value.locator}`,
+  );
+  if (!blobCheck.ok) return blobCheck;
+  return item;
+}
+
 export async function listArchiveCapturedItems(
   outDir: string,
   window: { readonly effectiveSinceMs: number; readonly untilMs: number },
@@ -217,7 +275,8 @@ export async function listArchiveCapturedItems(
   const items: CaptureSnapshotRecord[] = [];
   for (const name of names) {
     if (name.startsWith(".") || !name.endsWith(".json")) continue;
-    const item = await readOneCaptureSnapshot(
+    const item = await readVerifiedCaptureItem(
+      outDir,
       join(captureDir.path, name),
       window,
     );

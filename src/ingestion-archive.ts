@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type {
+  StageCaptureActions,
   StageCaptureInput,
   StageCaptureResult,
 } from "./ingestion-archive-capture.ts";
@@ -131,6 +132,7 @@ export type IngestionArchive = {
   }) => Promise<RuleCheck<readonly PortalStubEntry[]>>;
   readonly stageCapture: (
     input: StageCaptureInput,
+    hooks?: StageCaptureActions,
   ) => Promise<StageCaptureResult>;
   readonly listResolvedStubsInWindow: (window: {
     readonly effectiveSinceMs: number;
@@ -345,7 +347,8 @@ export function buildIngestionArchive(options: {
 
     listDeadLetters: async () => readDeadLetters(deadLetterPath),
     listStubs: async (filterOptions) => listArchiveStubs(outDir, filterOptions),
-    stageCapture: async (input) => stageArchiveCapture(outDir, input),
+    stageCapture: async (input, hooks) =>
+      stageArchiveCapture(outDir, input, hooks),
     listResolvedStubsInWindow: async (window) =>
       listArchiveResolvedStubs(outDir, window),
     listCapturedItemsInWindow: async (window) =>

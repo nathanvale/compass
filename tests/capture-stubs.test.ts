@@ -8,12 +8,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { checkBatch } from "agent-wiki-core/ingestion";
+import { checkBatch, opaqueCode } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
-import {
-  buildFeedLocator,
-  feedIngestionDeclarations,
-} from "../src/feed-export.ts";
+import { feedIngestionDeclarations } from "../src/feed-export.ts";
 import { buildIngestionArchive } from "../src/ingestion-archive.ts";
 import type { MailSource } from "../src/mail-attachment.ts";
 import {
@@ -22,7 +19,6 @@ import {
   SchoolId,
   SourceMessageId,
 } from "../src/mail-config.ts";
-import { buildMailAttachmentLocator } from "../src/mail-locator.ts";
 import { FeedItemId, readRuleRecord } from "../src/rules.ts";
 import {
   defaultMailExportConfig,
@@ -72,6 +68,50 @@ function collectBatchFiles(root: string): readonly string[] {
   return found;
 }
 
+function independentFeedLocator(feedItemId: number): string {
+  const encoded = opaqueCode(Buffer.from(String(feedItemId), "utf8"));
+  if (!encoded.ok) throw new Error("Independent feed opaqueCode failed.");
+  return `compass:feed/v1.${encoded.code}`;
+}
+
+function independentDownloadLocator(
+  mailMessageId: string,
+  downloadUuid: string,
+): string {
+  const digest = createHash("sha256")
+    .update(
+      `compass:mail/attachment:v1\0${mailMessageId}\0download:${downloadUuid.toLowerCase()}`,
+      "utf8",
+    )
+    .digest();
+  const encoded = opaqueCode(digest);
+  if (!encoded.ok) throw new Error("Independent download opaqueCode failed.");
+  return `compass:mail/attachment/v1.${encoded.code}`;
+}
+
+function exportMailWindow(
+  cli: ReturnType<typeof buildCli>,
+  outDir: string,
+  batchOut: string,
+) {
+  return runMailEnvelope(cli, [
+    "mail",
+    "export",
+    "--since",
+    "2025-12-15T00:00:00Z",
+    "--until",
+    "2025-12-17T00:00:00Z",
+    "--lookback-days",
+    "0",
+    "--record",
+    "school-compass",
+    "--out-dir",
+    outDir,
+    "--batch-out",
+    batchOut,
+  ]);
+}
+
 describe("Portal stub resolution and compass mail export merge (AC-09)", () => {
   test("resolves news-stub and portal-download stubs in publish-last order, refuses mismatch conflicts, and merges resolved stubs into compass mail export", async () => {
     const root = createTempFolder("compass-33-stubs-");
@@ -88,11 +128,11 @@ describe("Portal stub resolution and compass mail export merge (AC-09)", () => {
       MailMessageId.parse("<download-stub-900@me1-mail01.in.jdlf.com.au>"),
     );
     const downloadUuid = "a1b2c3d4-1111-2222-3333-444455556666";
-    const expectedNewsLocator = buildFeedLocator(newsFeedId);
-    const expectedDownloadLocator = buildMailAttachmentLocator(downloadMailId, {
-      kind: "portal-download",
+    const expectedNewsLocator = independentFeedLocator(newsFeedId.value);
+    const expectedDownloadLocator = independentDownloadLocator(
+      downloadMailId.value,
       downloadUuid,
-    });
+    );
 
     const seeded = await archive.storeMailBatch({
       mailItems: [],
@@ -301,22 +341,7 @@ describe("Portal stub resolution and compass mail export merge (AC-09)", () => {
       clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
     });
 
-    const mailExport = await runMailEnvelope(mailCli, [
-      "mail",
-      "export",
-      "--since",
-      "2025-12-15T00:00:00Z",
-      "--until",
-      "2025-12-17T00:00:00Z",
-      "--lookback-days",
-      "0",
-      "--record",
-      "school-compass",
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      batchOut,
-    ]);
+    const mailExport = await exportMailWindow(mailCli, outDir, batchOut);
     expect(mailExport.exitCode, JSON.stringify(mailExport.result)).toBe(0);
 
     const rawMailBatch: unknown = JSON.parse(readFileSync(batchOut, "utf8"));
@@ -338,5 +363,127 @@ describe("Portal stub resolution and compass mail export merge (AC-09)", () => {
     expect(mergedDownload?.kind).toBe("mail-attachment");
     expect(mergedDownload?.channel).toBe("mail");
     expect(mergedDownload?.occurred).toBe("2025-12-16T08:30:00.000Z");
+  });
+
+  test("enforces half-open window bounds [effectiveSince, until) on merged resolved stubs and maxBatchItems cap", async () => {
+    const root = createTempFolder("compass-33-stub-bounds-");
+    const configDir = writeMailConfigOnly(root, defaultMailExportConfig);
+    const outDir = join(root, "archive");
+    const archive = buildIngestionArchive({ outDir });
+
+    const boundCases: readonly {
+      readonly stubId: string;
+      readonly feedItemId: number;
+      readonly occurred: string;
+    }[] = [
+      {
+        stubId: "news-before",
+        feedItemId: 5001,
+        occurred: "2025-12-14T23:59:59.999Z",
+      },
+      {
+        stubId: "news-start",
+        feedItemId: 5002,
+        occurred: "2025-12-15T00:00:00.000Z",
+      },
+      {
+        stubId: "news-end-in",
+        feedItemId: 5003,
+        occurred: "2025-12-16T23:59:59.999Z",
+      },
+      {
+        stubId: "news-at-until",
+        feedItemId: 5004,
+        occurred: "2025-12-17T00:00:00.000Z",
+      },
+    ];
+
+    const seeded = await archive.storeMailBatch({
+      mailItems: [],
+      portalStubs: boundCases.map((entry) => ({
+        stubId: mustParseMailValue(PortalStubId.parse(entry.stubId)),
+        kind: "news-stub" as const,
+        feedItemId: mustParseMailValue(FeedItemId.parse(entry.feedItemId)),
+        feedLocator: independentFeedLocator(entry.feedItemId),
+        title: `News ${String(entry.feedItemId)}`,
+        occurred: entry.occurred,
+        mailMessageId: mustParseMailValue(
+          MailMessageId.parse(
+            `<stub-${String(entry.feedItemId)}@me1-mail01.in.jdlf.com.au>`,
+          ),
+        ),
+        schoolId: mustParseMailValue(SchoolId.parse("school-a.vic.edu.au")),
+      })),
+      deadLetters: [],
+      resolvedKeys: [],
+      recordedAt: "2025-12-17T01:00:00.000Z",
+    });
+    expect(seeded.ok, JSON.stringify(seeded)).toBe(true);
+
+    const offlineCli = buildCli({
+      configFolder: { ok: false, reason: "Offline." },
+      stateFolder: { ok: true, value: join(root, "state") },
+      probeSession: unusedMailPortalProbe,
+      clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
+    });
+
+    for (const entry of boundCases) {
+      const pdf = join(root, `${entry.stubId}.pdf`);
+      writeFileSync(pdf, Buffer.from(`%PDF-1.7\n${entry.stubId}\n`));
+      const added = await runMailEnvelope(offlineCli, [
+        "capture",
+        "add",
+        "--file",
+        pdf,
+        "--out-dir",
+        outDir,
+        "--stub-id",
+        entry.stubId,
+      ]);
+      expect(added.exitCode, JSON.stringify(added.result)).toBe(0);
+    }
+
+    const emptyMailSource: MailSource = {
+      checkHealth: () =>
+        Promise.resolve({ ok: true, providerKind: "gog", detail: "ready" }),
+      readWindow: () =>
+        Promise.resolve({ ok: true, messages: [], failures: [] }),
+      downloadAttachment: () => Promise.reject(new Error("unused")),
+    };
+
+    const batchOut = join(root, "bounds-batch.json");
+    const mailCli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state-mail") },
+      probeSession: unusedMailPortalProbe,
+      mailSource: () => emptyMailSource,
+      clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
+    });
+
+    const exported = await exportMailWindow(mailCli, outDir, batchOut);
+    expect(exported.exitCode, JSON.stringify(exported.result)).toBe(0);
+    const checked = checkBatch(
+      JSON.parse(readFileSync(batchOut, "utf8")),
+      feedIngestionDeclarations,
+    );
+    expect(checked.ok, JSON.stringify(checked)).toBe(true);
+    if (!checked.ok) return;
+    expect(checked.value.items.map((item) => item.locator).sort()).toEqual(
+      [independentFeedLocator(5002), independentFeedLocator(5003)].sort(),
+    );
+
+    const cappedCli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state-capped") },
+      probeSession: unusedMailPortalProbe,
+      mailSource: () => emptyMailSource,
+      maxBatchItems: 1,
+      clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
+    });
+    const cappedBatch = join(root, "capped-batch.json");
+    const truncated = await exportMailWindow(cappedCli, outDir, cappedBatch);
+    expect(truncated.exitCode, JSON.stringify(truncated.result)).toBe(3);
+    expect(truncated.result.causeCode).toBe("DOMAIN_COMPASS_WINDOW_TRUNCATED");
+    expect(existsSync(cappedBatch)).toBe(false);
   });
 });

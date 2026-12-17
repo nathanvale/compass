@@ -12,6 +12,7 @@ import { buildCaptureCommands } from "./capture-commands.ts";
 import { buildFeedCommands } from "./feed-commands.ts";
 import { buildFeedDownloadCommand } from "./feed-download.ts";
 import { buildFeedExportCommand } from "./feed-export-command.ts";
+import type { buildIngestionArchive } from "./ingestion-archive.ts";
 import { buildMailCommands } from "./mail-commands.ts";
 import type { MailConfig } from "./mail-config.ts";
 import type { MailSource } from "./mail-source.ts";
@@ -77,6 +78,7 @@ type CliSetup = {
   readonly mailSource?: (config: MailConfig) => MailSource;
   readonly maxFeedPages?: number;
   readonly maxBatchItems?: number;
+  readonly buildArchive?: typeof buildIngestionArchive;
 };
 
 function resolveExecutablePath(
@@ -86,6 +88,23 @@ function resolveExecutablePath(
 ): ParsedPath | null {
   const raw = override === undefined ? Bun.which(binaryName) : override;
   return raw === null ? null : toPath(raw);
+}
+
+function buildCaptureSetup(
+  options: CliSetup,
+  state: ReturnType<typeof stateAddon>,
+) {
+  return {
+    stateFolder: options.stateFolder,
+    clock: options.clock ?? (() => Date.now()),
+    state,
+    ...(options.maxBatchItems === undefined
+      ? {}
+      : { maxBatchItems: options.maxBatchItems }),
+    ...(options.buildArchive === undefined
+      ? {}
+      : { buildArchive: options.buildArchive }),
+  };
 }
 
 export function buildCli(options: CliSetup) {
@@ -184,14 +203,9 @@ export function buildCli(options: CliSetup) {
       ? {}
       : { maxBatchItems: options.maxBatchItems }),
   });
-  const [captureStubs, captureAdd, captureExport] = buildCaptureCommands({
-    stateFolder: options.stateFolder,
-    clock: options.clock ?? (() => Date.now()),
-    state,
-    ...(options.maxBatchItems === undefined
-      ? {}
-      : { maxBatchItems: options.maxBatchItems }),
-  });
+  const [captureStubs, captureAdd, captureExport] = buildCaptureCommands(
+    buildCaptureSetup(options, state),
+  );
   const allCommands = [
     status,
     mailStatus,
