@@ -135,7 +135,7 @@ describe("CLI docs and input-option manifest conformance", () => {
         !(command.route[0]?.startsWith("-") ?? false),
     );
     const readmeText = readFileSync(readmeLocation, "utf8");
-    expect(mountedCommands.length).toBe(10);
+    expect(mountedCommands.length).toBe(11);
     expect(checkReadmeRoutes(readmeText, mountedCommands)).toEqual([]);
   });
 

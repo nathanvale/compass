@@ -74,6 +74,7 @@ Run commands from the repository root with `bun run start -- <command>`. Every c
 Read-only commands write zero files to disk and acquire zero state locks:
 
 - `bun run start -- status` reports that the command-line tool runs.
+- `bun run start -- mail status` checks local Mail config (`mail.json`) and read-only Mail source readiness without requiring `portal.json` or mutating the mailbox.
 - `bun run start -- pending` lists unfinished changing operations recorded in local state.
 - `bun run start -- session status` checks local Portal configuration and Keychain Session validity without printing secrets.
 - `bun run start -- feed list` lists recent Feed items (default `--limit 10`, plus optional `--since <iso>` and `--until <iso>` for a half-open `[since, until)` Window). Default human output prints titles, timestamps, text excerpts, and attachment counts; pass `--json` for raw HTML, priority, read state, and versioned `compass:v1:` Source locators.
@@ -96,7 +97,7 @@ Keep your real Portal origin, Credential map, and Session cookies outside this r
 These files define the application, its vocabulary, and its agent setup:
 
 - `src/cli.ts` wires runtime dependencies and calls `buildCli` and `runProcess`.
-- `src/commands.ts` registers all 10 commands, declares `installedAddons`, and builds the contract with `contractFor`.
+- `src/commands.ts` registers all 11 commands, declares `installedAddons`, and builds the contract with `contractFor`.
 - `src/cli-help.ts` builds grouped `--help` metadata and curated `agentStart` commands.
 - `GLOSSARY.md` defines the canonical domain terms enforced by `bun run check:names`.
 - `CODING_STANDARDS.md` holds the repository coding standards and gate rules.

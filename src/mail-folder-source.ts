@@ -1,0 +1,340 @@
+import { constants as fsConstants } from "node:fs";
+import { lstat, open, readdir, writeFile } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
+import type { MailMessage, MailSource } from "./mail-attachment.ts";
+import { readContentFingerprint } from "./mail-attachment.ts";
+import type { MailConfig } from "./mail-config.ts";
+import { SourceMessageId } from "./mail-config.ts";
+import { readFolderMailMessage } from "./mail-message.ts";
+
+const maxEmlBytes = 50 * 1024 * 1024;
+const emlPrefix = "eml:";
+
+type FolderProviderConfig = Extract<
+  MailConfig["provider"],
+  { readonly kind: "eml-folder" }
+>;
+
+function readErrorCode(error: unknown): string {
+  if (typeof error !== "object" || error === null) return "UNKNOWN";
+  const code: unknown = Object.hasOwn(error, "code")
+    ? Reflect.get(error, "code")
+    : undefined;
+  return typeof code === "string" ? code : "UNKNOWN";
+}
+
+async function readBoundedRegularFile(
+  filePath: string,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<
+  | { readonly ok: true; readonly bytes: Buffer; readonly mtimeMs: number }
+  | { readonly ok: false; readonly code: string; readonly reason: string }
+> {
+  if (signal.aborted) {
+    return { ok: false, code: "ABORTED", reason: "Operation was aborted." };
+  }
+  let statResult: Awaited<ReturnType<typeof lstat>>;
+  try {
+    statResult = await lstat(filePath);
+  } catch (error) {
+    const code = readErrorCode(error);
+    return {
+      ok: false,
+      code,
+      reason: `Could not inspect ${filePath} (${code}).`,
+    };
+  }
+  if (statResult.isSymbolicLink() || !statResult.isFile()) {
+    return {
+      ok: false,
+      code: "ELOOP",
+      reason: `Refusing non-regular or symlink entry ${filePath}.`,
+    };
+  }
+  const noFollow =
+    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+  let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
+  try {
+    handle = await open(filePath, fsConstants.O_RDONLY | noFollow);
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile()) {
+      return {
+        ok: false,
+        code: "EINVAL",
+        reason: `${filePath} is not a regular file.`,
+      };
+    }
+    if (fdStat.size > maxBytes) {
+      return {
+        ok: false,
+        code: "EFBIG",
+        reason: `${filePath} exceeds ${String(maxBytes)} bytes.`,
+      };
+    }
+    if (signal.aborted) {
+      return { ok: false, code: "ABORTED", reason: "Operation was aborted." };
+    }
+    const bytes = await handle.readFile();
+    return { ok: true, bytes, mtimeMs: Math.floor(fdStat.mtimeMs) };
+  } catch (error) {
+    const code = readErrorCode(error);
+    return { ok: false, code, reason: `Could not read ${filePath} (${code}).` };
+  } finally {
+    if (handle !== undefined) await handle.close();
+  }
+}
+
+type FolderEntryOutcome =
+  | { readonly kind: "aborted"; readonly reason: string }
+  | { readonly kind: "skip" }
+  | { readonly kind: "message"; readonly message: MailMessage }
+  | {
+      readonly kind: "failure";
+      readonly failure: {
+        readonly sourceMessageId: SourceMessageId;
+        readonly reason: string;
+        readonly code: string;
+      };
+    };
+
+async function readFolderEntry(options: {
+  readonly folderPath: string;
+  readonly filename: string;
+  readonly effectiveSinceMs: number;
+  readonly untilMs: number;
+  readonly signal: AbortSignal;
+}): Promise<FolderEntryOutcome> {
+  if (options.signal.aborted) {
+    return { kind: "aborted", reason: "Mail folder read was aborted." };
+  }
+  const sourceId = SourceMessageId.parse(`${emlPrefix}${options.filename}`);
+  if (!sourceId.ok) return { kind: "skip" };
+  const readResult = await readBoundedRegularFile(
+    join(options.folderPath, options.filename),
+    maxEmlBytes,
+    options.signal,
+  );
+  if (!readResult.ok) {
+    if (readResult.code === "ABORTED") {
+      return { kind: "aborted", reason: readResult.reason };
+    }
+    return {
+      kind: "failure",
+      failure: {
+        sourceMessageId: sourceId.value,
+        reason: readResult.reason,
+        code: readResult.code,
+      },
+    };
+  }
+  const parsed = readFolderMailMessage({
+    sourceMessageId: sourceId.value,
+    rawText: readResult.bytes.toString("utf8"),
+    fallbackMtimeMs: readResult.mtimeMs,
+  });
+  if (parsed === null) {
+    return {
+      kind: "failure",
+      failure: {
+        sourceMessageId: sourceId.value,
+        reason: `Could not parse EML message ${options.filename}.`,
+        code: "EML_PARSE_FAILED",
+      },
+    };
+  }
+  const ms = parsed.message.internalDateMs.value;
+  return ms >= options.effectiveSinceMs && ms < options.untilMs
+    ? { kind: "message", message: parsed.message }
+    : { kind: "skip" };
+}
+
+export function buildFolderMailSource(options: {
+  readonly provider: FolderProviderConfig;
+}): MailSource {
+  const folderPath = resolve(options.provider.folderPath);
+
+  async function inspectFolder(): Promise<
+    | { readonly ok: true; readonly entries: readonly string[] }
+    | { readonly ok: false; readonly reason: string }
+  > {
+    try {
+      const stat = await lstat(folderPath);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        return {
+          ok: false,
+          reason: `EML folder ${folderPath} must be a real directory.`,
+        };
+      }
+      const names = await readdir(folderPath);
+      const emlFiles = names
+        .filter((name) => name.toLowerCase().endsWith(".eml"))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      return { ok: true, entries: emlFiles };
+    } catch (error) {
+      const code = readErrorCode(error);
+      return {
+        ok: false,
+        reason: `EML folder ${folderPath} is not readable (${code}).`,
+      };
+    }
+  }
+
+  return {
+    async checkHealth({ signal }) {
+      if (signal.aborted) {
+        return {
+          ok: false,
+          causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+          reason: "Mail folder health check was aborted.",
+        };
+      }
+      const checked = await inspectFolder();
+      if (!checked.ok) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: checked.reason,
+        };
+      }
+      return {
+        ok: true,
+        providerKind: "eml-folder",
+        detail: `EML folder ${folderPath} is readable (${String(checked.entries.length)} .eml files).`,
+      };
+    },
+
+    async readWindow({ window, signal }) {
+      if (signal.aborted) {
+        return {
+          ok: false,
+          causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+          reason: "Mail folder read was aborted.",
+        };
+      }
+      const checked = await inspectFolder();
+      if (!checked.ok) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: checked.reason,
+        };
+      }
+      const messages: MailMessage[] = [];
+      const failures: {
+        readonly sourceMessageId: SourceMessageId;
+        readonly reason: string;
+        readonly code: string;
+      }[] = [];
+
+      for (const filename of checked.entries) {
+        const entry = await readFolderEntry({
+          folderPath,
+          filename,
+          effectiveSinceMs: window.effectiveSinceMs.value,
+          untilMs: window.untilMs.value,
+          signal,
+        });
+        if (entry.kind === "aborted") {
+          return {
+            ok: false,
+            causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+            reason: entry.reason,
+          };
+        }
+        if (entry.kind === "failure") failures.push(entry.failure);
+        if (entry.kind === "message") messages.push(entry.message);
+      }
+      return { ok: true, messages, failures };
+    },
+
+    async downloadAttachment({ target, outputPath, maxBytes, signal }) {
+      if (signal.aborted) {
+        return {
+          ok: false,
+          causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+          reason: "Mail folder attachment download was aborted.",
+        };
+      }
+      if (target.sizeBytes > maxBytes.value) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
+        };
+      }
+      if (!target.sourceMessageId.value.startsWith(emlPrefix)) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: "Invalid eml-folder sourceMessageId.",
+        };
+      }
+      const filename = target.sourceMessageId.value.slice(emlPrefix.length);
+      const resolvedFile = resolve(folderPath, filename);
+      if (
+        !resolvedFile.startsWith(`${folderPath}${sep}`) ||
+        filename.includes("/") ||
+        filename.includes("\\")
+      ) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: "Attachment source path escapes configured EML folder.",
+        };
+      }
+      const readResult = await readBoundedRegularFile(
+        resolvedFile,
+        maxEmlBytes,
+        signal,
+      );
+      if (!readResult.ok) {
+        return {
+          ok: false,
+          causeCode:
+            readResult.code === "ABORTED"
+              ? "TRANSIENT_COMPASS_MAIL_UNAVAILABLE"
+              : "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: readResult.reason,
+          ...(readResult.code === "ENOENT" ? { perMessageNotFound: true } : {}),
+        };
+      }
+      const parsed = readFolderMailMessage({
+        sourceMessageId: target.sourceMessageId,
+        rawText: readResult.bytes.toString("utf8"),
+        fallbackMtimeMs: readResult.mtimeMs,
+      });
+      const matchedPart = parsed?.partsById.get(target.attachmentId);
+      if (matchedPart === undefined) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: `Attachment part ${target.attachmentId} was not found in ${filename}.`,
+          perMessageNotFound: true,
+        };
+      }
+      if (matchedPart.decodedBytes.byteLength > maxBytes.value) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: `Decoded attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
+        };
+      }
+      await writeFile(outputPath, matchedPart.decodedBytes, { mode: 0o600 });
+      const fingerprint = readContentFingerprint(matchedPart.decodedBytes);
+      if (!fingerprint.ok) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: fingerprint.reason,
+        };
+      }
+      return {
+        ok: true,
+        outputPath,
+        bytes: matchedPart.decodedBytes.byteLength,
+        fingerprint: fingerprint.value,
+      };
+    },
+  };
+}

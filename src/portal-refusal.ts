@@ -20,9 +20,21 @@ const handoffRefusalRow = {
   guidance: "handoff",
 } as const;
 
+const transientRefusalRow = {
+  outcome: "refused",
+  transactionState: "unchanged",
+  failureClass: "transient",
+  exitCode: 75,
+  retryable: true,
+  guidance: "next",
+} as const;
+
 export const portalRefusalMap = {
   ...commonCauses,
   DOMAIN_COMPASS_CONFIG_MISSING: nextRefusalRow,
+  DOMAIN_COMPASS_MAIL_CONFIG_MISSING: nextRefusalRow,
+  DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE: nextRefusalRow,
+  DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_MISSING: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_EXPIRED: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT: nextRefusalRow,
@@ -45,14 +57,8 @@ export const portalRefusalMap = {
     outcome: "failed",
     transactionState: "unknown",
   },
-  TRANSIENT_COMPASS_PORTAL_UNAVAILABLE: {
-    outcome: "refused",
-    transactionState: "unchanged",
-    failureClass: "transient",
-    exitCode: 75,
-    retryable: true,
-    guidance: "next",
-  },
+  TRANSIENT_COMPASS_PORTAL_UNAVAILABLE: transientRefusalRow,
+  TRANSIENT_COMPASS_MAIL_UNAVAILABLE: transientRefusalRow,
 } as const satisfies CauseTable;
 
 export const noActionRequest = {

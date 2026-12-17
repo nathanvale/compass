@@ -10,6 +10,8 @@ async function main(): Promise<number> {
   const { contract, setup } = buildCli({
     configFolder: configFolderPath(process.env),
     stateFolder: portalFolderPath(process.env),
+    environment: process.env,
+    clock: () => Date.now(),
     probeSession: portalSessionProbe(fetch),
     portal: portalAdapter({ fetchFn: fetch }),
     attachments: attachmentAdapter({ fetchFn: fetch }),

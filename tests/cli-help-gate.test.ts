@@ -13,6 +13,7 @@ import {
 
 const validGroupNames: ReadonlySet<string> = new Set<CliHelpGroup>([
   "Session",
+  "Mail",
   "Feed",
   "Alerts",
   "Attachments",
@@ -20,6 +21,7 @@ const validGroupNames: ReadonlySet<string> = new Set<CliHelpGroup>([
 ]);
 
 const expectedCommandGroups: Readonly<Record<string, CliHelpGroup>> = {
+  "compass.mail.status": "Mail",
   "compass.session.status": "Session",
   "compass.session.import": "Session",
   "compass.session.refresh": "Session",
@@ -183,7 +185,7 @@ describe("CLI help groups and agentStart conformance", () => {
     const byIdentity = new Map(
       help.commands.map((entry) => [entry.commandIdentity, entry]),
     );
-    expect(byIdentity.size).toBe(10);
+    expect(byIdentity.size).toBe(11);
     const statusEntry = byIdentity.get("compass.status");
     expect(statusEntry?.group).toBeUndefined();
     const mismatches: string[] = [];
@@ -205,7 +207,7 @@ describe("CLI help groups and agentStart conformance", () => {
     const discovered = loadDiscoveredCommands();
     expect(help.agentStart).toBeDefined();
     const entries = help.agentStart?.commands ?? [];
-    expect(entries).toHaveLength(4);
+    expect(entries).toHaveLength(5);
     expect(verifyAgentStartCommands("compass", entries, discovered)).toEqual(
       [],
     );
@@ -380,6 +382,7 @@ describe("CLI help groups and agentStart conformance", () => {
       "Alerts:",
       "Attachments:",
       "Feed:",
+      "Mail:",
       "Session:",
       "State:",
       "Commands:",
@@ -392,6 +395,11 @@ describe("CLI help groups and agentStart conformance", () => {
       readonly expectedGroup: CliHelpGroup;
       readonly expectedRoute: string;
     }[] = [
+      {
+        prefix: "mail",
+        expectedGroup: "Mail",
+        expectedRoute: "mail status",
+      },
       {
         prefix: "session",
         expectedGroup: "Session",
