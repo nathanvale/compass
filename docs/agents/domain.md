@@ -1,51 +1,14 @@
 # Domain Docs
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+Single-context repo (`GLOSSARY.md` and `docs/adr/` at the repo root).
 
-## Before exploring, read these
+<!-- BEGIN:agent-repo-template-domain-docs -->
 
-- **`GLOSSARY.md`** at the repo root, or
-- **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+Read the repository's words and decisions before exploring the code, so your names and proposals match them.
 
-`GLOSSARY.md` is required by `bun run check:names`; restore it if it is missing. If optional `docs/adr/` directories do not exist, **proceed silently**; `/domain-modeling` creates them lazily when decisions get resolved.
+- **Words**: start at [GLOSSARY-MAP.md](../../GLOSSARY-MAP.md). It names the glossary that owns each word. [GLOSSARY.md](../../GLOSSARY.md) owns this repository's own words. Read every glossary the map lists for your topic.
+- **Decisions**: `docs/adr/`, when it exists, holds the decision records, one file each. Read each record that touches the area you will change.
+- **Conflict**: when your change contradicts a decision record, name the record and your reason, for example: _Contradicts ADR 0001 (its title), because..._
+- **Gap**: a concept with no glossary word is invented language or a real gap. Run `domain-modeling` to record it.
 
-## File structure
-
-Single-context repo (most repos):
-
-```text
-/
-├── GLOSSARY.md
-├── docs/adr/
-│   ├── 0001-event-sourced-orders.md
-│   └── 0002-postgres-for-write-model.md
-└── src/
-```
-
-Multi-context repo (when `GLOSSARY-MAP.md` links additional context glossaries beyond the root `GLOSSARY.md`):
-
-```text
-/
-├── GLOSSARY-MAP.md
-├── docs/adr/                          <- system-wide decisions
-└── src/
-    ├── ordering/
-    │   ├── GLOSSARY.md
-    │   └── docs/adr/                  <- context-specific decisions
-    └── billing/
-        ├── GLOSSARY.md
-        └── docs/adr/
-```
-
-## Use the glossary's vocabulary
-
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
-
-If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
-
-## Flag ADR conflicts
-
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
-
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because..._
+<!-- END:agent-repo-template-domain-docs -->
