@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, rename, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type {
   ByteLimit,
   EpochMs,
@@ -137,7 +138,7 @@ export function readCauseCode(error: unknown): string {
   return typeof code === "string" ? code : "UNKNOWN";
 }
 
-export async function checkAttachmentOutputPath(
+async function checkAttachmentOutputPath(
   outputPath: string,
 ): Promise<
   { readonly ok: true } | { readonly ok: false; readonly reason: string }
@@ -161,7 +162,95 @@ export async function checkAttachmentOutputPath(
   }
 }
 
-export async function readAttachmentContentFingerprint(options: {
+export async function downloadStagedAttachment(options: {
+  readonly outputPath: string;
+  readonly maxBytes: number;
+  readonly signal: AbortSignal;
+  readonly fetchToPath: (stagingPath: string) => Promise<
+    | { readonly ok: true }
+    | (MailRefusal & {
+        readonly failureKind: "per-message-not-found" | "systemic";
+      })
+  >;
+}): Promise<
+  | {
+      readonly ok: true;
+      readonly outputPath: string;
+      readonly bytes: number;
+      readonly fingerprint: ContentFingerprint;
+    }
+  | (MailRefusal & {
+      readonly failureKind: "per-message-not-found" | "systemic";
+    })
+> {
+  const abortFail = (): MailRefusal & { readonly failureKind: "systemic" } => ({
+    ok: false,
+    causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+    reason: "Mail attachment download was aborted.",
+    failureKind: "systemic",
+  });
+  const providerFail = (
+    reason: string,
+  ): MailRefusal & { readonly failureKind: "systemic" } => ({
+    ok: false,
+    causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+    reason,
+    failureKind: "systemic",
+  });
+  const safeOut = await checkAttachmentOutputPath(options.outputPath);
+  if (options.signal.aborted) return abortFail();
+  if (!safeOut.ok) return providerFail(safeOut.reason);
+  const stagingPath = join(
+    dirname(options.outputPath),
+    `.compass-attachment-${randomUUID()}.tmp`,
+  );
+  let published = false;
+  try {
+    const fetched = await options.fetchToPath(stagingPath);
+    if (options.signal.aborted) return abortFail();
+    if (!fetched.ok) return fetched;
+    const verified = await readAttachmentContentFingerprint({
+      outputPath: stagingPath,
+      maxBytes: options.maxBytes,
+      signal: options.signal,
+    });
+    if (!verified.ok) {
+      return verified.kind === "aborted"
+        ? {
+            ok: false,
+            causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+            reason: verified.reason,
+            failureKind: "systemic",
+          }
+        : providerFail(verified.reason);
+    }
+    if (options.signal.aborted) return abortFail();
+    try {
+      await rename(stagingPath, options.outputPath);
+    } catch (error) {
+      return providerFail(
+        `Could not publish downloaded attachment to ${options.outputPath} (${readCauseCode(error)}).`,
+      );
+    }
+    published = true;
+    return {
+      ok: true,
+      outputPath: options.outputPath,
+      bytes: verified.bytes,
+      fingerprint: verified.fingerprint,
+    };
+  } finally {
+    if (!published) {
+      try {
+        await unlink(stagingPath);
+      } catch {
+        void 0;
+      }
+    }
+  }
+}
+
+async function readAttachmentContentFingerprint(options: {
   readonly outputPath: string;
   readonly maxBytes: number;
   readonly signal: AbortSignal;

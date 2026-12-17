@@ -6,6 +6,8 @@ import { readRuleRecord } from "./rules.ts";
 
 type HeaderEntry = { readonly name: string; readonly value: string };
 
+const maxMimeDepth = 32;
+
 type ParsedEmlPart = {
   readonly partId: string;
   readonly contentType: string;
@@ -25,25 +27,25 @@ function readHeadersList(raw: unknown): readonly HeaderEntry[] {
   return headers;
 }
 
-function findHeader(
+const findHeader = (
   headers: readonly HeaderEntry[],
   name: string,
-): string | undefined {
+): string | undefined => {
   const lower = name.toLowerCase();
   return headers.find((header) => header.name.toLowerCase() === lower)?.value;
-}
+};
 
-function readStringField(record: unknown, key: string): string {
+const readStringField = (record: unknown, key: string): string => {
   const value = readRuleRecord(record, key);
   return typeof value === "string" ? value : "";
-}
+};
 
-function readSafeSize(record: unknown): number {
+const readSafeSize = (record: unknown): number => {
   const size = readRuleRecord(record, "size");
   return typeof size === "number" && Number.isSafeInteger(size) && size >= 0
     ? size
     : 0;
-}
+};
 
 function collectGogPartAttachment(options: {
   readonly part: unknown;
@@ -83,10 +85,12 @@ function walkGogParts(options: {
   readonly part: unknown;
   readonly sourceMessageId: SourceMessageId;
   readonly inRelated: boolean;
+  readonly depth: number;
   readonly textChunks: string[];
   readonly htmlChunks: string[];
   readonly attachments: MailAttachmentTarget[];
-}): void {
+}): boolean {
+  if (options.depth > maxMimeDepth) return false;
   const mimeType = readStringField(options.part, "mimeType");
   const mimeLower = mimeType.toLowerCase();
   const headers = readHeadersList(readRuleRecord(options.part, "headers"));
@@ -112,22 +116,25 @@ function walkGogParts(options: {
     }
   }
   const children = readRuleRecord(options.part, "parts");
-  if (!Array.isArray(children)) return;
+  if (!Array.isArray(children)) return true;
   const childInRelated =
     options.inRelated || mimeLower.startsWith("multipart/related");
   for (const child of children) {
-    walkGogParts({ ...options, part: child, inRelated: childInRelated });
+    const childOk = walkGogParts({
+      ...options,
+      part: child,
+      inRelated: childInRelated,
+      depth: options.depth + 1,
+    });
+    if (!childOk) return false;
   }
+  return true;
 }
 
-function readStringArray(raw: unknown): readonly string[] {
-  if (!Array.isArray(raw)) return [];
-  const items: string[] = [];
-  for (const entry of raw) {
-    if (typeof entry === "string") items.push(entry);
-  }
-  return items;
-}
+const readStringArray = (raw: unknown): readonly string[] =>
+  Array.isArray(raw)
+    ? raw.flatMap((e) => (typeof e === "string" ? [e] : []))
+    : [];
 
 export function readProgramMailMessage(
   sourceMessageId: SourceMessageId,
@@ -161,16 +168,19 @@ export function readProgramMailMessage(
   const textChunks: string[] = [];
   const htmlChunks: string[] = [];
   const attachments: MailAttachmentTarget[] = [];
-  if (payload !== undefined) {
-    walkGogParts({
+  if (
+    payload !== undefined &&
+    !walkGogParts({
       part: payload,
       sourceMessageId,
       inRelated: false,
+      depth: 0,
       textChunks,
       htmlChunks,
       attachments,
-    });
-  }
+    })
+  )
+    return { ok: false, reason: "gog gmail get MIME nesting exceeded depth." };
   const fallbackBody = readStringField(parsed, "body");
   return {
     ok: true,
@@ -199,18 +209,16 @@ function splitHeaderAndBody(raw: string): {
 } {
   const crlfSplit = raw.indexOf("\r\n\r\n");
   const lfSplit = raw.indexOf("\n\n");
-  if (crlfSplit !== -1 && (lfSplit === -1 || crlfSplit < lfSplit)) {
+  if (crlfSplit !== -1 && (lfSplit === -1 || crlfSplit < lfSplit))
     return {
       headerBlock: raw.slice(0, crlfSplit),
       bodyText: raw.slice(crlfSplit + 4),
     };
-  }
-  if (lfSplit !== -1) {
+  if (lfSplit !== -1)
     return {
       headerBlock: raw.slice(0, lfSplit),
       bodyText: raw.slice(lfSplit + 2),
     };
-  }
   return { headerBlock: raw, bodyText: "" };
 }
 
@@ -279,12 +287,14 @@ function decodeTransferBody(
   return Buffer.from(body, "utf8");
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const escapeRegExp = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function splitMultipartBody(body: string, boundary: string): readonly string[] {
-  if (boundary.length === 0) return [];
+function splitMultipartBody(
+  body: string,
+  boundary: string,
+): readonly string[] | null {
+  if (boundary.length === 0) return null;
   const pattern = new RegExp(
     `^--${escapeRegExp(boundary)}(--)?[ \\t]*\\r?(?:\\n|$)`,
     "gm",
@@ -303,9 +313,7 @@ function splitMultipartBody(body: string, boundary: string): readonly string[] {
     }
     partStart = matchIndex + match[0].length;
   }
-  if (!closed && partStart !== null) {
-    parts.push(body.slice(partStart).replace(/\r?\n$/, ""));
-  }
+  if (!closed || parts.length === 0) return null;
   return parts;
 }
 
@@ -347,21 +355,51 @@ function collectEmlLeafPart(options: {
     });
     return;
   }
-  if (options.mimeType === "text/plain") {
+  if (options.mimeType === "text/plain")
     options.textChunks.push(decodedBytes.toString("utf8"));
-  } else if (options.mimeType === "text/html") {
+  else if (options.mimeType === "text/html")
     options.htmlChunks.push(decodedBytes.toString("utf8"));
-  }
 }
 
-function parseMimeTree(options: {
+type MimeWalkOptions = {
   readonly rawPart: string;
   readonly partId: string;
   readonly inRelated: boolean;
+  readonly depth: number;
   readonly textChunks: string[];
   readonly htmlChunks: string[];
   readonly leafParts: ParsedEmlPart[];
-}): void {
+};
+
+function parseMultipartChildren(
+  options: MimeWalkOptions,
+  bodyText: string,
+  boundary: string,
+  childInRelated: boolean,
+): boolean {
+  const children = splitMultipartBody(bodyText, boundary);
+  if (children === null) return false;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    if (child === undefined) continue;
+    const childId =
+      options.partId.length === 0
+        ? String(i)
+        : `${options.partId}.${String(i)}`;
+    const childOk = parseMimeTree({
+      ...options,
+      rawPart: child,
+      partId: childId,
+      inRelated: childInRelated,
+      depth: options.depth + 1,
+    });
+    if (!childOk) return false;
+  }
+  return true;
+}
+
+function parseMimeTree(options: MimeWalkOptions): boolean {
+  if (options.depth > maxMimeDepth) return false;
   const { headerBlock, bodyText } = splitHeaderAndBody(options.rawPart);
   const headers = parseRfc5322Headers(headerBlock);
   const contentTypeRaw =
@@ -370,29 +408,13 @@ function parseMimeTree(options: {
     contentTypeRaw.split(";")[0]?.trim().toLowerCase() || "text/plain";
   const boundary = extractHeaderParam(contentTypeRaw, "boundary");
 
-  if (
-    mimeType.startsWith("multipart/") &&
-    boundary !== undefined &&
-    boundary.length > 0
-  ) {
-    const childInRelated =
-      options.inRelated || mimeType === "multipart/related";
-    const children = splitMultipartBody(bodyText, boundary);
-    for (let i = 0; i < children.length; i += 1) {
-      const child = children[i];
-      if (child === undefined) continue;
-      const childId =
-        options.partId.length === 0
-          ? String(i)
-          : `${options.partId}.${String(i)}`;
-      parseMimeTree({
-        ...options,
-        rawPart: child,
-        partId: childId,
-        inRelated: childInRelated,
-      });
-    }
-    return;
+  if (mimeType.startsWith("multipart/") && boundary && boundary.length > 0) {
+    return parseMultipartChildren(
+      options,
+      bodyText,
+      boundary,
+      options.inRelated || mimeType === "multipart/related",
+    );
   }
   collectEmlLeafPart({
     headers,
@@ -405,12 +427,12 @@ function parseMimeTree(options: {
     htmlChunks: options.htmlChunks,
     leafParts: options.leafParts,
   });
+  return true;
 }
 
 export function readFolderMailMessage(options: {
   readonly sourceMessageId: SourceMessageId;
   readonly rawText: string;
-  readonly fallbackMtimeMs: number;
 }): {
   readonly message: MailMessage;
   readonly partsById: ReadonlyMap<string, ParsedEmlPart>;
@@ -419,11 +441,9 @@ export function readFolderMailMessage(options: {
   const headers = parseRfc5322Headers(headerBlock);
   const dateHeader = findHeader(headers, "Date");
   const parsedDate =
-    dateHeader !== undefined ? Date.parse(dateHeader) : Number.NaN;
-  const epochCandidate = Number.isFinite(parsedDate)
-    ? Math.floor(parsedDate)
-    : options.fallbackMtimeMs;
-  const internalDate = EpochMs.parse(epochCandidate);
+    dateHeader === undefined ? Number.NaN : Date.parse(dateHeader);
+  if (!Number.isFinite(parsedDate)) return null;
+  const internalDate = EpochMs.parse(Math.floor(parsedDate));
   if (!internalDate.ok) return null;
 
   const mailMessageId = MailMessageId.parse(
@@ -432,14 +452,18 @@ export function readFolderMailMessage(options: {
   const textChunks: string[] = [];
   const htmlChunks: string[] = [];
   const leafParts: ParsedEmlPart[] = [];
-  parseMimeTree({
-    rawPart: options.rawText,
-    partId: "",
-    inRelated: false,
-    textChunks,
-    htmlChunks,
-    leafParts,
-  });
+  if (
+    !parseMimeTree({
+      rawPart: options.rawText,
+      partId: "",
+      inRelated: false,
+      depth: 0,
+      textChunks,
+      htmlChunks,
+      leafParts,
+    })
+  )
+    return null;
 
   const partsById = new Map<string, ParsedEmlPart>();
   const attachments: MailAttachmentTarget[] = [];

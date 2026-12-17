@@ -2,7 +2,11 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-import type { MailMessage, MailSource } from "./mail-attachment.ts";
+import type {
+  MailMessage,
+  MailRefusal,
+  MailSource,
+} from "./mail-attachment.ts";
 import { readContentFingerprint, readCauseCode } from "./mail-attachment.ts";
 import type { MailConfig } from "./mail-config.ts";
 import { SourceMessageId } from "./mail-config.ts";
@@ -10,6 +14,25 @@ import { readFolderMailMessage } from "./mail-message.ts";
 
 const maxEmlBytes = 50 * 1024 * 1024;
 const emlPrefix = "eml:";
+
+const folderAborted = (reason: string): MailRefusal => ({
+  ok: false,
+  causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+  reason,
+});
+
+const folderUnavailable = (reason: string): MailRefusal => ({
+  ok: false,
+  causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+  reason,
+});
+
+const folderDownloadFail = (
+  failure: MailRefusal,
+  failureKind: "per-message-not-found" | "systemic" = "systemic",
+): MailRefusal & {
+  readonly failureKind: "per-message-not-found" | "systemic";
+} => ({ ...failure, failureKind });
 
 type FolderProviderConfig = Extract<
   MailConfig["provider"],
@@ -21,7 +44,7 @@ async function readBoundedRegularFile(
   maxBytes: number,
   signal: AbortSignal,
 ): Promise<
-  | { readonly ok: true; readonly bytes: Buffer; readonly mtimeMs: number }
+  | { readonly ok: true; readonly bytes: Buffer }
   | { readonly ok: false; readonly code: string; readonly reason: string }
 > {
   if (signal.aborted) {
@@ -38,6 +61,9 @@ async function readBoundedRegularFile(
       reason: `Could not inspect ${filePath} (${code}).`,
     };
   }
+  if (signal.aborted) {
+    return { ok: false, code: "ABORTED", reason: "Operation was aborted." };
+  }
   if (statResult.isSymbolicLink() || !statResult.isFile()) {
     return {
       ok: false,
@@ -50,6 +76,9 @@ async function readBoundedRegularFile(
   let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
   try {
     handle = await open(filePath, fsConstants.O_RDONLY | noFollow);
+    if (signal.aborted) {
+      return { ok: false, code: "ABORTED", reason: "Operation was aborted." };
+    }
     const fdStat = await handle.stat();
     if (!fdStat.isFile()) {
       return {
@@ -69,7 +98,10 @@ async function readBoundedRegularFile(
       return { ok: false, code: "ABORTED", reason: "Operation was aborted." };
     }
     const bytes = await handle.readFile();
-    return { ok: true, bytes, mtimeMs: Math.floor(fdStat.mtimeMs) };
+    if (signal.aborted) {
+      return { ok: false, code: "ABORTED", reason: "Operation was aborted." };
+    }
+    return { ok: true, bytes };
   } catch (error) {
     const code = readCauseCode(error);
     return { ok: false, code, reason: `Could not read ${filePath} (${code}).` };
@@ -145,7 +177,6 @@ async function readFolderEntry(options: {
   const parsed = readFolderMailMessage({
     sourceMessageId: sourceId.value,
     rawText: readResult.bytes.toString("utf8"),
-    fallbackMtimeMs: readResult.mtimeMs,
   });
   if (parsed === null) {
     return {
@@ -291,21 +322,12 @@ export function buildFolderMailSource(options: {
 
   return {
     async checkHealth({ signal }) {
-      if (signal.aborted) {
-        return {
-          ok: false,
-          causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-          reason: "Mail folder health check was aborted.",
-        };
-      }
+      if (signal.aborted)
+        return folderAborted("Mail folder health check was aborted.");
       const checked = await inspectFolder();
-      if (!checked.ok) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: checked.reason,
-        };
-      }
+      if (signal.aborted)
+        return folderAborted("Mail folder health check was aborted.");
+      if (!checked.ok) return folderUnavailable(checked.reason);
       return {
         ok: true,
         providerKind: "eml-folder",
@@ -314,21 +336,10 @@ export function buildFolderMailSource(options: {
     },
 
     async readWindow({ window, signal }) {
-      if (signal.aborted) {
-        return {
-          ok: false,
-          causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-          reason: "Mail folder read was aborted.",
-        };
-      }
+      if (signal.aborted) return folderAborted("Mail folder read was aborted.");
       const checked = await inspectFolder();
-      if (!checked.ok) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: checked.reason,
-        };
-      }
+      if (signal.aborted) return folderAborted("Mail folder read was aborted.");
+      if (!checked.ok) return folderUnavailable(checked.reason);
       const messages: MailMessage[] = [];
       const failures: {
         readonly sourceMessageId: SourceMessageId;
@@ -344,13 +355,7 @@ export function buildFolderMailSource(options: {
           untilMs: window.untilMs.value,
           signal,
         });
-        if (entry.kind === "aborted") {
-          return {
-            ok: false,
-            causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-            reason: entry.reason,
-          };
-        }
+        if (entry.kind === "aborted") return folderAborted(entry.reason);
         if (entry.kind === "failure") failures.push(entry.failure);
         if (entry.kind === "message") messages.push(entry.message);
       }
@@ -358,94 +363,67 @@ export function buildFolderMailSource(options: {
     },
 
     async downloadAttachment({ target, outputPath, maxBytes, signal }) {
-      if (signal.aborted) {
-        return {
-          ok: false,
-          causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-          reason: "Mail folder attachment download was aborted.",
-          failureKind: "systemic",
-        };
-      }
-      if (target.sizeBytes > maxBytes.value) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
-          failureKind: "systemic",
-        };
-      }
+      const abortMsg = "Mail folder attachment download was aborted.";
+      if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
+      if (target.sizeBytes > maxBytes.value)
+        return folderDownloadFail(
+          folderUnavailable(
+            `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
+          ),
+        );
       const resolvedPath = await resolveFolderAttachmentPath(
         folderPath,
         target.sourceMessageId.value,
       );
-      if (!resolvedPath.ok) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: resolvedPath.reason,
-          failureKind: "systemic",
-        };
-      }
+      if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
+      if (!resolvedPath.ok)
+        return folderDownloadFail(folderUnavailable(resolvedPath.reason));
       const readResult = await readBoundedRegularFile(
         resolvedPath.path,
         maxEmlBytes,
         signal,
       );
-      if (!readResult.ok) {
-        return {
-          ok: false,
-          causeCode:
-            readResult.code === "ABORTED"
-              ? "TRANSIENT_COMPASS_MAIL_UNAVAILABLE"
-              : "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: readResult.reason,
-          failureKind:
-            readResult.code === "ENOENT" ? "per-message-not-found" : "systemic",
-        };
-      }
+      if (!readResult.ok)
+        return folderDownloadFail(
+          readResult.code === "ABORTED"
+            ? folderAborted(readResult.reason)
+            : folderUnavailable(readResult.reason),
+          readResult.code === "ENOENT" ? "per-message-not-found" : "systemic",
+        );
       const parsed = readFolderMailMessage({
         sourceMessageId: target.sourceMessageId,
         rawText: readResult.bytes.toString("utf8"),
-        fallbackMtimeMs: readResult.mtimeMs,
       });
-      const matchedPart = parsed?.partsById.get(target.attachmentId);
-      if (matchedPart === undefined) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: `Attachment part ${target.attachmentId} was not found.`,
-          failureKind: "per-message-not-found",
-        };
-      }
-      if (matchedPart.decodedBytes.byteLength > maxBytes.value) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: `Decoded attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
-          failureKind: "systemic",
-        };
-      }
+      if (parsed === null)
+        return folderDownloadFail(
+          folderUnavailable(
+            `Could not parse EML message ${target.sourceMessageId.value}.`,
+          ),
+        );
+      const matchedPart = parsed.partsById.get(target.attachmentId);
+      if (matchedPart === undefined)
+        return folderDownloadFail(
+          folderUnavailable(
+            `Attachment part ${target.attachmentId} was not found.`,
+          ),
+          "per-message-not-found",
+        );
+      if (matchedPart.decodedBytes.byteLength > maxBytes.value)
+        return folderDownloadFail(
+          folderUnavailable(
+            `Decoded attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
+          ),
+        );
+      if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
       const written = await writeSafeAttachmentFile(
         outputPath,
         matchedPart.decodedBytes,
       );
-      if (!written.ok) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: written.reason,
-          failureKind: "systemic",
-        };
-      }
+      if (!written.ok)
+        return folderDownloadFail(folderUnavailable(written.reason));
       const fingerprint = readContentFingerprint(matchedPart.decodedBytes);
-      if (!fingerprint.ok) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: fingerprint.reason,
-          failureKind: "systemic",
-        };
-      }
+      if (!fingerprint.ok)
+        return folderDownloadFail(folderUnavailable(fingerprint.reason));
       return {
         ok: true,
         outputPath,

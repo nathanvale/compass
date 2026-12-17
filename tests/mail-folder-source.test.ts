@@ -39,6 +39,14 @@ function mustParse<T>(
 
 const effectiveSinceMs = 1_765_872_000_000;
 const untilMs = 1_765_958_400_000;
+const defaultWindow = {
+  effectiveSinceMs: mustParse(EpochMs.parse(effectiveSinceMs)),
+  untilMs: mustParse(EpochMs.parse(untilMs)),
+};
+const makeFolderSource = (folderPath: string) =>
+  buildFolderMailSource({
+    provider: { kind: "eml-folder", folderPath, dkimPolicy: "if-present" },
+  });
 
 function makePlainEml(subject: string, messageId: string, ms: number): string {
   return [
@@ -136,7 +144,6 @@ describe("buildFolderMailSource edge cases", () => {
     const parsed = readFolderMailMessage({
       sourceMessageId: mustParse(SourceMessageId.parse("eml:nested.eml")),
       rawText,
-      fallbackMtimeMs: effectiveSinceMs,
     });
     expect(parsed).not.toBeNull();
     if (parsed === null) return;
@@ -159,7 +166,6 @@ describe("buildFolderMailSource edge cases", () => {
     const parsed = readFolderMailMessage({
       sourceMessageId: mustParse(SourceMessageId.parse("eml:empty.eml")),
       rawText,
-      fallbackMtimeMs: effectiveSinceMs,
     });
     expect(parsed).not.toBeNull();
     if (parsed === null) return;
@@ -312,6 +318,175 @@ describe("buildFolderMailSource edge cases", () => {
       );
       expect(downloaded.failureKind).toBe("systemic");
       expect(downloaded.reason).toContain("ELOOP");
+    }
+  });
+
+  test("isolates .eml exceeding maxMimeDepth (40 nested multiparts) into EML_PARSE_FAILED while returning sibling valid message", async () => {
+    const root = createTempFolder("compass-30-eml-depth-");
+    const folder = join(root, "inbox");
+    mkdirSync(folder, { recursive: true });
+    let nested = [
+      'Content-Type: text/plain; charset="utf-8"',
+      "",
+      "deep leaf",
+    ].join("\r\n");
+    for (let depth = 40; depth >= 1; depth -= 1) {
+      const boundary = `b_depth_${String(depth)}`;
+      nested = [
+        `Content-Type: multipart/mixed; boundary="${boundary}"`,
+        "",
+        `--${boundary}`,
+        nested,
+        `--${boundary}--`,
+      ].join("\r\n");
+    }
+    const deepEml = [
+      "From: Compass <compass@compass.email>",
+      "To: parent@example.com",
+      "Subject: Deeply nested",
+      `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
+      "Message-ID: <deep@compass.email>",
+      "MIME-Version: 1.0",
+      nested,
+      "",
+    ].join("\r\n");
+    writeFileSync(join(folder, "01-deep.eml"), deepEml);
+    writeFileSync(
+      join(folder, "02-valid.eml"),
+      makePlainEml("Valid sibling", "<valid@compass.email>", effectiveSinceMs),
+    );
+
+    const result = await makeFolderSource(folder).readWindow({
+      window: defaultWindow,
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.messages.map((m) => m.subject)).toEqual(["Valid sibling"]);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0]?.sourceMessageId.value).toBe("eml:01-deep.eml");
+    expect(result.failures[0]?.code, result.failures[0]?.reason).toBe(
+      "EML_PARSE_FAILED",
+    );
+  });
+
+  test("refuses truncated multipart missing closing boundary and delimiterless multipart with EML_PARSE_FAILED", async () => {
+    const root = createTempFolder("compass-30-eml-trunc-mp-");
+    const folder = join(root, "inbox");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "01-truncated.eml"),
+      [
+        "From: Compass <compass@compass.email>",
+        "Subject: Truncated multipart",
+        `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
+        "Message-ID: <trunc@compass.email>",
+        'Content-Type: multipart/mixed; boundary="b_trunc"',
+        "",
+        "--b_trunc",
+        'Content-Type: text/plain; charset="utf-8"',
+        "",
+        "Body without closing delimiter.",
+      ].join("\r\n"),
+    );
+    writeFileSync(
+      join(folder, "02-delimiterless.eml"),
+      [
+        "From: Compass <compass@compass.email>",
+        "Subject: Delimiterless multipart",
+        `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
+        "Message-ID: <nodelim@compass.email>",
+        'Content-Type: multipart/mixed; boundary="b_missing"',
+        "",
+        "Plain text with zero matching delimiters.",
+      ].join("\r\n"),
+    );
+
+    const result = await makeFolderSource(folder).readWindow({
+      window: defaultWindow,
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.messages).toEqual([]);
+    expect(
+      result.failures.map((f) => ({
+        id: f.sourceMessageId.value,
+        code: f.code,
+      })),
+    ).toEqual([
+      { id: "eml:01-truncated.eml", code: "EML_PARSE_FAILED" },
+      { id: "eml:02-delimiterless.eml", code: "EML_PARSE_FAILED" },
+    ]);
+  });
+
+  test("fails closed on missing or invalid Date header with EML_PARSE_FAILED and distinct downloadAttachment parse failure", async () => {
+    const root = createTempFolder("compass-30-eml-nodate-");
+    const folder = join(root, "inbox");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, "01-nodate.eml"),
+      [
+        "From: Compass <compass@compass.email>",
+        "Subject: Missing date",
+        "Message-ID: <nodate@compass.email>",
+        "",
+        "Body without Date header.",
+      ].join("\r\n"),
+    );
+    writeFileSync(
+      join(folder, "02-baddate.eml"),
+      [
+        "From: Compass <compass@compass.email>",
+        "Subject: Invalid date",
+        "Date: yesterday",
+        "Message-ID: <baddate@compass.email>",
+        "",
+        "Body with invalid Date header.",
+      ].join("\r\n"),
+    );
+
+    const source = makeFolderSource(folder);
+    const result = await source.readWindow({
+      window: {
+        effectiveSinceMs: mustParse(EpochMs.parse(0)),
+        untilMs: mustParse(EpochMs.parse(Date.now() + 86_400_000)),
+      },
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.messages).toEqual([]);
+    expect(
+      result.failures.map((f) => ({
+        id: f.sourceMessageId.value,
+        code: f.code,
+      })),
+    ).toEqual([
+      { id: "eml:01-nodate.eml", code: "EML_PARSE_FAILED" },
+      { id: "eml:02-baddate.eml", code: "EML_PARSE_FAILED" },
+    ]);
+
+    const downloaded = await source.downloadAttachment({
+      target: {
+        sourceMessageId: mustParse(SourceMessageId.parse("eml:01-nodate.eml")),
+        key: { kind: "mime", partId: "0" },
+        attachmentId: "0",
+        filename: "doc.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 10,
+      },
+      outputPath: join(root, "out.pdf"),
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(downloaded.ok).toBe(false);
+    if (!downloaded.ok) {
+      expect(downloaded.causeCode).toBe(
+        "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+      );
+      expect(downloaded.failureKind).toBe("systemic");
+      expect(downloaded.reason.toLowerCase()).toContain("parse");
     }
   });
 });
