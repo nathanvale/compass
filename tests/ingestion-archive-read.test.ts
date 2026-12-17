@@ -194,7 +194,7 @@ describe("IngestionArchive.readOriginal and offline edge cases", () => {
             {
               key: attKey,
               locator: attLocator,
-              name: "empty.txt",
+              name: "?userId=123",
               contentType: "text/plain",
               sizeBytes: 0,
               fingerprint: stagedZero.value.fingerprint,

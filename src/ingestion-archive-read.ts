@@ -61,7 +61,7 @@ function resolveReadLimits(
   return {
     rootDir,
     metadataJsonMaxBytes: maxArchiveJsonBytes,
-    mailJsonMaxBytes: Math.max(maxArchiveJsonBytes, effectivePayloadCap),
+    mailJsonMaxBytes: Math.max(maxArchiveJsonBytes, effectivePayloadCap * 2),
     blobMaxBytes: effectivePayloadCap,
     signal: options?.signal,
   };
@@ -221,7 +221,7 @@ async function readMailAttachmentOriginal(
   const parentLocator = readNonEmptyString(
     readRuleRecord(loaded.value, "parentLocator"),
   );
-  const name = readNonEmptyString(readRuleRecord(loaded.value, "name"));
+  const name = readRuleRecord(loaded.value, "name");
   const contentType = readNonEmptyString(
     readRuleRecord(loaded.value, "contentType"),
   );
@@ -234,7 +234,7 @@ async function readMailAttachmentOriginal(
     readRuleRecord(loaded.value, "kind") !== "mail-attachment" ||
     readRuleRecord(loaded.value, "locator") !== expectedLocator ||
     parentLocator === null ||
-    name === null ||
+    typeof name !== "string" ||
     contentType === null ||
     sizeBytes === null ||
     !fingerprint.ok
