@@ -64,7 +64,7 @@ export function portalFolderPath(
   };
 }
 
-function readPrivateJson(
+export function readConfigJson(
   configFolder: string,
   entryName: string,
 ): RuleCheck<unknown> {
@@ -109,7 +109,7 @@ export function readPortalConfigFolder(
   configFolder: RuleCheck<string>,
 ): RuleCheck<PortalConfig> {
   if (!configFolder.ok) return configFolder;
-  const raw = readPrivateJson(configFolder.value, "portal.json");
+  const raw = readConfigJson(configFolder.value, "portal.json");
   if (!raw.ok) return raw;
   return readPortalConfig(raw.value);
 }
@@ -118,7 +118,7 @@ export function readCredentialMapLabel(
   configFolder: string,
   credentialLabel: string,
 ): RuleCheck<string> {
-  const raw = readPrivateJson(configFolder, "1password.json");
+  const raw = readConfigJson(configFolder, "1password.json");
   if (!raw.ok) return raw;
   const parsed = readCredentialMap(raw.value);
   if (!parsed.ok) return parsed;

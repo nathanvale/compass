@@ -6,6 +6,7 @@ import type {
 
 export type CliHelpGroup =
   | "Session"
+  | "Mail"
   | "Feed"
   | "Alerts"
   | "Attachments"
@@ -34,9 +35,14 @@ const allowedOptionKeys = new Set(["commands", "summary", "note"]);
 const defaultSummary =
   "Manage Portal Sessions and read or download Feed items, Alerts, and Attachments.";
 const defaultAgentStartNote =
-  "Start with session status. Add --json for structured output, <route> --help for scoped options, or --discover-command <identity> for full schemas and stations.";
+  "Start with mail status or session status. Add --json for structured output, <route> --help for scoped options, or --discover-command <identity> for full schemas and stations.";
 
 const curatedCommandSpecs: readonly CuratedCommandSpec[] = [
+  {
+    route: ["mail", "status"],
+    invocation: "mail status",
+    summary: "Check local Mail config and read-only Mail source readiness.",
+  },
   {
     route: ["session", "status"],
     invocation: "session status",

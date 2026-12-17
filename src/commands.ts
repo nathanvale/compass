@@ -11,6 +11,9 @@ import { buildAttachmentCommands } from "./attachment-commands.ts";
 import { buildFeedCommands } from "./feed-commands.ts";
 import { buildFeedDownloadCommand } from "./feed-download.ts";
 import { buildFeedExportCommand } from "./feed-export-command.ts";
+import { buildMailCommands } from "./mail-commands.ts";
+import type { MailConfig } from "./mail-config.ts";
+import type { MailSource } from "./mail-source.ts";
 import { buildCliHelp } from "./cli-help.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { portalAdapter } from "./portal-adapter.ts";
@@ -67,8 +70,21 @@ type CliSetup = {
   readonly refreshAdapter?: CredentialRefreshAdapter;
   readonly securityExecutable?: string | null;
   readonly onePasswordExecutable?: string | null;
+  readonly gogExecutable?: string | null;
+  readonly environment?: Readonly<Record<string, string | undefined>>;
+  readonly clock?: () => number;
+  readonly mailSource?: (config: MailConfig) => MailSource;
   readonly maxFeedPages?: number;
 };
+
+function resolveExecutablePath(
+  override: string | null | undefined,
+  binaryName: string,
+  toPath: (raw: string) => ParsedPath,
+): ParsedPath | null {
+  const raw = override === undefined ? Bun.which(binaryName) : override;
+  return raw === null ? null : toPath(raw);
+}
 
 export function buildCli(options: CliSetup) {
   const state = stateAddon({
@@ -80,9 +96,11 @@ export function buildCli(options: CliSetup) {
   const executables: {
     security: ParsedPath | null;
     onePassword: ParsedPath | null;
+    gog: ParsedPath | null;
   } = {
     security: null,
     onePassword: null,
+    gog: null,
   };
   const sessionAdapter =
     options.sessionAdapter ??
@@ -150,8 +168,18 @@ export function buildCli(options: CliSetup) {
       ? {}
       : { maxFeedPages: options.maxFeedPages }),
   });
+  const [mailStatus] = buildMailCommands({
+    configFolder: options.configFolder,
+    environment: options.environment ?? process.env,
+    clock: options.clock ?? (() => Date.now()),
+    gogExecutable: () => executables.gog,
+    ...(options.mailSource === undefined
+      ? {}
+      : { mailSource: options.mailSource }),
+  });
   const allCommands = [
     status,
+    mailStatus,
     sessionStatus,
     sessionImport,
     sessionRefresh,
@@ -170,18 +198,21 @@ export function buildCli(options: CliSetup) {
     state: state.descriptor,
     installedAddons: ["state", "programs"],
   });
-  const rawSecurity =
-    options.securityExecutable === undefined
-      ? Bun.which("security")
-      : options.securityExecutable;
-  const rawOnePassword =
-    options.onePasswordExecutable === undefined
-      ? Bun.which("op")
-      : options.onePasswordExecutable;
-  executables.security =
-    rawSecurity === null ? null : contract.boundary.path(rawSecurity);
-  executables.onePassword =
-    rawOnePassword === null ? null : contract.boundary.path(rawOnePassword);
+  executables.security = resolveExecutablePath(
+    options.securityExecutable,
+    "security",
+    contract.boundary.path,
+  );
+  executables.onePassword = resolveExecutablePath(
+    options.onePasswordExecutable,
+    "op",
+    contract.boundary.path,
+  );
+  executables.gog = resolveExecutablePath(
+    options.gogExecutable,
+    "gog",
+    contract.boundary.path,
+  );
   return {
     contract,
     setup: {
