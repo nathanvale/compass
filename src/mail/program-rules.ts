@@ -134,6 +134,7 @@ export function buildMailWindowText(
 }
 
 type DoctorScanState = {
+  sawAnyCredential: boolean;
   sawTargetCredential: boolean;
   sawAnyRefresh: boolean;
   sawTargetRefresh: boolean;
@@ -144,61 +145,90 @@ function inspectScopedDoctorEntry(
   name: string,
   entryStatus: string,
   matchesTarget: boolean,
-  onTarget: () => void,
+  onTargetOk: () => void,
   state: DoctorScanState,
 ): string | null {
   if (!matchesTarget) {
     if (entryStatus === "error") state.sawUnrelatedScopedError = true;
     return null;
   }
-  onTarget();
-  return entryStatus === "error"
-    ? `gog auth doctor reported failing ${name}.`
-    : null;
+  if (entryStatus !== "ok")
+    return `gog auth doctor reported ${entryStatus} for ${name}.`;
+  onTargetOk();
+  return null;
 }
 
 function inspectDoctorEntry(
   entry: unknown,
   targetCredential: string,
-  targetRefresh: string | null,
+  targetRefresh: string,
   state: DoctorScanState,
 ): string | null {
   const entryName = readRuleRecord(entry, "name");
   const entryStatus = readRuleRecord(entry, "status");
-  if (typeof entryStatus !== "string")
+  if (
+    typeof entryName !== "string" ||
+    entryName.trim().length === 0 ||
+    typeof entryStatus !== "string" ||
+    entryStatus.trim().length === 0
+  )
     return "gog auth doctor reported a malformed check entry.";
-  const name = typeof entryName === "string" ? entryName : "";
-  if (name.startsWith("credentials.")) {
+  const normalizedName = entryName.toLowerCase();
+  if (normalizedName.startsWith("credentials.")) {
+    state.sawAnyCredential = true;
     return inspectScopedDoctorEntry(
-      name,
+      entryName,
       entryStatus,
-      name === targetCredential,
+      normalizedName === targetCredential,
       () => {
         state.sawTargetCredential = true;
       },
       state,
     );
   }
-  if (name.startsWith("refresh.")) {
+  if (normalizedName.startsWith("refresh.")) {
     state.sawAnyRefresh = true;
     return inspectScopedDoctorEntry(
-      name,
+      entryName,
       entryStatus,
-      targetRefresh !== null && name.toLowerCase() === targetRefresh,
+      normalizedName === targetRefresh,
       () => {
         state.sawTargetRefresh = true;
       },
       state,
     );
   }
-  return entryStatus === "error"
-    ? "gog auth doctor reported a failing check."
-    : null;
+  return entryStatus === "ok"
+    ? null
+    : `gog auth doctor reported ${entryStatus} for ${entryName}.`;
+}
+
+function checkDoctorScanState(
+  status: string,
+  targetCredential: string,
+  targetRefresh: string,
+  state: DoctorScanState,
+): string | null {
+  if (status === "ok") {
+    if (state.sawAnyCredential && !state.sawTargetCredential)
+      return `gog auth doctor did not report ${targetCredential}.`;
+    if (state.sawAnyRefresh && !state.sawTargetRefresh)
+      return `gog auth doctor did not report ${targetRefresh}.`;
+    return null;
+  }
+  if (
+    status === "error" &&
+    state.sawTargetCredential &&
+    state.sawTargetRefresh &&
+    state.sawUnrelatedScopedError
+  )
+    return null;
+  return `gog auth doctor reported status ${status}.`;
 }
 
 export function checkMailProgramJson(
   parsed: unknown,
-  account?: string,
+  account: string,
   client?: string,
 ): string | null {
   const status = readRuleRecord(parsed, "status");
@@ -207,13 +237,11 @@ export function checkMailProgramJson(
   const checks = readRuleRecord(parsed, "checks");
   if (!Array.isArray(checks))
     return "gog auth doctor response is missing a checks array.";
-  const clientName = client ?? "default";
-  const targetCredential = `credentials.${clientName}`;
-  const targetRefresh =
-    account === undefined
-      ? null
-      : `refresh.${clientName}.${account.toLowerCase()}`;
+  const normalizedClient = (client ?? "default").toLowerCase();
+  const targetCredential = `credentials.${normalizedClient}`;
+  const targetRefresh = `refresh.${normalizedClient}.${account.toLowerCase()}`;
   const state: DoctorScanState = {
+    sawAnyCredential: false,
     sawTargetCredential: false,
     sawAnyRefresh: false,
     sawTargetRefresh: false,
@@ -228,11 +256,5 @@ export function checkMailProgramJson(
     );
     if (failure !== null) return failure;
   }
-  if (status === "ok") return null;
-  const targetReady =
-    state.sawTargetCredential &&
-    (!state.sawAnyRefresh || state.sawTargetRefresh);
-  return targetReady && state.sawUnrelatedScopedError
-    ? null
-    : `gog auth doctor reported status ${status}.`;
+  return checkDoctorScanState(status, targetCredential, targetRefresh, state);
 }
