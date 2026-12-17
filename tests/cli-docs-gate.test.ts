@@ -36,6 +36,11 @@ const pathOptionManifest: Readonly<Record<string, PathOptionManifestEntry>> = {
     reason:
       "Writes an agent-wiki-core BatchV1 JSON document atomically to a local path.",
   },
+  "mail export :: --batch-out": {
+    kind: "json",
+    reason:
+      "Writes an agent-wiki-core BatchV1 JSON document atomically to a local path.",
+  },
 };
 
 function isLocalFileOption(option: DiscoveredOption): boolean {
@@ -135,7 +140,7 @@ describe("CLI docs and input-option manifest conformance", () => {
         !(command.route[0]?.startsWith("-") ?? false),
     );
     const readmeText = readFileSync(readmeLocation, "utf8");
-    expect(mountedCommands.length).toBe(11);
+    expect(mountedCommands.length).toBe(13);
     expect(checkReadmeRoutes(readmeText, mountedCommands)).toEqual([]);
   });
 
@@ -159,6 +164,7 @@ describe("CLI docs and input-option manifest conformance", () => {
     const stripped = readmeText.replaceAll("--batch-out", "");
     const missing = checkReadmeRoutes(stripped, discovered);
     expect(missing).toEqual([
+      'README.md does not document file option "--batch-out" for route "mail export".',
       'README.md does not document file option "--batch-out" for route "feed export".',
     ]);
   });
@@ -208,10 +214,12 @@ describe("CLI docs and input-option manifest conformance", () => {
         : { "session import :: --file": sessionImportEntry },
     );
     expect(unclassified).toEqual([
-      "Unclassified file option: feed export :: --batch-out",
+      "Unclassified file option: mail export :: --batch-out",
       "Unclassified file option: session import :: --file",
+      "Unclassified file option: feed export :: --batch-out",
     ]);
     expect(outputMissing).toEqual([
+      "Unclassified file option: mail export :: --batch-out",
       "Unclassified file option: feed export :: --batch-out",
     ]);
     expect(stale).toEqual(["Stale manifest entry: alert list :: --draft"]);

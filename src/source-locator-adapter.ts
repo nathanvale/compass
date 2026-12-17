@@ -4,7 +4,7 @@ import type {
 } from "agent-wiki-core/ingestion";
 import type { ArchivedAttachmentOutcome } from "./attachment-path.ts";
 import { readArchivedAttachment } from "./attachment-path.ts";
-import { parseSourceLocator } from "./feed-export.ts";
+import { buildAttachmentLocator, parseSourceLocator } from "./feed-export.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { readFeedItems } from "./portal-feed.ts";
 import type { FeedWindow } from "./portal-window.ts";
@@ -128,6 +128,9 @@ export function sourceLocatorAdapter(
       case "feed":
         return await resolveFeedItem(setup, parsed.feedItemId);
       case "attachment":
+        if (buildAttachmentLocator(parsed.attachmentId) !== locator) {
+          return { status: "not-found" };
+        }
         try {
           const archived = await readArchivedAttachment(
             setup.outputFolder,

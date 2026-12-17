@@ -239,6 +239,20 @@ export class MailMessageId extends BrandedText {
   };
 }
 
+export class PortalStubId extends BrandedText {
+  readonly #portalStubBrand = "PortalStubId";
+
+  private constructor(id: string) {
+    super(id);
+    void this.#portalStubBrand;
+  }
+
+  static readonly parse = (raw: unknown): RuleCheck<PortalStubId> => {
+    const parsed = parseTokenIdentifier(raw, "Portal stub ID");
+    return parsed.ok ? succeed(new PortalStubId(parsed.value)) : parsed;
+  };
+}
+
 export class ContentFingerprint extends BrandedText {
   readonly #fingerprintBrand = "ContentFingerprint";
 

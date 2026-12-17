@@ -1,8 +1,13 @@
 import type { ParsedPath, commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
+import type { stateAddon } from "agent-cli-kernel/addons/state";
+import { checkAttachmentFolder } from "./attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
+import type { DeadLetterEntry } from "./ingestion-archive.ts";
+import { buildIngestionArchive } from "./ingestion-archive.ts";
 import type { MailConfig, SchoolDomain, SchoolId } from "./mail-config.ts";
 import { readMailConfig } from "./mail-config.ts";
+import { buildMailExportCommand } from "./mail-export.ts";
 import type { MailSource } from "./mail-source.ts";
 import { buildMailSource } from "./mail-source.ts";
 import { readConfigJson } from "./portal-config.ts";
@@ -10,6 +15,7 @@ import {
   formatPortalRefusalText,
   noActionRecord,
   noActionRequest,
+  portalActionStep,
   portalRefusalMap,
   portalRefusalRecord,
   portalRuleWords,
@@ -18,10 +24,13 @@ import type { RuleCheck } from "./rules.ts";
 
 type MailCommandsSetup = {
   readonly configFolder: RuleCheck<string>;
+  readonly stateFolder: RuleCheck<string>;
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly clock: () => number;
   readonly gogExecutable: () => ParsedPath | null;
   readonly mailSource?: (config: MailConfig) => MailSource;
+  readonly state: ReturnType<typeof stateAddon>;
+  readonly maxBatchItems?: number;
 };
 
 const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
@@ -213,5 +222,112 @@ export function buildMailCommands(setup: MailCommandsSetup) {
       );
     },
   });
-  return [mailStatus] as const;
+
+  const mailExport = buildMailExportCommand(setup);
+
+  const deadLetterIdentity = "compass.mail.dead-letter";
+  const pathRepairText =
+    "Pass a valid non-symlink Ingestion archive directory to --out-dir.";
+  const archiveReadRepairText =
+    "Inspect dead-letter.json permissions and integrity inside --out-dir, then retry.";
+  const mailDeadLetter = command({
+    identity: deadLetterIdentity,
+    route: ["mail", "dead-letter"],
+    group: "Mail" satisfies CliHelpGroup,
+    summary:
+      "List sanitized Dead letter entries from the local Ingestion archive without mutating disk.",
+    input: {
+      ...noActionRequest,
+      options: [
+        {
+          name: "--out-dir",
+          aliases: [],
+          summary:
+            "Ingestion archive root directory containing dead-letter.json.",
+          required: true,
+          repeatable: false,
+          value: {
+            kind: "string",
+            minLength: 1,
+            maxLength: 2048,
+            choices: null,
+            pattern: null,
+          },
+        },
+      ],
+    },
+    capabilities: {},
+    stations: [
+      station(portalRefusalMap, {
+        ...portalRuleWords,
+        commandIdentity: deadLetterIdentity,
+        causeCode: succeeded,
+        trigger: "Sanitized Dead letter entries were read without mutations.",
+        repairAction: null,
+        guidance: { next: { kind: "done" } },
+        independentObservable: `${deadLetterIdentity}:listed`,
+      }),
+      station(portalRefusalMap, {
+        ...portalRuleWords,
+        commandIdentity: deadLetterIdentity,
+        causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+        trigger: "The --out-dir path is invalid or a symlink.",
+        repairAction: pathRepairText,
+        guidance: { next: { kind: "instruction", text: pathRepairText } },
+        independentObservable: `${deadLetterIdentity}:path-refused`,
+      }),
+      station(portalRefusalMap, {
+        ...portalRuleWords,
+        commandIdentity: deadLetterIdentity,
+        causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+        trigger: "dead-letter.json is a symlink, unreadable, or malformed.",
+        repairAction: archiveReadRepairText,
+        guidance: {
+          handoff: {
+            owner: "human",
+            reason: "dead-letter.json could not be read safely.",
+            inspect: [portalActionStep],
+          },
+        },
+        independentObservable: `${deadLetterIdentity}:archive-unreadable`,
+      }),
+    ],
+    run: async (input, context) => {
+      const folderCheck = checkAttachmentFolder(input["--out-dir"]);
+      if (!folderCheck.ok) {
+        return context.result(
+          {
+            commandIdentity: deadLetterIdentity,
+            causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+          },
+          portalRefusalRecord(folderCheck.reason, pathRepairText),
+        );
+      }
+      const archive = buildIngestionArchive({ outDir: folderCheck.value });
+      const entries: RuleCheck<readonly DeadLetterEntry[]> =
+        await archive.listDeadLetters();
+      if (!entries.ok) {
+        return context.result(
+          {
+            commandIdentity: deadLetterIdentity,
+            causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+          },
+          portalRefusalRecord(entries.reason, archiveReadRepairText),
+        );
+      }
+      return context.result(
+        { commandIdentity: deadLetterIdentity, causeCode: succeeded },
+        {
+          message: `Found ${String(entries.value.length)} Dead letter entries in ${folderCheck.value}.`,
+          data: {
+            outDir: folderCheck.value,
+            entries: entries.value,
+          },
+          effects: noActionRecord,
+        },
+      );
+    },
+  });
+
+  return [mailStatus, mailExport, mailDeadLetter] as const;
 }
