@@ -6,6 +6,7 @@ import { readPortalSession } from "./portal-config.ts";
 import type { FeedItem } from "./portal-feed.ts";
 import { readFeedItems } from "./portal-feed.ts";
 import {
+  buildPortalChallengeRule,
   noActionRecord,
   noActionRequest,
   portalFeedReadRefusal,
@@ -142,6 +143,7 @@ export async function readFeedWindowItems(input: {
         | "DOMAIN_COMPASS_SESSION_MISSING"
         | "DOMAIN_COMPASS_SESSION_EXPIRED"
         | "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT"
+        | "DOMAIN_COMPASS_PORTAL_CHALLENGED"
         | "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE";
       readonly record:
         | ReturnType<typeof portalRefusalRecord>
@@ -294,6 +296,7 @@ export function buildFeedCommands(setup: PortalReadSetup) {
         },
         independentObservable: "compass.feed.list:session-expired-import",
       }),
+      buildPortalChallengeRule(identity),
       station(portalRefusalMap, {
         commandIdentity: identity,
         causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",

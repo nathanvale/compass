@@ -9,6 +9,7 @@ import {
   readPortalText,
 } from "./portal-feed.ts";
 import {
+  buildPortalChallengeRule,
   noActionRecord,
   noActionRequest,
   portalReadRefusal,
@@ -208,6 +209,7 @@ export function buildAlertCommands(setup: PortalReadSetup) {
         },
         independentObservable: "compass.alert.list:session-expired-import",
       }),
+      buildPortalChallengeRule(identity),
       station(portalRefusalMap, {
         commandIdentity: identity,
         causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",

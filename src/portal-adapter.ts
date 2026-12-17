@@ -7,8 +7,21 @@ const defaultPortalTimeoutMilliseconds = 15_000;
 
 type PortalJsonOutcome =
   | { readonly kind: "ok"; readonly body: unknown }
+  | { readonly kind: "challenged" }
   | { readonly kind: "expired" }
   | { readonly kind: "unavailable"; readonly reason: string };
+
+type PortalStateCheck =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly outcome: { readonly kind: "challenged" } }
+  | { readonly ok: false; readonly outcome: { readonly kind: "expired" } }
+  | {
+      readonly ok: false;
+      readonly outcome: {
+        readonly kind: "unavailable";
+        readonly reason: string;
+      };
+    };
 
 type PortalJsonRequest = {
   readonly origin: PortalOrigin;
@@ -114,6 +127,12 @@ async function readBoundedText(
   }
 }
 
+function isChallengedResponse(response: Response): boolean {
+  return (
+    response.headers.get("cf-mitigated")?.trim().toLowerCase() === "challenge"
+  );
+}
+
 function isExpiredStatus(status: number): boolean {
   return status === 401 || status === 403 || (status >= 300 && status < 400);
 }
@@ -121,17 +140,11 @@ function isExpiredStatus(status: number): boolean {
 export async function checkPortalState(
   response: Response,
   session: RedactedSession,
-): Promise<
-  | { readonly ok: true }
-  | { readonly ok: false; readonly outcome: { readonly kind: "expired" } }
-  | {
-      readonly ok: false;
-      readonly outcome: {
-        readonly kind: "unavailable";
-        readonly reason: string;
-      };
-    }
-> {
+): Promise<PortalStateCheck> {
+  if (isChallengedResponse(response)) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false, outcome: { kind: "challenged" } };
+  }
   if (isExpiredStatus(response.status)) {
     await response.body?.cancel().catch(() => undefined);
     return { ok: false, outcome: { kind: "expired" } };

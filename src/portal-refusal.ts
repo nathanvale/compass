@@ -26,6 +26,7 @@ export const portalRefusalMap = {
   DOMAIN_COMPASS_SESSION_MISSING: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_EXPIRED: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT: nextRefusalRow,
+  DOMAIN_COMPASS_PORTAL_CHALLENGED: handoffRefusalRow,
   DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE: nextRefusalRow,
   DOMAIN_COMPASS_SESSION_INPUT_EMPTY: nextRefusalRow,
   DOMAIN_COMPASS_WINDOW_INVALID: nextRefusalRow,
@@ -85,6 +86,46 @@ export const portalActionStep = {
 export const portalRefusalText =
   "Run compass pending to see the unfinished operation, then inspect local Keychain custody before retrying.";
 
+export const portalChallengeText =
+  "Use Mail ingestion or human-attended browser capture for this Portal instead of live Portal requests.";
+
+export function buildPortalChallengeRule<const Identity extends string>(
+  identity: Identity,
+) {
+  return station(portalRefusalMap, {
+    ...portalRuleWords,
+    commandIdentity: identity,
+    causeCode: "DOMAIN_COMPASS_PORTAL_CHALLENGED",
+    trigger:
+      "The Portal returned an anti-bot challenge (cf-mitigated: challenge) blocking automated requests.",
+    repairAction: portalChallengeText,
+    guidance: {
+      handoff: {
+        owner: "human",
+        reason:
+          "The Portal returned a Cloudflare anti-bot challenge that automated requests cannot bypass.",
+        inspect: [
+          {
+            kind: "instruction",
+            text: portalChallengeText,
+          },
+        ],
+      },
+    },
+    independentObservable: `${identity}:portal-challenged`,
+  });
+}
+
+function portalChallengeRefusal(config: PortalConfig) {
+  return {
+    causeCode: "DOMAIN_COMPASS_PORTAL_CHALLENGED" as const,
+    record: portalRefusalRecord(
+      `Portal ${config.portalOrigin.value} returned a Cloudflare anti-bot challenge.`,
+      portalChallengeText,
+    ),
+  };
+}
+
 export function formatPortalRefusalText(
   message: string,
   repairAction: string,
@@ -124,25 +165,40 @@ function sessionPortalRefusal(config: PortalConfig) {
 
 export function portalReadRefusal(
   outcome:
+    | { readonly kind: "challenged" }
     | { readonly kind: "expired" }
     | { readonly kind: "unavailable"; readonly reason: string },
   config: PortalConfig,
   unavailableRepairText: string,
 ) {
-  if (outcome.kind === "expired") return sessionPortalRefusal(config);
-  return {
-    causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE" as const,
-    record: {
-      message: formatPortalRefusalText(outcome.reason, unavailableRepairText),
-      data: null,
-      effects: noActionRecord,
-      retryDelayMilliseconds: 2_000,
-    },
-  };
+  switch (outcome.kind) {
+    case "challenged":
+      return portalChallengeRefusal(config);
+    case "expired":
+      return sessionPortalRefusal(config);
+    case "unavailable":
+      return {
+        causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE" as const,
+        record: {
+          message: formatPortalRefusalText(
+            outcome.reason,
+            unavailableRepairText,
+          ),
+          data: null,
+          effects: noActionRecord,
+          retryDelayMilliseconds: 2_000,
+        },
+      };
+    default: {
+      const unhandled: never = outcome;
+      return unhandled;
+    }
+  }
 }
 
 export function portalFeedReadRefusal(
   outcome:
+    | { readonly kind: "challenged" }
     | { readonly kind: "expired" }
     | { readonly kind: "truncated"; readonly pagesFetched: number }
     | { readonly kind: "unavailable"; readonly reason: string },
@@ -248,6 +304,7 @@ export function buildPortalDownloadRules<
       },
       independentObservable: `${identity}:session-expired-import`,
     }),
+    buildPortalChallengeRule(identity),
     station(portalRefusalMap, {
       commandIdentity: identity,
       causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",

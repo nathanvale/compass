@@ -8,6 +8,7 @@ import type {
 } from "agent-cli-kernel";
 import { programDetails } from "agent-cli-kernel/addons/programs";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
+import { checkPortalState } from "./portal-adapter.ts";
 import type { PortalOrigin, RefreshMode, RuleCheck } from "./rules.ts";
 import {
   RedactedSession,
@@ -47,6 +48,7 @@ export type CredentialRefreshAdapter = (request: {
 
 type PortalProbeResult =
   | { readonly kind: "valid" }
+  | { readonly kind: "challenged" }
   | { readonly kind: "expired" }
   | { readonly kind: "unavailable"; readonly reason: string };
 
@@ -217,22 +219,10 @@ export function portalSessionProbe(fetchFn: PortalRequest): PortalProbe {
           signal: combined,
         },
       );
-      await response.body?.cancel();
-      if (response.status >= 200 && response.status < 300)
-        return { kind: "valid" };
-      if (
-        response.status === 401 ||
-        response.status === 403 ||
-        (response.status >= 300 && response.status < 400)
-      )
-        return { kind: "expired" };
-      return {
-        kind: "unavailable",
-        reason: redactedSessionText(
-          `Portal responded with HTTP ${String(response.status)}.`,
-          session,
-        ),
-      };
+      const checked = await checkPortalState(response, session);
+      if (!checked.ok) return checked.outcome;
+      await response.body?.cancel().catch(() => undefined);
+      return { kind: "valid" };
     } catch {
       return {
         kind: "unavailable",
