@@ -135,9 +135,7 @@ function readContentFingerprint(bytes: Buffer): RuleCheck<ContentFingerprint> {
 
 export function readCauseCode(error: unknown): string {
   if (typeof error !== "object" || error === null) return "UNKNOWN";
-  const code: unknown = Object.hasOwn(error, "code")
-    ? Reflect.get(error, "code")
-    : undefined;
+  const code: unknown = Reflect.get(error, "code");
   return typeof code === "string" ? code : "UNKNOWN";
 }
 

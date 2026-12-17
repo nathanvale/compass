@@ -355,7 +355,8 @@ async function writeAtomicAttachment(input: {
     const reason =
       input.timeoutSignal.aborted ||
       input.callerSignal.aborted ||
-      isAbortError(error)
+      isAbortError(error) ||
+      isTimeoutError(error)
         ? abortReason(input.timeoutSignal, input.callerSignal, error)
         : "Could not write Attachment to disk.";
     return { kind: "unavailable", reason };
