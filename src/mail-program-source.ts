@@ -9,7 +9,11 @@ import type {
   MailRefusal,
   MailSource,
 } from "./mail-attachment.ts";
-import { downloadStagedAttachment, readCauseCode } from "./mail-attachment.ts";
+import {
+  downloadStagedAttachment,
+  readCauseCode,
+  writeStagedAttachment,
+} from "./mail-attachment.ts";
 import type { MailAddress, MailConfig } from "./mail-config.ts";
 import { SourceMessageId } from "./mail-config.ts";
 import { readProgramMailMessage } from "./mail-message.ts";
@@ -409,6 +413,15 @@ export function buildProgramMailSource(options: {
         return providerDownloadFail(
           `Attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
         );
+      if (target.inlineData !== undefined) {
+        const bytes = Buffer.from(target.inlineData, "base64url");
+        return await writeStagedAttachment({
+          outputPath,
+          bytes,
+          maxBytes: maxBytes.value,
+          signal,
+        });
+      }
       if (!checkProgramArg(target.attachmentId) || !checkProgramArg(outputPath))
         return providerDownloadFail("Invalid attachmentId or outputPath.");
       return await downloadStagedAttachment({

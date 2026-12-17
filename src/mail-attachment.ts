@@ -16,6 +16,7 @@ export type MailAttachmentTarget = {
   readonly sourceMessageId: SourceMessageId;
   readonly key: MailAttachmentKey;
   readonly attachmentId: string;
+  readonly inlineData?: string;
   readonly filename: string;
   readonly contentType: string;
   readonly sizeBytes: number;
@@ -123,9 +124,7 @@ export function checkMailAttachment(part: {
   return !mimeLower.startsWith("image/");
 }
 
-export function readContentFingerprint(
-  bytes: Buffer,
-): RuleCheck<ContentFingerprint> {
+function readContentFingerprint(bytes: Buffer): RuleCheck<ContentFingerprint> {
   const hex = createHash("sha256").update(bytes).digest("hex");
   return ContentFingerprint.parse(hex);
 }
@@ -145,10 +144,16 @@ async function checkAttachmentOutputPath(
 > {
   try {
     const stat = await lstat(outputPath);
-    if (stat.isSymbolicLink() || !stat.isFile()) {
+    if (stat.isSymbolicLink()) {
       return {
         ok: false,
-        reason: `Refusing non-regular or symlink output path ${outputPath}.`,
+        reason: `Refusing symlink output path ${outputPath} (ELOOP).`,
+      };
+    }
+    if (!stat.isFile()) {
+      return {
+        ok: false,
+        reason: `Refusing non-regular output path ${outputPath} (EINVAL).`,
       };
     }
     return { ok: true };
@@ -159,6 +164,122 @@ async function checkAttachmentOutputPath(
       ok: false,
       reason: `Could not inspect output path ${outputPath} (${code}).`,
     };
+  }
+}
+
+type AttachmentDownloadResult =
+  | {
+      readonly ok: true;
+      readonly outputPath: string;
+      readonly bytes: number;
+      readonly fingerprint: ContentFingerprint;
+    }
+  | (MailRefusal & {
+      readonly failureKind: "per-message-not-found" | "systemic";
+    });
+
+const attachmentAbortFail = (): MailRefusal & {
+  readonly failureKind: "systemic";
+} => ({
+  ok: false,
+  causeCode: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
+  reason: "Mail attachment download was aborted.",
+  failureKind: "systemic",
+});
+
+const attachmentProviderFail = (
+  reason: string,
+): MailRefusal & { readonly failureKind: "systemic" } => ({
+  ok: false,
+  causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+  reason,
+  failureKind: "systemic",
+});
+
+async function writeTempAttachmentBytes(
+  stagingPath: string,
+  bytes: Buffer,
+): Promise<
+  { readonly ok: true } | { readonly ok: false; readonly reason: string }
+> {
+  const noFollow =
+    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+  let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
+  try {
+    handle = await open(
+      stagingPath,
+      fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        fsConstants.O_WRONLY |
+        noFollow,
+      0o600,
+    );
+    await handle.writeFile(bytes);
+    await handle.chmod(0o600);
+    await handle.sync();
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `Could not write staged attachment ${stagingPath} (${readCauseCode(error)}).`,
+    };
+  } finally {
+    if (handle !== undefined) await handle.close();
+  }
+}
+
+export async function writeStagedAttachment(options: {
+  readonly outputPath: string;
+  readonly bytes: Buffer;
+  readonly maxBytes: number;
+  readonly signal: AbortSignal;
+}): Promise<AttachmentDownloadResult> {
+  if (options.signal.aborted) return attachmentAbortFail();
+  if (options.bytes.byteLength > options.maxBytes) {
+    return attachmentProviderFail(
+      `Decoded attachment size exceeds maxBytes (${String(options.maxBytes)}).`,
+    );
+  }
+  const safeOut = await checkAttachmentOutputPath(options.outputPath);
+  if (options.signal.aborted) return attachmentAbortFail();
+  if (!safeOut.ok) return attachmentProviderFail(safeOut.reason);
+
+  const fingerprint = readContentFingerprint(options.bytes);
+  if (!fingerprint.ok) return attachmentProviderFail(fingerprint.reason);
+
+  const stagingPath = join(
+    dirname(options.outputPath),
+    `.compass-attachment-${randomUUID()}.tmp`,
+  );
+  let published = false;
+  try {
+    const written = await writeTempAttachmentBytes(stagingPath, options.bytes);
+    if (!written.ok) return attachmentProviderFail(written.reason);
+    if (options.signal.aborted) return attachmentAbortFail();
+    const rechecked = await checkAttachmentOutputPath(options.outputPath);
+    if (!rechecked.ok) return attachmentProviderFail(rechecked.reason);
+    try {
+      await rename(stagingPath, options.outputPath);
+    } catch (error) {
+      return attachmentProviderFail(
+        `Could not publish downloaded attachment to ${options.outputPath} (${readCauseCode(error)}).`,
+      );
+    }
+    published = true;
+    return {
+      ok: true,
+      outputPath: options.outputPath,
+      bytes: options.bytes.byteLength,
+      fingerprint: fingerprint.value,
+    };
+  } finally {
+    if (!published) {
+      try {
+        await unlink(stagingPath);
+      } catch {
+        void 0;
+      }
+    }
   }
 }
 

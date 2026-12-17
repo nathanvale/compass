@@ -7,10 +7,10 @@ import type {
   MailRefusal,
   MailSource,
 } from "./mail-attachment.ts";
-import { readContentFingerprint, readCauseCode } from "./mail-attachment.ts";
+import { readCauseCode, writeStagedAttachment } from "./mail-attachment.ts";
 import type { MailConfig } from "./mail-config.ts";
 import { SourceMessageId } from "./mail-config.ts";
-import { readFolderMailMessage } from "./mail-message.ts";
+import { readFolderMailMessage } from "./mail-folder-message.ts";
 
 const maxEmlBytes = 50 * 1024 * 1024;
 const emlPrefix = "eml:";
@@ -176,7 +176,7 @@ async function readFolderEntry(options: {
   }
   const parsed = readFolderMailMessage({
     sourceMessageId: sourceId.value,
-    rawText: readResult.bytes.toString("utf8"),
+    rawBytes: readResult.bytes,
   });
   if (parsed === null) {
     return {
@@ -192,36 +192,6 @@ async function readFolderEntry(options: {
   return ms >= options.effectiveSinceMs && ms < options.untilMs
     ? { kind: "message", message: parsed.message }
     : { kind: "skip" };
-}
-
-async function writeSafeAttachmentFile(
-  outputPath: string,
-  bytes: Buffer,
-): Promise<
-  { readonly ok: true } | { readonly ok: false; readonly reason: string }
-> {
-  const noFollow =
-    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
-  let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
-  try {
-    handle = await open(
-      outputPath,
-      fsConstants.O_WRONLY |
-        fsConstants.O_CREAT |
-        fsConstants.O_TRUNC |
-        noFollow,
-      0o600,
-    );
-    await handle.writeFile(bytes);
-    return { ok: true };
-  } catch (error) {
-    return {
-      ok: false,
-      reason: `Could not write attachment to ${outputPath} (${readCauseCode(error)}).`,
-    };
-  } finally {
-    if (handle !== undefined) await handle.close();
-  }
 }
 
 async function resolveFolderAttachmentPath(
@@ -392,7 +362,7 @@ export function buildFolderMailSource(options: {
         );
       const parsed = readFolderMailMessage({
         sourceMessageId: target.sourceMessageId,
-        rawText: readResult.bytes.toString("utf8"),
+        rawBytes: readResult.bytes,
       });
       if (parsed === null)
         return folderDownloadFail(
@@ -408,28 +378,12 @@ export function buildFolderMailSource(options: {
           ),
           "per-message-not-found",
         );
-      if (matchedPart.decodedBytes.byteLength > maxBytes.value)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Decoded attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
-          ),
-        );
-      if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
-      const written = await writeSafeAttachmentFile(
+      return await writeStagedAttachment({
         outputPath,
-        matchedPart.decodedBytes,
-      );
-      if (!written.ok)
-        return folderDownloadFail(folderUnavailable(written.reason));
-      const fingerprint = readContentFingerprint(matchedPart.decodedBytes);
-      if (!fingerprint.ok)
-        return folderDownloadFail(folderUnavailable(fingerprint.reason));
-      return {
-        ok: true,
-        outputPath,
-        bytes: matchedPart.decodedBytes.byteLength,
-        fingerprint: fingerprint.value,
-      };
+        bytes: matchedPart.decodedBytes,
+        maxBytes: maxBytes.value,
+        signal,
+      });
     },
   };
 }
