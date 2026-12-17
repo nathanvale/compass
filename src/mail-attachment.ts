@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import type {
   ByteLimit,
   EpochMs,
@@ -36,6 +38,23 @@ export type MailMessage = {
   readonly attachments: readonly MailAttachmentTarget[];
 };
 
+export type MailRefusalCode =
+  | "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"
+  | "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED"
+  | "TRANSIENT_COMPASS_MAIL_UNAVAILABLE";
+
+export type MailRefusal = {
+  readonly ok: false;
+  readonly causeCode: MailRefusalCode;
+  readonly reason: string;
+};
+
+export type MailMessageRefusal = {
+  readonly sourceMessageId: SourceMessageId;
+  readonly reason: string;
+  readonly code: string;
+};
+
 export type MailSource = {
   readonly checkHealth: (request: { readonly signal: AbortSignal }) => Promise<
     | {
@@ -43,14 +62,7 @@ export type MailSource = {
         readonly providerKind: "gog" | "eml-folder";
         readonly detail: string;
       }
-    | {
-        readonly ok: false;
-        readonly causeCode:
-          | "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"
-          | "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED"
-          | "TRANSIENT_COMPASS_MAIL_UNAVAILABLE";
-        readonly reason: string;
-      }
+    | MailRefusal
   >;
   readonly readWindow: (request: {
     readonly window: {
@@ -62,19 +74,12 @@ export type MailSource = {
     | {
         readonly ok: true;
         readonly messages: readonly MailMessage[];
-        readonly failures: readonly {
-          readonly sourceMessageId: SourceMessageId;
-          readonly reason: string;
-          readonly code: string;
-        }[];
+        readonly failures: readonly MailMessageRefusal[];
       }
+    | MailRefusal
     | {
         readonly ok: false;
-        readonly causeCode:
-          | "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"
-          | "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED"
-          | "TRANSIENT_COMPASS_MAIL_UNAVAILABLE"
-          | "DOMAIN_COMPASS_WINDOW_TRUNCATED";
+        readonly causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED";
         readonly reason: string;
       }
   >;
@@ -90,15 +95,9 @@ export type MailSource = {
         readonly bytes: number;
         readonly fingerprint: ContentFingerprint;
       }
-    | {
-        readonly ok: false;
-        readonly causeCode:
-          | "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"
-          | "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED"
-          | "TRANSIENT_COMPASS_MAIL_UNAVAILABLE";
-        readonly reason: string;
-        readonly perMessageNotFound?: boolean;
-      }
+    | (MailRefusal & {
+        readonly failureKind: "per-message-not-found" | "systemic";
+      })
   >;
 };
 
@@ -128,4 +127,107 @@ export function readContentFingerprint(
 ): RuleCheck<ContentFingerprint> {
   const hex = createHash("sha256").update(bytes).digest("hex");
   return ContentFingerprint.parse(hex);
+}
+
+export function readCauseCode(error: unknown): string {
+  if (typeof error !== "object" || error === null) return "UNKNOWN";
+  const code: unknown = Object.hasOwn(error, "code")
+    ? Reflect.get(error, "code")
+    : undefined;
+  return typeof code === "string" ? code : "UNKNOWN";
+}
+
+export async function checkAttachmentOutputPath(
+  outputPath: string,
+): Promise<
+  { readonly ok: true } | { readonly ok: false; readonly reason: string }
+> {
+  try {
+    const stat = await lstat(outputPath);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return {
+        ok: false,
+        reason: `Refusing non-regular or symlink output path ${outputPath}.`,
+      };
+    }
+    return { ok: true };
+  } catch (error) {
+    const code = readCauseCode(error);
+    if (code === "ENOENT") return { ok: true };
+    return {
+      ok: false,
+      reason: `Could not inspect output path ${outputPath} (${code}).`,
+    };
+  }
+}
+
+export async function readAttachmentContentFingerprint(options: {
+  readonly outputPath: string;
+  readonly maxBytes: number;
+  readonly signal: AbortSignal;
+}): Promise<
+  | {
+      readonly ok: true;
+      readonly bytes: number;
+      readonly fingerprint: ContentFingerprint;
+    }
+  | {
+      readonly ok: false;
+      readonly kind: "aborted" | "error";
+      readonly reason: string;
+    }
+> {
+  const noFollow =
+    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+  let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
+  try {
+    handle = await open(options.outputPath, fsConstants.O_RDONLY | noFollow);
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile() || fdStat.size > options.maxBytes) {
+      return {
+        ok: false,
+        kind: "error",
+        reason:
+          "Downloaded attachment failed regular-file or size verification.",
+      };
+    }
+    const chunk = Buffer.alloc(Math.min(64 * 1024, options.maxBytes + 1));
+    const hash = createHash("sha256");
+    let totalBytes = 0;
+    while (true) {
+      if (options.signal.aborted) {
+        return {
+          ok: false,
+          kind: "aborted",
+          reason: "Mail attachment download was aborted.",
+        };
+      }
+      const toRead = Math.min(chunk.length, options.maxBytes - totalBytes + 1);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, null);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > options.maxBytes) {
+        return {
+          ok: false,
+          kind: "error",
+          reason:
+            "Downloaded attachment exceeded maxBytes during verification.",
+        };
+      }
+      hash.update(chunk.subarray(0, bytesRead));
+    }
+    const fingerprint = ContentFingerprint.parse(hash.digest("hex"));
+    if (!fingerprint.ok) {
+      return { ok: false, kind: "error", reason: fingerprint.reason };
+    }
+    return { ok: true, bytes: totalBytes, fingerprint: fingerprint.value };
+  } catch (error) {
+    return {
+      ok: false,
+      kind: "error",
+      reason: `Could not verify downloaded attachment on disk (${readCauseCode(error)}).`,
+    };
+  } finally {
+    if (handle !== undefined) await handle.close();
+  }
 }

@@ -7,6 +7,7 @@ const whitespacePattern = /\s/;
 const nonNegativeIntegerPattern = /^(?:0|[1-9][0-9]*)$/;
 const domainLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const fingerprintPattern = /^[0-9a-f]{64}$/;
+const maxEpochMs = 8_640_000_000_000_000;
 
 const allowedTopLevelKeys = new Set([
   "provider",
@@ -162,17 +163,23 @@ export class EpochMs {
 
   static readonly parse = (raw: unknown): RuleCheck<EpochMs> => {
     if (typeof raw === "number") {
-      return Number.isSafeInteger(raw) && raw >= 0
+      return Number.isSafeInteger(raw) && raw >= 0 && raw <= maxEpochMs
         ? succeed(new EpochMs(raw))
-        : fail("EpochMs must be a non-negative safe integer.");
+        : fail(
+            "EpochMs must be a non-negative integer within ECMAScript Date range.",
+          );
     }
     if (typeof raw === "string" && nonNegativeIntegerPattern.test(raw)) {
       const parsed = Number(raw);
-      return Number.isSafeInteger(parsed) && parsed >= 0
+      return Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= maxEpochMs
         ? succeed(new EpochMs(parsed))
-        : fail("EpochMs must be a non-negative safe integer.");
+        : fail(
+            "EpochMs must be a non-negative integer within ECMAScript Date range.",
+          );
     }
-    return fail("EpochMs must be a non-negative safe integer.");
+    return fail(
+      "EpochMs must be a non-negative integer within ECMAScript Date range.",
+    );
   };
 }
 

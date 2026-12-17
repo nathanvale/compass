@@ -219,6 +219,7 @@ describe("mail.json config loading and guard conditions", () => {
       },
     });
     expect(dashAccount.ok).toBe(false);
+    if (!dashAccount.ok) expect(dashAccount.reason).toContain('"-"');
 
     const dashClient = readMailConfig({
       ...validGogPayload,
@@ -228,6 +229,7 @@ describe("mail.json config loading and guard conditions", () => {
       },
     });
     expect(dashClient.ok).toBe(false);
+    if (!dashClient.ok) expect(dashClient.reason).toContain('"-"');
   });
 });
 
@@ -292,9 +294,19 @@ describe("branded Mail config value classes (property-style class coverage)", ()
     expect(MailMessageId.parse("has space").ok).toBe(false);
     expect(MailMessageId.parse("<msg-1@compass.email>").ok).toBe(true);
 
-    for (const badEpoch of [-1, 1.5, Number.NaN, "", "-10", "abc"]) {
+    for (const badEpoch of [
+      -1,
+      1.5,
+      Number.NaN,
+      "",
+      "-10",
+      "abc",
+      8_640_000_000_000_001,
+      "9007199254740991",
+    ]) {
       expect(EpochMs.parse(badEpoch).ok, String(badEpoch)).toBe(false);
     }
+    expect(EpochMs.parse(8_640_000_000_000_000).ok).toBe(true);
     const okEpochNum = EpochMs.parse(1_765_872_000_000);
     const okEpochStr = EpochMs.parse("1765872000000");
     expect(okEpochNum.ok).toBe(true);

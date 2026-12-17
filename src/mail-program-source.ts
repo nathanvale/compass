@@ -1,12 +1,20 @@
-import { lstat, readFile } from "node:fs/promises";
 import type {
   ParsedPath,
   ProgramResult,
   ProgramsCapability,
 } from "agent-cli-kernel";
 import { programDetails } from "agent-cli-kernel/addons/programs";
-import type { MailMessage, MailSource } from "./mail-attachment.ts";
-import { readContentFingerprint } from "./mail-attachment.ts";
+import type {
+  MailRefusal,
+  MailRefusalCode,
+  MailMessage,
+  MailMessageRefusal,
+  MailSource,
+} from "./mail-attachment.ts";
+import {
+  checkAttachmentOutputPath,
+  readAttachmentContentFingerprint,
+} from "./mail-attachment.ts";
 import type { MailAddress, MailConfig } from "./mail-config.ts";
 import { SourceMessageId } from "./mail-config.ts";
 import { readProgramMailMessage } from "./mail-message.ts";
@@ -26,32 +34,26 @@ const allowedProgramEnvKeys: readonly string[] =
   "HOME PATH XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME GOG_HOME GOG_KEYRING_BACKEND GOG_KEYRING_PASSWORD TZ LC_ALL LANG".split(
     " ",
   );
+const baseReadonlyFlags =
+  "--readonly --gmail-no-send --no-input --json --enable-commands-exact".split(
+    " ",
+  );
+const searchFlags = "--ids-only --max 500 --timezone UTC".split(" ");
 
 type GogProviderConfig = Extract<
   MailConfig["provider"],
   { readonly kind: "gog" }
 >;
 
-type GogFailureCode =
-  | "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"
-  | "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED"
-  | "TRANSIENT_COMPASS_MAIL_UNAVAILABLE";
-
-type GogFailure = {
-  readonly ok: false;
-  readonly causeCode: GogFailureCode;
-  readonly reason: string;
-};
-
 type GogInvoke = (
   exactCommand: string,
   subArgs: readonly string[],
   timeoutMilliseconds: number,
 ) => Promise<
-  { readonly ok: true; readonly result: ProgramResult } | GogFailure
+  { readonly ok: true; readonly result: ProgramResult } | MailRefusal
 >;
 
-const exitCodeMap: ReadonlyMap<number, GogFailureCode> = new Map([
+const exitCodeMap: ReadonlyMap<number, MailRefusalCode> = new Map([
   [2, "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"],
   [5, "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"],
   [10, "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"],
@@ -80,22 +82,18 @@ type SearchPageResult =
   | {
       readonly ok: true;
       readonly empty: false;
-      readonly rawMessages: unknown;
+      readonly rawMessages: readonly unknown[];
       readonly nextToken: string;
     }
-  | GogFailure;
+  | MailRefusal;
 
 type HydrateResult =
   | {
       readonly ok: true;
       readonly messages: readonly MailMessage[];
-      readonly failures: readonly {
-        readonly sourceMessageId: SourceMessageId;
-        readonly reason: string;
-        readonly code: string;
-      }[];
+      readonly failures: readonly MailMessageRefusal[];
     }
-  | GogFailure;
+  | MailRefusal;
 
 function buildAllowedEnvironment(
   environment: Readonly<Record<string, string | undefined>>,
@@ -140,17 +138,17 @@ function isProgramOutputIncomplete(result: ProgramResult): boolean {
   );
 }
 
-function failGog(causeCode: GogFailureCode, reason: string): GogFailure {
-  return { ok: false, causeCode, reason };
-}
-
-const transientFail = (reason: string): GogFailure =>
+const failGog = (causeCode: MailRefusalCode, reason: string): MailRefusal => ({
+  ok: false,
+  causeCode,
+  reason,
+});
+const transientFail = (reason: string): MailRefusal =>
   failGog("TRANSIENT_COMPASS_MAIL_UNAVAILABLE", reason);
-
-const providerFail = (reason: string): GogFailure =>
+const providerFail = (reason: string): MailRefusal =>
   failGog("DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE", reason);
 
-function classifyGogExit(result: ProgramResult): GogFailure {
+function classifyGogExit(result: ProgramResult): MailRefusal {
   const detail = extractGogErrorText(result);
   const code = result.exitCode;
   if (code === 1) {
@@ -173,25 +171,15 @@ function baseGogArgs(
   client: string | undefined,
   exactCommand: string,
 ): readonly string[] {
-  return [
-    "--readonly",
-    "--gmail-no-send",
-    "--no-input",
-    "--json",
-    "--enable-commands-exact",
-    exactCommand,
-    "--account",
-    account.value,
-    ...(client === undefined ? [] : ["--client", client]),
-  ];
+  const args = [...baseReadonlyFlags, exactCommand, "--account", account.value];
+  return client === undefined ? args : [...args, "--client", client];
 }
 
 function collectPageIds(
-  rawMessages: unknown,
+  rawMessages: readonly unknown[],
   seenIds: Set<string>,
   target: SourceMessageId[],
 ): void {
-  if (!Array.isArray(rawMessages)) return;
   for (const entry of rawMessages) {
     const parsedId = SourceMessageId.parse(readRuleRecord(entry, "id"));
     if (parsedId.ok && !seenIds.has(parsedId.value.value)) {
@@ -206,36 +194,30 @@ async function fetchSearchPage(
   query: string,
   cursor: string | undefined,
 ): Promise<SearchPageResult> {
+  const args = ["gmail", "messages", "search", query, ...searchFlags];
   const run = await invoke(
     "gmail.messages.search",
-    [
-      "gmail",
-      "messages",
-      "search",
-      query,
-      "--ids-only",
-      "--max",
-      "500",
-      "--timezone",
-      "UTC",
-      ...(cursor === undefined ? [] : ["--page", cursor]),
-    ],
+    cursor === undefined ? args : [...args, "--page", cursor],
     defaultTimeoutMilliseconds,
   );
   if (!run.ok) return run;
   if (run.result.exitCode === 3) return { ok: true, empty: true };
   if (run.result.exitCode !== 0) return classifyGogExit(run.result);
   const parsed = parseJsonOrUndefined(run.result.stdout);
-  if (parsed === undefined) {
+  if (parsed === undefined)
     return transientFail("gog gmail messages search returned invalid JSON.");
-  }
+  const rawMessages = readRuleRecord(parsed, "messages");
+  if (!Array.isArray(rawMessages))
+    return transientFail(
+      "gog gmail messages search returned JSON without messages array.",
+    );
   const rawToken = readRuleRecord(parsed, "nextPageToken");
-  return {
-    ok: true,
-    empty: false,
-    rawMessages: readRuleRecord(parsed, "messages"),
-    nextToken: typeof rawToken === "string" ? rawToken : "",
-  };
+  const nextToken = typeof rawToken === "string" ? rawToken : "";
+  if (nextToken.length > 0 && !isSafeNonDashArg(nextToken))
+    return transientFail(
+      "gog gmail messages search returned unsafe nextPageToken.",
+    );
+  return { ok: true, empty: false, rawMessages, nextToken };
 }
 
 async function searchPagedMessageIds(options: {
@@ -245,7 +227,7 @@ async function searchPagedMessageIds(options: {
   readonly signal: AbortSignal;
 }): Promise<
   | { readonly ok: true; readonly ids: readonly SourceMessageId[] }
-  | GogFailure
+  | MailRefusal
   | {
       readonly ok: false;
       readonly causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED";
@@ -259,17 +241,15 @@ async function searchPagedMessageIds(options: {
   let pageCount = 0;
 
   while (true) {
-    if (options.signal.aborted) {
+    if (options.signal.aborted)
       return transientFail("Mail window read was aborted.");
-    }
     const page = await fetchSearchPage(options.invoke, options.query, cursor);
     if (!page.ok) return page;
     if (page.empty) break;
     collectPageIds(page.rawMessages, seenIds, messageIds);
     if (page.nextToken.length === 0) break;
-    if (seenTokens.has(page.nextToken)) {
+    if (seenTokens.has(page.nextToken))
       return transientFail("gog gmail messages search repeated a page cursor.");
-    }
     seenTokens.add(page.nextToken);
     pageCount += 1;
     if (pageCount >= options.maxPages) {
@@ -292,16 +272,11 @@ async function hydrateMessages(options: {
   readonly signal: AbortSignal;
 }): Promise<HydrateResult> {
   const messages: MailMessage[] = [];
-  const failures: {
-    readonly sourceMessageId: SourceMessageId;
-    readonly reason: string;
-    readonly code: string;
-  }[] = [];
+  const failures: MailMessageRefusal[] = [];
 
   for (const sourceMessageId of options.ids) {
-    if (options.signal.aborted) {
+    if (options.signal.aborted)
       return transientFail("Mail window hydration was aborted.");
-    }
     const run = await options.invoke(
       "gmail.get",
       ["gmail", "get", sourceMessageId.value, "--format=full"],
@@ -329,19 +304,38 @@ async function hydrateMessages(options: {
       continue;
     }
     const ms = hydrated.message.internalDateMs.value;
-    if (ms >= options.effectiveSinceMs && ms < options.untilMs) {
+    if (ms >= options.effectiveSinceMs && ms < options.untilMs)
       messages.push(hydrated.message);
-    }
   }
   return { ok: true, messages, failures };
 }
 
-function isSafeNonDashArg(value: string): boolean {
-  return (
-    value.length > 0 &&
-    !value.startsWith("-") &&
-    !controlCharacterPattern.test(value)
-  );
+const isSafeNonDashArg = (value: string): boolean =>
+  value.length > 0 &&
+  !value.startsWith("-") &&
+  !controlCharacterPattern.test(value);
+
+const systemicFail = (
+  failure: MailRefusal,
+): MailRefusal & { readonly failureKind: "systemic" } => ({
+  ...failure,
+  failureKind: "systemic",
+});
+
+const providerDownloadFail = (
+  reason: string,
+): MailRefusal & { readonly failureKind: "systemic" } =>
+  systemicFail(providerFail(reason));
+
+function hasAuthDoctorError(parsed: unknown): string | null {
+  const status = readRuleRecord(parsed, "status");
+  if (status !== "ok")
+    return `gog auth doctor reported status ${String(status)}.`;
+  const checks = readRuleRecord(parsed, "checks");
+  return Array.isArray(checks) &&
+    checks.some((entry) => readRuleRecord(entry, "status") === "error")
+    ? "gog auth doctor reported a failing check."
+    : null;
 }
 
 export function buildProgramMailSource(options: {
@@ -359,9 +353,13 @@ export function buildProgramMailSource(options: {
     subArgs,
     timeoutMilliseconds,
   ) => {
-    if (options.gogExecutable === null) {
+    if (options.gogExecutable === null)
       return providerFail("gog executable was not found on PATH.");
-    }
+    if (
+      options.provider.client !== undefined &&
+      !isSafeNonDashArg(options.provider.client)
+    )
+      return providerFail("Invalid gog provider.client argument.");
     const result = await options.programs.inspect({
       executable: options.gogExecutable,
       args: [
@@ -377,11 +375,10 @@ export function buildProgramMailSource(options: {
       outputLimitBytes,
       shutdownMilliseconds,
     });
-    if (isProgramOutputIncomplete(result)) {
+    if (isProgramOutputIncomplete(result))
       return transientFail(
         "gog process output was truncated, timed out, or did not terminate cleanly.",
       );
-    }
     return { ok: true, result };
   };
 
@@ -397,16 +394,11 @@ export function buildProgramMailSource(options: {
       if (!run.ok) return run;
       if (run.result.exitCode !== 0) return classifyGogExit(run.result);
       const parsed = parseJsonOrUndefined(run.result.stdout);
-      if (parsed === undefined) {
+      if (parsed === undefined)
         return providerFail("gog auth doctor returned invalid JSON.");
-      }
-      const status = readRuleRecord(parsed, "status");
-      if (status !== "ok") {
-        return failGog(
-          "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED",
-          `gog auth doctor reported status ${String(status)}.`,
-        );
-      }
+      const doctorError = hasAuthDoctorError(parsed);
+      if (doctorError !== null)
+        return failGog("DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED", doctorError);
       return {
         ok: true,
         providerKind: "gog",
@@ -439,62 +431,62 @@ export function buildProgramMailSource(options: {
     },
 
     async downloadAttachment({ target, outputPath, maxBytes, signal }) {
-      if (signal.aborted) {
-        return transientFail("Mail attachment download was aborted.");
-      }
-      if (target.sizeBytes > maxBytes.value) {
-        return providerFail(
+      if (signal.aborted)
+        return systemicFail(
+          transientFail("Mail attachment download was aborted."),
+        );
+      if (target.sizeBytes > maxBytes.value)
+        return providerDownloadFail(
           `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
         );
-      }
       if (
         !isSafeNonDashArg(target.attachmentId) ||
         !isSafeNonDashArg(outputPath)
-      ) {
-        return providerFail("Invalid attachmentId or outputPath argument.");
-      }
+      )
+        return providerDownloadFail("Invalid attachmentId or outputPath.");
+      const safeOut = await checkAttachmentOutputPath(outputPath);
+      if (!safeOut.ok) return providerDownloadFail(safeOut.reason);
+      const args = [
+        "gmail",
+        "attachment",
+        target.sourceMessageId.value,
+        target.attachmentId,
+        "--out",
+        outputPath,
+      ];
       const run = await invoke(
         "gmail.attachment",
-        [
-          "gmail",
-          "attachment",
-          target.sourceMessageId.value,
-          target.attachmentId,
-          "--out",
-          outputPath,
-        ],
+        args,
         attachmentTimeoutMilliseconds,
       );
-      if (!run.ok) return run;
-      if (run.result.exitCode === 5) {
+      if (!run.ok) return systemicFail(run);
+      if (run.result.exitCode === 5)
         return {
           ...providerFail(
             extractGogErrorText(run.result) ||
               "Attachment was not found (gog exit 5).",
           ),
-          perMessageNotFound: true,
+          failureKind: "per-message-not-found",
         };
-      }
-      if (run.result.exitCode !== 0) return classifyGogExit(run.result);
-      try {
-        const stat = await lstat(outputPath);
-        if (!stat.isFile() || stat.size > maxBytes.value) {
-          return providerFail(
-            "Downloaded attachment failed regular-file or size verification.",
-          );
-        }
-        const bytes = await readFile(outputPath);
-        const fingerprint = readContentFingerprint(bytes);
-        if (!fingerprint.ok) return providerFail(fingerprint.reason);
-        return {
-          ok: true,
-          outputPath,
-          bytes: bytes.byteLength,
-          fingerprint: fingerprint.value,
-        };
-      } catch {
-        return providerFail("Could not verify downloaded attachment on disk.");
-      }
+      if (run.result.exitCode !== 0)
+        return systemicFail(classifyGogExit(run.result));
+      const verified = await readAttachmentContentFingerprint({
+        outputPath,
+        maxBytes: maxBytes.value,
+        signal,
+      });
+      if (!verified.ok)
+        return systemicFail(
+          verified.kind === "aborted"
+            ? transientFail(verified.reason)
+            : providerFail(verified.reason),
+        );
+      return {
+        ok: true,
+        outputPath,
+        bytes: verified.bytes,
+        fingerprint: verified.fingerprint,
+      };
     },
   };
 }

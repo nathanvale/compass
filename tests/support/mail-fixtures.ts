@@ -36,6 +36,11 @@ export function buildEmlFixture(options: {
     "",
     `Plain body for ${options.subject}.`,
     `--${rel}`,
+    'Content-Type: text/css; name="related-only.css"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    Buffer.from("body { color: #000; }", "utf8").toString("base64"),
+    `--${rel}`,
     'Content-Type: image/png; name="sig.png"',
     'Content-Disposition: inline; filename="sig.png"',
     "Content-ID: <sig-1@example.com>",
@@ -46,6 +51,18 @@ export function buildEmlFixture(options: {
   ];
   if (options.includeAttachments === true) {
     lines.push(
+      `--${b}`,
+      'Content-Type: application/pdf; name="inline-only.pdf"',
+      'Content-Disposition: inline; filename="inline-only.pdf"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      pdfBytes.toString("base64"),
+      `--${b}`,
+      'Content-Type: application/pdf; name="cid-only.pdf"',
+      "Content-ID: <cid-only@example.com>",
+      "Content-Transfer-Encoding: base64",
+      "",
+      pdfBytes.toString("base64"),
       `--${b}`,
       'Content-Type: image/png; name="photo.png"',
       'Content-Disposition: attachment; filename="photo.png"',
@@ -104,6 +121,21 @@ export function buildGogFullMessageFixture(options: {
         },
         {
           partId: "0.1",
+          mimeType: "text/css",
+          filename: "related-only.css",
+          headers: [
+            {
+              name: "Content-Type",
+              value: 'text/css; name="related-only.css"',
+            },
+          ],
+          body: {
+            attachmentId: "att_related_css",
+            size: 21,
+          },
+        },
+        {
+          partId: "0.2",
           mimeType: "image/png",
           filename: "sig.png",
           headers: [
@@ -125,6 +157,24 @@ export function buildGogFullMessageFixture(options: {
     const attachmentSpecs = [
       [
         "1",
+        "application/pdf",
+        "inline-only.pdf",
+        "Content-Disposition",
+        'inline; filename="inline-only.pdf"',
+        "att_inline_only",
+        pdfBytes.length,
+      ],
+      [
+        "2",
+        "application/pdf",
+        "cid-only.pdf",
+        "Content-ID",
+        "<cid-only@example.com>",
+        "att_cid_only",
+        pdfBytes.length,
+      ],
+      [
+        "3",
         "image/png",
         "photo.png",
         "Content-Disposition",
@@ -133,7 +183,7 @@ export function buildGogFullMessageFixture(options: {
         identicalImageBytes.length,
       ],
       [
-        "2",
+        "4",
         "application/pdf",
         "permission.pdf",
         "Content-Disposition",
@@ -142,7 +192,7 @@ export function buildGogFullMessageFixture(options: {
         pdfBytes.length,
       ],
       [
-        "3",
+        "5",
         "application/pdf",
         "unnamed-disp.pdf",
         "Content-Type",
@@ -170,7 +220,14 @@ export function buildGogFullMessageFixture(options: {
     }
   }
   return {
-    attachments: [],
+    attachments: [
+      {
+        attachmentId: "att_inline_sig",
+        filename: "sig.png",
+        mimeType: "image/png",
+        size: identicalImageBytes.length,
+      },
+    ],
     body: `Plain body for ${options.subject}.`,
     headers: {
       bcc: "",

@@ -281,15 +281,18 @@ describe("shared MailSource contract suite", () => {
         new Date(effectiveSinceMs).toISOString(),
       );
       expect(startMessage.headers.length).toBeGreaterThanOrEqual(4);
-      expect(startMessage.bodyText).toContain(
-        "Plain body for At start boundary.",
-      );
+      expect(startMessage.bodyText).toBe("Plain body for At start boundary.");
 
-      const attachmentNames = startMessage.attachments.map((a) => a.filename);
-      expect(attachmentNames).toContain("photo.png");
-      expect(attachmentNames).toContain("permission.pdf");
-      expect(attachmentNames).toContain("unnamed-disp.pdf");
-      expect(attachmentNames).not.toContain("sig.png");
+      expect(
+        startMessage.attachments.map((a) => ({
+          partId: a.key.kind === "mime" ? a.key.partId : "",
+          filename: a.filename,
+        })),
+      ).toEqual([
+        { partId: "3", filename: "photo.png" },
+        { partId: "4", filename: "permission.pdf" },
+        { partId: "5", filename: "unnamed-disp.pdf" },
+      ]);
 
       const pdfTarget = startMessage.attachments.find(
         (a) => a.filename === "permission.pdf",

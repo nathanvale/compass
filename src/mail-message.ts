@@ -279,13 +279,32 @@ function decodeTransferBody(
   return Buffer.from(body, "utf8");
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function splitMultipartBody(body: string, boundary: string): readonly string[] {
-  const rawSegments = body.split(`--${boundary}`);
+  if (boundary.length === 0) return [];
+  const pattern = new RegExp(
+    `^--${escapeRegExp(boundary)}(--)?[ \\t]*\\r?(?:\\n|$)`,
+    "gm",
+  );
   const parts: string[] = [];
-  for (let i = 1; i < rawSegments.length; i += 1) {
-    const segment = rawSegments[i] ?? "";
-    if (segment.startsWith("--")) break;
-    parts.push(segment.replace(/^\r?\n/, "").replace(/\r?\n$/, ""));
+  let partStart: number | null = null;
+  let closed = false;
+  for (const match of body.matchAll(pattern)) {
+    const matchIndex = match.index;
+    if (partStart !== null) {
+      parts.push(body.slice(partStart, matchIndex).replace(/\r?\n$/, ""));
+    }
+    if (match[1] === "--") {
+      closed = true;
+      break;
+    }
+    partStart = matchIndex + match[0].length;
+  }
+  if (!closed && partStart !== null) {
+    parts.push(body.slice(partStart).replace(/\r?\n$/, ""));
   }
   return parts;
 }
@@ -351,7 +370,11 @@ function parseMimeTree(options: {
     contentTypeRaw.split(";")[0]?.trim().toLowerCase() || "text/plain";
   const boundary = extractHeaderParam(contentTypeRaw, "boundary");
 
-  if (mimeType.startsWith("multipart/") && boundary !== undefined) {
+  if (
+    mimeType.startsWith("multipart/") &&
+    boundary !== undefined &&
+    boundary.length > 0
+  ) {
     const childInRelated =
       options.inRelated || mimeType === "multipart/related";
     const children = splitMultipartBody(bodyText, boundary);
@@ -374,7 +397,7 @@ function parseMimeTree(options: {
   collectEmlLeafPart({
     headers,
     contentTypeRaw,
-    mimeType,
+    mimeType: mimeType.startsWith("multipart/") ? "text/plain" : mimeType,
     bodyText,
     partId: options.partId,
     inRelated: options.inRelated,
