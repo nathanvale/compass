@@ -40,7 +40,7 @@ describe("attachment catch hardening", () => {
     if (!origin.ok || !session.ok || !downloadPath.ok || !id.ok) {
       throw new Error("Fixture parse failed.");
     }
-    const streamTimeoutFetch: typeof fetch = () =>
+    const streamTimeoutFetch = (): Promise<Response> =>
       Promise.resolve(
         new Response(
           new ReadableStream<Uint8Array>({
