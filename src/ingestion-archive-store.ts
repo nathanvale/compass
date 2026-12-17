@@ -19,6 +19,12 @@ const noFollowFlag =
   typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
 const ignorableDirSyncCodes = new Set(["EINVAL", "EBADF", "EISDIR"]);
 
+type OpenHandle = Awaited<ReturnType<typeof open>>;
+
+async function closeQuietly(handle: OpenHandle | null): Promise<void> {
+  if (handle !== null) await handle.close().catch(() => undefined);
+}
+
 function fail(reason: string): RuleCheck<never> {
   return { ok: false, reason };
 }
@@ -38,7 +44,7 @@ export function limitArchiveText(input: string, maxCodeUnits: number): string {
 }
 
 async function syncDirectory(dirPath: string): Promise<void> {
-  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  let handle: OpenHandle | null = null;
   try {
     handle = await open(dirPath, fsConstants.O_RDONLY | noFollowFlag);
     await handle.sync();
@@ -48,37 +54,35 @@ async function syncDirectory(dirPath: string): Promise<void> {
     }
     throw error;
   } finally {
-    if (handle !== null) {
-      await handle.close().catch(() => undefined);
+    await closeQuietly(handle);
+  }
+}
+
+async function inspectFolderEntry(
+  folderPath: string,
+): Promise<RuleCheck<"exists" | "missing">> {
+  try {
+    const stat = await lstat(folderPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return fail(
+        `Archive directory ${folderPath} must be a real directory, not a symlink.`,
+      );
     }
+    return succeed("exists");
+  } catch (error) {
+    const code = readCauseCode(error);
+    if (code === "ENOENT") return succeed("missing");
+    return fail(`Could not inspect archive directory ${folderPath} (${code}).`);
   }
 }
 
 async function ensureRootFolder(outDir: string): Promise<RuleCheck<string>> {
-  let exists = true;
-  try {
-    const stat = await lstat(outDir);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      return fail(
-        `Archive directory ${outDir} must be a real directory, not a symlink.`,
-      );
-    }
-  } catch (error) {
-    const code = readCauseCode(error);
-    if (code !== "ENOENT") {
-      return fail(`Could not inspect archive directory ${outDir} (${code}).`);
-    }
-    exists = false;
-  }
-
-  if (!exists) {
+  const inspected = await inspectFolderEntry(outDir);
+  if (!inspected.ok) return inspected;
+  if (inspected.value === "missing") {
     await mkdir(outDir, { recursive: true, mode: 0o700 });
-    const created = await lstat(outDir);
-    if (created.isSymbolicLink() || !created.isDirectory()) {
-      return fail(
-        `Archive directory ${outDir} must be a real directory, not a symlink.`,
-      );
-    }
+    const created = await inspectFolderEntry(outDir);
+    if (!created.ok) return created;
   }
   await chmod(outDir, 0o700);
   return succeed(await realpath(outDir));
@@ -89,34 +93,16 @@ async function ensureChildSegment(
   segment: string,
 ): Promise<RuleCheck<string>> {
   const nextPath = join(parentRealPath, segment);
-  let exists = true;
-  try {
-    const stat = await lstat(nextPath);
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      return fail(
-        `Archive directory ${nextPath} must be a real directory, not a symlink.`,
-      );
-    }
-  } catch (error) {
-    const code = readCauseCode(error);
-    if (code !== "ENOENT") {
-      return fail(`Could not inspect archive directory ${nextPath} (${code}).`);
-    }
-    exists = false;
-  }
-
-  if (!exists) {
+  const inspected = await inspectFolderEntry(nextPath);
+  if (!inspected.ok) return inspected;
+  if (inspected.value === "missing") {
     try {
       await mkdir(nextPath, { mode: 0o700 });
     } catch (mkdirError) {
       if (readCauseCode(mkdirError) !== "EEXIST") throw mkdirError;
     }
-    const created = await lstat(nextPath);
-    if (created.isSymbolicLink() || !created.isDirectory()) {
-      return fail(
-        `Archive directory ${nextPath} must be a real directory, not a symlink.`,
-      );
-    }
+    const created = await inspectFolderEntry(nextPath);
+    if (!created.ok) return created;
   }
   await chmod(nextPath, 0o700);
   return succeed(nextPath);
@@ -223,7 +209,7 @@ export async function readArchiveJson(
   const inspected = await checkArchivePathState(targetPath);
   if (inspected.kind !== "file") return inspected;
 
-  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  let handle: OpenHandle | null = null;
   try {
     handle = await open(targetPath, fsConstants.O_RDONLY | noFollowFlag);
     const fdStat = await handle.stat();
@@ -250,9 +236,7 @@ export async function readArchiveJson(
       reason: `Could not read archive JSON at ${targetPath} (${code}).`,
     };
   } finally {
-    if (handle !== null) {
-      await handle.close().catch(() => undefined);
-    }
+    await closeQuietly(handle);
   }
 }
 
@@ -288,7 +272,7 @@ export async function writeArchiveJson(options: {
     parent,
     `.${basename(targetPath)}.tmp-${String(process.pid)}-${randomUUID()}`,
   );
-  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  let handle: OpenHandle | null = null;
   try {
     handle = await open(
       tempPath,
@@ -307,9 +291,7 @@ export async function writeArchiveJson(options: {
     await syncDirectory(parent);
     return succeed(targetPath);
   } catch (error) {
-    if (handle !== null) {
-      await handle.close().catch(() => undefined);
-    }
+    await closeQuietly(handle);
     await unlink(tempPath).catch(() => undefined);
     return fail(
       `Could not write archive JSON ${targetPath} (${readCauseCode(error)}).`,
@@ -326,7 +308,7 @@ export async function readArchiveFingerprint(
     readonly fingerprint: ContentFingerprint;
   }>
 > {
-  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  let handle: OpenHandle | null = null;
   try {
     handle = await open(stagingPath, fsConstants.O_RDONLY | noFollowFlag);
     const stat = await handle.stat();
@@ -359,15 +341,13 @@ export async function readArchiveFingerprint(
       `Could not read staged attachment ${stagingPath} (${readCauseCode(error)}).`,
     );
   } finally {
-    if (handle !== null) {
-      await handle.close().catch(() => undefined);
-    }
+    await closeQuietly(handle);
   }
 }
 
 async function copyHandleBytes(
-  sourceHandle: Awaited<ReturnType<typeof open>>,
-  targetHandle: Awaited<ReturnType<typeof open>>,
+  sourceHandle: OpenHandle,
+  targetHandle: OpenHandle,
   blobPath: string,
 ): Promise<RuleCheck<true>> {
   const buffer = Buffer.alloc(64 * 1024);
@@ -394,10 +374,33 @@ async function copyHandleBytes(
   }
 }
 
+export async function checkArchivePayload(
+  blobPath: string,
+  expectedBytes: number,
+  fingerprint: ContentFingerprint,
+): Promise<RuleCheck<true>> {
+  const verified = await readArchiveFingerprint(
+    blobPath,
+    Math.max(expectedBytes, 1),
+  );
+  if (
+    !verified.ok ||
+    verified.value.bytes !== expectedBytes ||
+    verified.value.fingerprint.value !== fingerprint.value
+  ) {
+    return fail(
+      `Existing CAS blob ${blobPath} is corrupt or truncated and does not match expected fingerprint ${fingerprint.value}.`,
+    );
+  }
+  return succeed(true);
+}
+
 async function linkArchivePayload(
   tempPath: string,
   blobPath: string,
   blobsDir: string,
+  expectedBytes: number,
+  fingerprint: ContentFingerprint,
 ): Promise<
   RuleCheck<{ readonly blobPath: string; readonly written: boolean }>
 > {
@@ -414,6 +417,12 @@ async function linkArchivePayload(
           `Existing CAS blob path ${blobPath} is not a regular file.`,
         );
       }
+      const verified = await checkArchivePayload(
+        blobPath,
+        expectedBytes,
+        fingerprint,
+      );
+      if (!verified.ok) return verified;
       try {
         await syncDirectory(blobsDir);
       } catch (syncError) {
@@ -430,6 +439,7 @@ async function linkArchivePayload(
 export async function storeArchivePayload(options: {
   readonly outDir: string;
   readonly stagingPath: string;
+  readonly expectedBytes: number;
   readonly fingerprint: ContentFingerprint;
 }): Promise<
   RuleCheck<{ readonly blobPath: string; readonly written: boolean }>
@@ -443,8 +453,8 @@ export async function storeArchivePayload(options: {
     blobsDir,
     `.${options.fingerprint.value}.tmp-${String(process.pid)}-${randomUUID()}`,
   );
-  let sourceHandle: Awaited<ReturnType<typeof open>> | null = null;
-  let targetHandle: Awaited<ReturnType<typeof open>> | null = null;
+  let sourceHandle: OpenHandle | null = null;
+  let targetHandle: OpenHandle | null = null;
   try {
     targetHandle = await open(
       tempPath,
@@ -466,18 +476,20 @@ export async function storeArchivePayload(options: {
     targetHandle = null;
     await sourceHandle.close();
     sourceHandle = null;
-    return await linkArchivePayload(tempPath, blobPath, blobsDir);
+    return await linkArchivePayload(
+      tempPath,
+      blobPath,
+      blobsDir,
+      options.expectedBytes,
+      options.fingerprint,
+    );
   } catch (error) {
     return fail(
       `Could not commit WORM CAS blob ${blobPath} (${readCauseCode(error)}).`,
     );
   } finally {
-    if (targetHandle !== null) {
-      await targetHandle.close().catch(() => undefined);
-    }
-    if (sourceHandle !== null) {
-      await sourceHandle.close().catch(() => undefined);
-    }
+    await closeQuietly(targetHandle);
+    await closeQuietly(sourceHandle);
     await unlink(tempPath).catch(() => undefined);
   }
 }

@@ -45,6 +45,8 @@ export const mailExportRepairs = {
     "Check the local state and archive folder permissions and disk space, then retry.",
   partialExport:
     "Run compass pending and inspect the Ingestion archive; --batch-out was not written. Claim Check skips downloads only for attachments with committed snapshots, while already-written uncommitted CAS blobs deduplicate on retry.",
+  partialExportUnknown:
+    "Run compass pending and inspect the Ingestion archive and --batch-out before retrying. Claim Check skips downloads only for attachments with committed snapshots, while already-written uncommitted CAS blobs deduplicate on retry.",
 } as const;
 
 export function mailExportRefusalResponse(
@@ -268,7 +270,7 @@ export function buildMailExportRules() {
       causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
       trigger:
         "Writing or confirming --batch-out failed after committing the Ingestion archive, leaving batch output state unknown.",
-      repairAction: mailExportRepairs.partialExport,
+      repairAction: mailExportRepairs.partialExportUnknown,
       guidance: {
         handoff: {
           owner: "human",

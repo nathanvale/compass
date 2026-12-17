@@ -86,12 +86,37 @@ type ParsedSender = {
   readonly address: MailAddress;
 };
 
+function hasUnquotedAngleOrOpenQuote(display: string): boolean {
+  let inQuote = false;
+  let escaped = false;
+  for (const character of display) {
+    if (inQuote) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === "\\") {
+        escaped = true;
+      } else if (character === '"') {
+        inQuote = false;
+      }
+      continue;
+    }
+    if (character === '"') {
+      inQuote = true;
+      continue;
+    }
+    if (character === "<" || character === ">") {
+      return true;
+    }
+  }
+  return inQuote || escaped;
+}
+
 function parseSender(rawFrom: string): ParsedSender | null {
   const trimmed = rawFrom.trim();
   const angleMatch = /^(.*)<([^<>]+)>$/.exec(trimmed);
   if (angleMatch !== null) {
     const rawDisplay = angleMatch[1] ?? "";
-    if (/[<>]/.test(rawDisplay)) return null;
+    if (hasUnquotedAngleOrOpenQuote(rawDisplay)) return null;
     const displayName = rawDisplay
       .trim()
       .replace(/^["']+|["']+$/g, "")

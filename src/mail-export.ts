@@ -146,12 +146,17 @@ function buildPartialExportResult(
     | "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT";
   readonly message: string;
 } {
+  const isUnknown = transactionState === "unknown";
   return {
-    causeCode:
-      transactionState === "unknown"
-        ? "DOMAIN_COMPASS_PARTIAL_DOWNLOAD"
-        : "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT",
-    message: formatPortalRefusalText(reason, mailExportRepairs.partialExport),
+    causeCode: isUnknown
+      ? "DOMAIN_COMPASS_PARTIAL_DOWNLOAD"
+      : "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT",
+    message: formatPortalRefusalText(
+      reason,
+      isUnknown
+        ? mailExportRepairs.partialExportUnknown
+        : mailExportRepairs.partialExport,
+    ),
   };
 }
 
@@ -330,7 +335,7 @@ export function buildMailExportCommand(setup: MailExportSetup) {
           },
           portalRefusalRecord(
             "Mail export completion could not be confirmed on disk.",
-            mailExportRepairs.partialExport,
+            mailExportRepairs.partialExportUnknown,
           ),
         );
       }

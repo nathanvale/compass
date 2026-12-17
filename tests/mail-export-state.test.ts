@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +13,7 @@ import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
 import type { MailSource } from "../src/mail-attachment.ts";
 import { ContentFingerprint } from "../src/mail-config.ts";
+import { buildMailSnapshotId } from "../src/mail-locator.ts";
 import {
   defaultMailExportConfig,
   makeHealthyMailMessage,
@@ -146,6 +148,126 @@ describe("compass mail export state validation, partial effects, and archive loc
     expect(res.result.effects.completed).toEqual(["archive.commit"]);
     expect(res.result.effects.remaining).toEqual(["batch.write"]);
     expect(res.result.effects.uncertain).toEqual([]);
+    expect(res.result.repairAction).toContain("--batch-out was not written");
+    expect(existsSync(batchOut)).toBe(false);
+  });
+
+  test("refuses symlinked snapshots directory on 0-blob export before archive.commit with zero writes", async () => {
+    const root = createTempFolder("compass-32-symlink-snaps-");
+    const configDir = writeMailConfigOnly(root, defaultMailExportConfig);
+    const outDir = join(root, "archive");
+    const outsideSnaps = join(root, "outside-snaps");
+    const batchOut = join(root, "batch.json");
+    mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    mkdirSync(outsideSnaps, { recursive: true, mode: 0o700 });
+    symlinkSync(outsideSnaps, join(outDir, "snapshots"));
+
+    const fakeSource: MailSource = {
+      checkHealth: () =>
+        Promise.resolve({ ok: true, providerKind: "gog", detail: "ok" }),
+      readWindow: () =>
+        Promise.resolve({
+          ok: true,
+          messages: [makeHealthyMailMessage({ attachments: [] })],
+          failures: [],
+        }),
+      downloadAttachment: () => Promise.reject(new Error("unused")),
+    };
+
+    const cli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state") },
+      probeSession: unusedMailPortalProbe,
+      gogExecutable: null,
+      mailSource: () => fakeSource,
+    });
+
+    const res = await runMailEnvelope(cli, [
+      "mail",
+      "export",
+      "--since",
+      "2025-12-08T00:00:00Z",
+      "--until",
+      "2025-12-16T00:00:00Z",
+      "--record",
+      "school-compass",
+      "--out-dir",
+      outDir,
+      "--batch-out",
+      batchOut,
+      "--json",
+    ]);
+    expect(res.exitCode, JSON.stringify(res.result)).toBe(3);
+    expect(res.result.causeCode).toBe("DOMAIN_COMPASS_STATE_UNAVAILABLE");
+    expect(res.result.transactionState).toBe("unchanged");
+    expect(readdirSync(outsideSnaps)).toEqual([]);
+    expect(existsSync(batchOut)).toBe(false);
+  });
+
+  test("preserves unknown transaction proof when storeMailBatch fails during archive.commit with wroteAny false", async () => {
+    const root = createTempFolder("compass-32-commit-wroteany-false-");
+    const configDir = writeMailConfigOnly(root, defaultMailExportConfig);
+    const outDir = join(root, "archive");
+    const batchOut = join(root, "batch.json");
+    const message = makeHealthyMailMessage({ attachments: [] });
+    if (message.mailMessageId === null) {
+      throw new Error("Expected healthy mail message to carry mailMessageId.");
+    }
+    const mailSnapDir = join(outDir, "snapshots", "mail");
+    mkdirSync(mailSnapDir, { recursive: true, mode: 0o700 });
+    const blockingTarget = join(
+      mailSnapDir,
+      `${buildMailSnapshotId(message.mailMessageId)}.json`,
+    );
+    mkdirSync(blockingTarget, { mode: 0o700 });
+
+    const fakeSource: MailSource = {
+      checkHealth: () =>
+        Promise.resolve({ ok: true, providerKind: "gog", detail: "ok" }),
+      readWindow: () =>
+        Promise.resolve({
+          ok: true,
+          messages: [message],
+          failures: [],
+        }),
+      downloadAttachment: () => Promise.reject(new Error("unused")),
+    };
+
+    const cli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state") },
+      probeSession: unusedMailPortalProbe,
+      gogExecutable: null,
+      mailSource: () => fakeSource,
+    });
+
+    const res = await runMailEnvelope(cli, [
+      "mail",
+      "export",
+      "--since",
+      "2025-12-08T00:00:00Z",
+      "--until",
+      "2025-12-16T00:00:00Z",
+      "--record",
+      "school-compass",
+      "--out-dir",
+      outDir,
+      "--batch-out",
+      batchOut,
+      "--json",
+    ]);
+    expect(res.exitCode, JSON.stringify(res.result)).toBe(3);
+    expect(res.result.causeCode).toBe("DOMAIN_COMPASS_PARTIAL_DOWNLOAD");
+    expect(res.result.transactionState).toBe("unknown");
+    expect(res.result.effects.uncertain).toEqual(["archive.commit"]);
+    expect(res.result.repairAction).toContain("inspect");
+    expect(res.result.repairAction).toContain("--batch-out");
+    expect(res.result.repairAction).not.toContain(
+      "--batch-out was not written",
+    );
+    expect(res.result.repairAction).toContain(
+      "Claim Check skips downloads only",
+    );
     expect(existsSync(batchOut)).toBe(false);
   });
 
@@ -200,6 +322,10 @@ describe("compass mail export state validation, partial effects, and archive loc
     );
     expect(res.result.repairAction).toContain(
       "uncommitted CAS blobs deduplicate",
+    );
+    expect(res.result.repairAction).toContain("--batch-out");
+    expect(res.result.repairAction).not.toContain(
+      "--batch-out was not written",
     );
   });
 

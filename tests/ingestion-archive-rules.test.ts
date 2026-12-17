@@ -10,7 +10,12 @@ import {
 import { join } from "node:path";
 import { buildFeedLocator } from "../src/feed-export.ts";
 import { buildIngestionArchive } from "../src/ingestion-archive.ts";
-import { MailMessageId, PortalStubId, SchoolId } from "../src/mail-config.ts";
+import {
+  ByteLimit,
+  MailMessageId,
+  PortalStubId,
+  SchoolId,
+} from "../src/mail-config.ts";
 import {
   buildMailAttachmentLocator,
   buildMailAttachmentSnapshotId,
@@ -198,5 +203,102 @@ describe("IngestionArchive validation hardening", () => {
       key,
     );
     expect(blobSymResult.ok, JSON.stringify(blobSymResult)).toBe(false);
+  });
+
+  test("hasArchivedAttachment refuses tampered or truncated existing CAS blob instead of returning archived true", async () => {
+    const root = createTempFolder("compass-31-claim-corrupt-blob-");
+    const outDir = join(root, "archive");
+    const mailMessageId = mustParse(
+      MailMessageId.parse("<claim-corrupt@me1-mail01.in.jdlf.com.au>"),
+    );
+    const key = { kind: "mime", partId: "2" } as const;
+    const expectedPayload = Buffer.from("%PDF-1.7\nauthentic-bytes\n");
+    const expectedSha = createHash("sha256")
+      .update(expectedPayload)
+      .digest("hex");
+
+    mkdirSync(join(outDir, "snapshots", "mail-attachment"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    mkdirSync(join(outDir, "blobs", "sha256"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    writeFileSync(
+      join(
+        outDir,
+        "snapshots",
+        "mail-attachment",
+        `${buildMailAttachmentSnapshotId(mailMessageId, key)}.json`,
+      ),
+      JSON.stringify({
+        version: 1,
+        kind: "mail-attachment",
+        locator: buildMailAttachmentLocator(mailMessageId, key),
+        parentLocator: buildMailLocator(mailMessageId),
+        mailMessageId: mailMessageId.value,
+        attachmentKey: key,
+        name: "authentic.pdf",
+        contentType: "application/pdf",
+        sizeBytes: expectedPayload.byteLength,
+        fingerprint: expectedSha,
+        occurred: "2025-12-16T08:00:00.000Z",
+      }),
+      { mode: 0o600 },
+    );
+
+    const blobPath = join(outDir, "blobs", "sha256", expectedSha);
+    const archive = buildIngestionArchive({ outDir });
+
+    writeFileSync(blobPath, Buffer.from("short"), { mode: 0o600 });
+    const truncatedResult = await archive.hasArchivedAttachment(
+      mailMessageId,
+      key,
+    );
+    expect(truncatedResult.ok, JSON.stringify(truncatedResult)).toBe(false);
+
+    const sameLengthTampered = Buffer.alloc(expectedPayload.byteLength, 0x58);
+    writeFileSync(blobPath, sameLengthTampered, { mode: 0o600 });
+    const tamperedResult = await archive.hasArchivedAttachment(
+      mailMessageId,
+      key,
+    );
+    expect(tamperedResult.ok, JSON.stringify(tamperedResult)).toBe(false);
+  });
+
+  test("stageAttachmentDownload refuses tampered or truncated existing CAS blob on EEXIST dedupe", async () => {
+    const root = createTempFolder("compass-31-stage-corrupt-eexist-");
+    const outDir = join(root, "archive");
+    const authenticPayload = Buffer.from("%PDF-1.7\ndedupe-payload\n");
+    const expectedSha = createHash("sha256")
+      .update(authenticPayload)
+      .digest("hex");
+    const blobsDir = join(outDir, "blobs", "sha256");
+    mkdirSync(blobsDir, { recursive: true, mode: 0o700 });
+    const blobPath = join(blobsDir, expectedSha);
+    const archive = buildIngestionArchive({ outDir });
+    const maxBytes = mustParse(ByteLimit.parse(1024 * 1024));
+
+    writeFileSync(blobPath, Buffer.from("trunc"), { mode: 0o600 });
+    const truncatedStage = await archive.stageAttachmentDownload({
+      maxBytes,
+      downloadToPath: (stagingPath) => {
+        writeFileSync(stagingPath, authenticPayload, { mode: 0o600 });
+        return Promise.resolve({ ok: true });
+      },
+    });
+    expect(truncatedStage.ok, JSON.stringify(truncatedStage)).toBe(false);
+
+    const sameLengthTampered = Buffer.alloc(authenticPayload.byteLength, 0x5a);
+    writeFileSync(blobPath, sameLengthTampered, { mode: 0o600 });
+    const tamperedStage = await archive.stageAttachmentDownload({
+      maxBytes,
+      downloadToPath: (stagingPath) => {
+        writeFileSync(stagingPath, authenticPayload, { mode: 0o600 });
+        return Promise.resolve({ ok: true });
+      },
+    });
+    expect(tamperedStage.ok, JSON.stringify(tamperedStage)).toBe(false);
   });
 });

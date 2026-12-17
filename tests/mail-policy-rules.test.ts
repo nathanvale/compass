@@ -255,6 +255,49 @@ describe("applyMailPolicy DKIM and stub classification rules", () => {
     if (quotedComma.kind === "mail-item") {
       expect(quotedComma.from.value).toBe("office@school-a.vic.edu.au");
     }
+
+    const quotedAngles = applyMailPolicy({
+      message: buildMessage({
+        from: '"Office <School>" <office@school-a.vic.edu.au>',
+      }),
+      mailConfig,
+    });
+    expect(quotedAngles.kind, JSON.stringify(quotedAngles)).toBe("mail-item");
+    if (quotedAngles.kind === "mail-item") {
+      expect(quotedAngles.from.value).toBe("office@school-a.vic.edu.au");
+    }
+
+    const escapedQuotedAngles = applyMailPolicy({
+      message: buildMessage({
+        from: '"Office \\"<School>\\"" <office@school-a.vic.edu.au>',
+      }),
+      mailConfig,
+    });
+    expect(escapedQuotedAngles.kind, JSON.stringify(escapedQuotedAngles)).toBe(
+      "mail-item",
+    );
+    if (escapedQuotedAngles.kind === "mail-item") {
+      expect(escapedQuotedAngles.from.value).toBe("office@school-a.vic.edu.au");
+    }
+
+    const unclosedQuote = applyMailPolicy({
+      message: buildMessage({
+        from: '"Office <School> <office@school-a.vic.edu.au>',
+      }),
+      mailConfig,
+    });
+    expect(unclosedQuote.kind, JSON.stringify(unclosedQuote)).toBe("drop");
+
+    const unclosedEscapedQuote = applyMailPolicy({
+      message: buildMessage({
+        from: '"Office <School>\\" <office@school-a.vic.edu.au>',
+      }),
+      mailConfig,
+    });
+    expect(
+      unclosedEscapedQuote.kind,
+      JSON.stringify(unclosedEscapedQuote),
+    ).toBe("drop");
   });
 
   test("deduplicates estimatedBatchCount across duplicate source messages sharing one MailMessageId", () => {

@@ -318,14 +318,7 @@ async function commitArchiveAndWriteBatch(options: {
       ])),
   );
   if (!committed.ok) {
-    options.stateBox.abort =
-      committed.wroteAny || options.writtenBlobPaths.length > 0
-        ? { kind: "partial", reason: committed.reason }
-        : {
-            kind: "pre-blob",
-            causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-            reason: committed.reason,
-          };
+    options.stateBox.abort = { kind: "partial", reason: committed.reason };
     return;
   }
 
