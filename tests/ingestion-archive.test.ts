@@ -248,4 +248,170 @@ describe("IngestionArchive (AC-06 and AC-07 foundation)", () => {
     const listed = await archive.listDeadLetters();
     expect(listed.ok, JSON.stringify(listed)).toBe(false);
   });
+
+  test("refuses symlinked intermediate blobs and snapshots directories without writing outside outDir", async () => {
+    const root = createTempFolder("compass-31-symlink-dir-");
+    const outDir = join(root, "archive");
+    const outsideBlobs = join(root, "outside-blobs");
+    const outsideSnapshots = join(root, "outside-snapshots");
+    mkdirSync(outDir, { recursive: true, mode: 0o700 });
+    mkdirSync(outsideBlobs, { recursive: true, mode: 0o700 });
+    mkdirSync(outsideSnapshots, { recursive: true, mode: 0o700 });
+    symlinkSync(outsideBlobs, join(outDir, "blobs"));
+    symlinkSync(outsideSnapshots, join(outDir, "snapshots"));
+
+    const archive = buildIngestionArchive({ outDir });
+    const payload = Buffer.from("%PDF-1.7\nsymlink-escape-probe\n");
+    const staged = await archive.stageAttachmentDownload({
+      maxBytes: mustParse(ByteLimit.parse(1024 * 1024)),
+      downloadToPath: (stagingPath) => {
+        writeFileSync(stagingPath, payload, { mode: 0o600 });
+        return Promise.resolve({ ok: true });
+      },
+    });
+    expect(staged.ok, JSON.stringify(staged)).toBe(false);
+    expect(readdirSync(outsideBlobs)).toEqual([]);
+
+    const mailMessageId = mustParse(
+      MailMessageId.parse("<symlink-snap@me1-mail01.in.jdlf.com.au>"),
+    );
+    const committed = await archive.storeMailBatch({
+      mailItems: [
+        {
+          mailMessageId,
+          locator: buildMailLocator(mailMessageId),
+          occurred: "2025-12-16T08:00:00.000Z",
+          from: "teacher@school-a.vic.edu.au",
+          subject: "Symlink probe",
+          bodyText: "Should not escape.",
+          schoolId: "school-a.vic.edu.au",
+          attachments: [],
+        },
+      ],
+      portalStubs: [],
+      deadLetters: [],
+      resolvedKeys: [],
+      recordedAt: "2025-12-16T08:05:00.000Z",
+    });
+    expect(committed.ok, JSON.stringify(committed)).toBe(false);
+    expect(readdirSync(outsideSnapshots)).toEqual([]);
+  });
+
+  test("writes multi-chunk WORM CAS blobs atomically without leftover temp files and preserves existing inode on dedupe", async () => {
+    const root = createTempFolder("compass-31-worm-atomic-");
+    const outDir = join(root, "archive");
+    const archive = buildIngestionArchive({ outDir });
+    const payload = Buffer.alloc(192 * 1024, 0x41);
+    const expectedSha = createHash("sha256").update(payload).digest("hex");
+
+    const first = await archive.stageAttachmentDownload({
+      maxBytes: mustParse(ByteLimit.parse(1024 * 1024)),
+      downloadToPath: (stagingPath) => {
+        writeFileSync(stagingPath, payload, { mode: 0o600 });
+        return Promise.resolve({ ok: true });
+      },
+    });
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    if (!first.ok) return;
+    expect(first.value.written).toBe(true);
+    expect(first.value.bytes).toBe(payload.byteLength);
+
+    const blobsDir = join(outDir, "blobs", "sha256");
+    expect(readdirSync(blobsDir)).toEqual([expectedSha]);
+    const firstStat = lstatSync(join(blobsDir, expectedSha));
+    expect(firstStat.mode & 0o777).toBe(0o600);
+
+    const second = await archive.stageAttachmentDownload({
+      maxBytes: mustParse(ByteLimit.parse(1024 * 1024)),
+      downloadToPath: (stagingPath) => {
+        writeFileSync(stagingPath, payload, { mode: 0o600 });
+        return Promise.resolve({ ok: true });
+      },
+    });
+    expect(second.ok, JSON.stringify(second)).toBe(true);
+    if (!second.ok) return;
+    expect(second.value.written).toBe(false);
+    expect(readdirSync(blobsDir)).toEqual([expectedSha]);
+    expect(lstatSync(join(blobsDir, expectedSha)).ino).toBe(firstStat.ino);
+  });
+
+  test("rejects negative sizeBytes in hasArchivedAttachment and deduplicates newDeadLetterCount within one batch", async () => {
+    const root = createTempFolder("compass-31-p2-archive-");
+    const outDir = join(root, "archive");
+    const archive = buildIngestionArchive({ outDir });
+    const mailMessageId = mustParse(
+      MailMessageId.parse("<bad-size@me1-mail01.in.jdlf.com.au>"),
+    );
+    const key = { kind: "mime", partId: "2" } as const;
+    const payload = Buffer.from("%PDF-1.7\nsize-check\n");
+    const staged = await archive.stageAttachmentDownload({
+      maxBytes: mustParse(ByteLimit.parse(1024 * 1024)),
+      downloadToPath: (stagingPath) => {
+        writeFileSync(stagingPath, payload, { mode: 0o600 });
+        return Promise.resolve({ ok: true });
+      },
+    });
+    expect(staged.ok, JSON.stringify(staged)).toBe(true);
+    if (!staged.ok) return;
+
+    const committed = await archive.storeMailBatch({
+      mailItems: [
+        {
+          mailMessageId,
+          locator: buildMailLocator(mailMessageId),
+          occurred: "2025-12-16T08:00:00.000Z",
+          from: "teacher@school-a.vic.edu.au",
+          subject: "Negative size check",
+          bodyText: "Body",
+          schoolId: "school-a.vic.edu.au",
+          attachments: [
+            {
+              key,
+              locator: buildMailAttachmentLocator(mailMessageId, key),
+              name: "doc.pdf",
+              contentType: "application/pdf",
+              sizeBytes: -5,
+              fingerprint: staged.value.fingerprint,
+            },
+          ],
+        },
+      ],
+      portalStubs: [],
+      deadLetters: [
+        {
+          key: "gog:dup-key",
+          code: "GOG_NOT_FOUND",
+          reason: "First occurrence",
+          sourceMessageId: mustParse(SourceMessageId.parse("dup-key")),
+          mailMessageId: null,
+          from: "",
+          subject: "",
+          occurred: "2025-12-16T08:00:00.000Z",
+        },
+        {
+          key: "gog:dup-key",
+          code: "GOG_NOT_FOUND",
+          reason: "Duplicate in same batch",
+          sourceMessageId: mustParse(SourceMessageId.parse("dup-key")),
+          mailMessageId: null,
+          from: "",
+          subject: "",
+          occurred: "2025-12-16T08:00:00.000Z",
+        },
+      ],
+      resolvedKeys: [],
+      recordedAt: "2025-12-16T08:05:00.000Z",
+    });
+    expect(committed.ok, JSON.stringify(committed)).toBe(true);
+    if (committed.ok) {
+      expect(committed.value.deadLetterCount).toBe(1);
+      expect(committed.value.newDeadLetterCount).toBe(1);
+    }
+
+    const claim = await archive.hasArchivedAttachment(mailMessageId, key);
+    expect(claim.ok, JSON.stringify(claim)).toBe(true);
+    if (claim.ok) {
+      expect(claim.value.archived).toBe(false);
+    }
+  });
 });

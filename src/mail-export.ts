@@ -10,7 +10,8 @@ import type { MailSource } from "./mail-attachment.ts";
 import type { MailConfig } from "./mail-config.ts";
 import { ByteLimit, EpochMs, readMailConfig } from "./mail-config.ts";
 import type { MailExportState } from "./mail-export-run.ts";
-import { applyMailWindowPolicy, runMailExport } from "./mail-export-run.ts";
+import { runMailExport } from "./mail-export-run.ts";
+import { applyMailWindowPolicy } from "./mail-window.ts";
 import {
   buildMailExportRules,
   mailExportCompleted,
@@ -279,14 +280,33 @@ export function buildMailExportCommand(setup: MailExportSetup) {
           },
         );
       }
-      if (stateBox.commitSummary === null) {
+      if (
+        stateBox.commitSummary === null ||
+        outcome.proof.transactionState !== "completed"
+      ) {
+        if (outcome.proof.transactionState === "partially-completed") {
+          return context.result(
+            {
+              commandIdentity: mailExportIdentity,
+              causeCode: "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT",
+            },
+            {
+              message: formatPortalRefusalText(
+                "Mail export completion could not be confirmed on disk.",
+                mailExportRepairs.partialExport,
+              ),
+              data: null,
+              transaction: outcome.proof,
+            },
+          );
+        }
         return context.result(
           {
             commandIdentity: mailExportIdentity,
             causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
           },
           portalRefusalRecord(
-            "Mail export did not produce an archive commit summary.",
+            "Mail export completion could not be confirmed on disk.",
             mailExportRepairs.stateUnavailable,
           ),
         );

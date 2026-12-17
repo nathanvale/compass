@@ -10,24 +10,23 @@ import {
   writeArchiveJson,
 } from "./ingestion-archive-store.ts";
 import type {
+  DeadLetterArchiveInput,
   DeadLetterEntry,
   MailAttachmentSnapshotRecord,
   MailItemSnapshotRecord,
   PortalStubArchiveInput,
-  PortalStubRecord,
 } from "./ingestion-archive-records.ts";
 import {
-  buildPortalStubRecord,
-  formatDeadLetterText,
   maxArchiveJsonBytes,
   readDeadLetters,
   readPortalStubs,
+  writeDeadLetters,
+  writePortalStubs,
 } from "./ingestion-archive-records.ts";
 import type {
   ByteLimit,
   MailAttachmentKey,
   MailMessageId,
-  SourceMessageId,
 } from "./mail-config.ts";
 import { ContentFingerprint } from "./mail-config.ts";
 import {
@@ -38,7 +37,7 @@ import { redactedMailText } from "./mail-policy.ts";
 import type { RuleCheck } from "./rules.ts";
 import { readRuleRecord } from "./rules.ts";
 
-export type { DeadLetterEntry, PortalStubArchiveInput };
+export type { DeadLetterArchiveInput, DeadLetterEntry, PortalStubArchiveInput };
 
 export type MailArchiveAttachmentInput = {
   readonly key: MailAttachmentKey;
@@ -58,17 +57,6 @@ export type MailArchiveItemInput = {
   readonly bodyText: string;
   readonly schoolId: string | null;
   readonly attachments: readonly MailArchiveAttachmentInput[];
-};
-
-export type DeadLetterArchiveInput = {
-  readonly key: string;
-  readonly code: string;
-  readonly reason: string;
-  readonly sourceMessageId: SourceMessageId;
-  readonly mailMessageId: MailMessageId | null;
-  readonly from: string;
-  readonly subject: string;
-  readonly occurred: string;
 };
 
 type ArchivedAttachmentClaim =
@@ -96,6 +84,14 @@ export type StoreMailBatchOutcome = {
   readonly newDeadLetterCount: number;
 };
 
+type StoreMailBatchResult =
+  | { readonly ok: true; readonly value: StoreMailBatchOutcome }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly wroteAny: boolean;
+    };
+
 export type IngestionArchive = {
   readonly hasArchivedAttachment: (
     mailMessageId: MailMessageId,
@@ -121,23 +117,31 @@ export type IngestionArchive = {
         readonly reason: string;
       }
   >;
+  readonly checkArchiveState: () => Promise<RuleCheck<true>>;
   readonly storeMailBatch: (input: {
     readonly mailItems: readonly MailArchiveItemInput[];
     readonly portalStubs: readonly PortalStubArchiveInput[];
     readonly deadLetters: readonly DeadLetterArchiveInput[];
     readonly resolvedKeys: readonly string[];
     readonly recordedAt: string;
-  }) => Promise<RuleCheck<StoreMailBatchOutcome>>;
+  }) => Promise<StoreMailBatchResult>;
   readonly listDeadLetters: () => Promise<
     RuleCheck<readonly DeadLetterEntry[]>
   >;
 };
 
 async function writeAttachmentSnapshots(options: {
+  readonly outDir: string;
   readonly item: MailArchiveItemInput;
   readonly blobsDir: string;
-  readonly attachmentSnapshotsDir: string;
-}): Promise<RuleCheck<readonly string[]>> {
+}): Promise<
+  | { readonly ok: true; readonly value: readonly string[] }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly wroteAny: boolean;
+    }
+> {
   const paths: string[] = [];
   for (const attachment of options.item.attachments) {
     const blobPath = join(options.blobsDir, attachment.fingerprint.value);
@@ -145,6 +149,7 @@ async function writeAttachmentSnapshots(options: {
       return {
         ok: false,
         reason: `Cannot write attachment snapshot before WORM CAS blob ${attachment.fingerprint.value} exists.`,
+        wroteAny: paths.length > 0,
       };
     }
     const snapshot: MailAttachmentSnapshotRecord = {
@@ -160,27 +165,37 @@ async function writeAttachmentSnapshots(options: {
       fingerprint: attachment.fingerprint.value,
       occurred: options.item.occurred,
     };
-    const snapPath = join(
-      options.attachmentSnapshotsDir,
-      `${buildMailAttachmentSnapshotId(options.item.mailMessageId, attachment.key)}.json`,
-    );
-    const written = await writeArchiveJson(snapPath, snapshot);
-    if (!written.ok) return written;
+    const written = await writeArchiveJson({
+      outDir: options.outDir,
+      relativeSegments: ["snapshots", "mail-attachment"],
+      fileName: `${buildMailAttachmentSnapshotId(options.item.mailMessageId, attachment.key)}.json`,
+      payload: snapshot,
+    });
+    if (!written.ok) {
+      return { ok: false, reason: written.reason, wroteAny: paths.length > 0 };
+    }
     paths.push(written.value);
   }
   return { ok: true, value: paths };
 }
 
 async function writeAllMailSnapshots(options: {
+  readonly outDir: string;
   readonly mailItems: readonly MailArchiveItemInput[];
   readonly blobsDir: string;
-  readonly mailSnapshotsDir: string;
-  readonly attachmentSnapshotsDir: string;
 }): Promise<
-  RuleCheck<{
-    readonly mailSnapshotPaths: readonly string[];
-    readonly attachmentSnapshotPaths: readonly string[];
-  }>
+  | {
+      readonly ok: true;
+      readonly value: {
+        readonly mailSnapshotPaths: readonly string[];
+        readonly attachmentSnapshotPaths: readonly string[];
+      };
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+      readonly wroteAny: boolean;
+    }
 > {
   const mailSnapshotPaths: string[] = [];
   const attachmentSnapshotPaths: string[] = [];
@@ -196,20 +211,34 @@ async function writeAllMailSnapshots(options: {
       bodyText: redactedMailText(item.bodyText),
       schoolId: item.schoolId,
     };
-    const mailSnapPath = join(
-      options.mailSnapshotsDir,
-      `${buildMailSnapshotId(item.mailMessageId)}.json`,
-    );
-    const mailWritten = await writeArchiveJson(mailSnapPath, mailSnapshot);
-    if (!mailWritten.ok) return mailWritten;
+    const mailWritten = await writeArchiveJson({
+      outDir: options.outDir,
+      relativeSegments: ["snapshots", "mail"],
+      fileName: `${buildMailSnapshotId(item.mailMessageId)}.json`,
+      payload: mailSnapshot,
+    });
+    if (!mailWritten.ok) {
+      return {
+        ok: false,
+        reason: mailWritten.reason,
+        wroteAny:
+          mailSnapshotPaths.length > 0 || attachmentSnapshotPaths.length > 0,
+      };
+    }
     mailSnapshotPaths.push(mailWritten.value);
 
     const attWritten = await writeAttachmentSnapshots({
+      outDir: options.outDir,
       item,
       blobsDir: options.blobsDir,
-      attachmentSnapshotsDir: options.attachmentSnapshotsDir,
     });
-    if (!attWritten.ok) return attWritten;
+    if (!attWritten.ok) {
+      return {
+        ok: false,
+        reason: attWritten.reason,
+        wroteAny: true,
+      };
+    }
     attachmentSnapshotPaths.push(...attWritten.value);
   }
   return {
@@ -218,91 +247,11 @@ async function writeAllMailSnapshots(options: {
   };
 }
 
-async function upsertPortalStubsIndex(
-  stubsPath: string,
-  incomingStubs: readonly PortalStubArchiveInput[],
-): Promise<RuleCheck<number>> {
-  const existing = await readPortalStubs(stubsPath);
-  if (!existing.ok) return existing;
-  const stubMap = new Map<string, PortalStubRecord>();
-  for (const stub of existing.value) {
-    stubMap.set(stub.stubId, stub);
-  }
-  for (const incoming of incomingStubs) {
-    const record = buildPortalStubRecord(incoming);
-    const prior = stubMap.get(record.stubId);
-    if (prior !== undefined && prior.state.status === "resolved") continue;
-    stubMap.set(record.stubId, record);
-  }
-  if (stubMap.size > 0 || incomingStubs.length > 0) {
-    const written = await writeArchiveJson(stubsPath, {
-      version: 1,
-      stubs: [...stubMap.values()],
-    });
-    if (!written.ok) return written;
-  }
-  return { ok: true, value: stubMap.size };
-}
-
-async function upsertDeadLettersIndex(options: {
-  readonly deadLetterPath: string;
-  readonly deadLetters: readonly DeadLetterArchiveInput[];
-  readonly resolvedKeys: readonly string[];
-  readonly recordedAt: string;
-}): Promise<
-  RuleCheck<{
-    readonly deadLetterCount: number;
-    readonly newDeadLetterCount: number;
-  }>
-> {
-  const existing = await readDeadLetters(options.deadLetterPath);
-  if (!existing.ok) return existing;
-  const dlqMap = new Map<string, DeadLetterEntry>();
-  for (const entry of existing.value) {
-    dlqMap.set(entry.key, entry);
-  }
-  const hadBefore = new Set(dlqMap.keys());
-  for (const key of options.resolvedKeys) {
-    dlqMap.delete(key);
-  }
-  let newDeadLetterCount = 0;
-  for (const incoming of options.deadLetters) {
-    if (!hadBefore.has(incoming.key)) newDeadLetterCount += 1;
-    dlqMap.set(incoming.key, {
-      key: incoming.key,
-      code: incoming.code,
-      reason: formatDeadLetterText(incoming.reason),
-      sourceMessageId: incoming.sourceMessageId.value,
-      mailMessageId: incoming.mailMessageId?.value ?? null,
-      from: formatDeadLetterText(incoming.from),
-      subject: formatDeadLetterText(incoming.subject),
-      occurred: incoming.occurred,
-      recordedAt: options.recordedAt,
-    });
-  }
-  if (
-    options.deadLetters.length > 0 ||
-    options.resolvedKeys.some((key) => hadBefore.has(key))
-  ) {
-    const written = await writeArchiveJson(options.deadLetterPath, {
-      version: 1,
-      entries: [...dlqMap.values()],
-    });
-    if (!written.ok) return written;
-  }
-  return {
-    ok: true,
-    value: { deadLetterCount: dlqMap.size, newDeadLetterCount },
-  };
-}
-
 export function buildIngestionArchive(options: {
   readonly outDir: string;
 }): IngestionArchive {
   const { outDir } = options;
   const blobsDir = join(outDir, "blobs", "sha256");
-  const stagingDir = join(outDir, ".staging");
-  const mailSnapshotsDir = join(outDir, "snapshots", "mail");
   const attachmentSnapshotsDir = join(outDir, "snapshots", "mail-attachment");
   const stubsPath = join(outDir, "portal-stubs.json");
   const deadLetterPath = join(outDir, "dead-letter.json");
@@ -327,6 +276,8 @@ export function buildIngestionArchive(options: {
       if (
         !fingerprintCheck.ok ||
         typeof rawSize !== "number" ||
+        !Number.isSafeInteger(rawSize) ||
+        rawSize < 0 ||
         typeof rawContentType !== "string" ||
         typeof rawName !== "string"
       ) {
@@ -349,11 +300,7 @@ export function buildIngestionArchive(options: {
     },
 
     stageAttachmentDownload: async (input) => {
-      const rootReady = await buildArchiveFolder(outDir);
-      if (!rootReady.ok) {
-        return { ok: false, kind: "archive-error", reason: rootReady.reason };
-      }
-      const stagingReady = await buildArchiveFolder(stagingDir);
+      const stagingReady = await buildArchiveFolder(outDir, [".staging"]);
       if (!stagingReady.ok) {
         return {
           ok: false,
@@ -361,7 +308,7 @@ export function buildIngestionArchive(options: {
           reason: stagingReady.reason,
         };
       }
-      const stagingPath = join(stagingDir, `stage-${randomUUID()}.tmp`);
+      const stagingPath = join(stagingReady.value, `stage-${randomUUID()}.tmp`);
       try {
         const downloaded = await input.downloadToPath(stagingPath);
         if (!downloaded.ok) {
@@ -379,7 +326,7 @@ export function buildIngestionArchive(options: {
           return { ok: false, kind: "archive-error", reason: hashed.reason };
         }
         const committed = await storeArchivePayload({
-          blobsDir,
+          outDir,
           stagingPath,
           fingerprint: hashed.value.fingerprint,
         });
@@ -400,38 +347,80 @@ export function buildIngestionArchive(options: {
       }
     },
 
-    storeMailBatch: async (input) => {
+    checkArchiveState: async () => {
       const rootReady = await buildArchiveFolder(outDir);
       if (!rootReady.ok) return rootReady;
+      const existingStubs = await readPortalStubs(stubsPath);
+      if (!existingStubs.ok) return existingStubs;
+      const existingDeadLetters = await readDeadLetters(deadLetterPath);
+      if (!existingDeadLetters.ok) return existingDeadLetters;
+      return { ok: true, value: true };
+    },
+
+    storeMailBatch: async (input) => {
+      const rootReady = await buildArchiveFolder(outDir);
+      if (!rootReady.ok) {
+        return { ok: false, reason: rootReady.reason, wroteAny: false };
+      }
+
+      const existingStubs = await readPortalStubs(stubsPath);
+      if (!existingStubs.ok) {
+        return { ok: false, reason: existingStubs.reason, wroteAny: false };
+      }
+
+      const existingDeadLetters = await readDeadLetters(deadLetterPath);
+      if (!existingDeadLetters.ok) {
+        return {
+          ok: false,
+          reason: existingDeadLetters.reason,
+          wroteAny: false,
+        };
+      }
 
       const snapshots = await writeAllMailSnapshots({
+        outDir,
         mailItems: input.mailItems,
         blobsDir,
-        mailSnapshotsDir,
-        attachmentSnapshotsDir,
       });
       if (!snapshots.ok) return snapshots;
+      const wroteSnapshots =
+        snapshots.value.mailSnapshotPaths.length > 0 ||
+        snapshots.value.attachmentSnapshotPaths.length > 0;
 
-      const stubCount = await upsertPortalStubsIndex(
-        stubsPath,
-        input.portalStubs,
-      );
-      if (!stubCount.ok) return stubCount;
+      const stubResult = await writePortalStubs({
+        outDir,
+        existingStubs: existingStubs.value,
+        incomingStubs: input.portalStubs,
+      });
+      if (!stubResult.ok) {
+        return {
+          ok: false,
+          reason: stubResult.reason,
+          wroteAny: wroteSnapshots,
+        };
+      }
 
-      const dlqResult = await upsertDeadLettersIndex({
-        deadLetterPath,
+      const dlqResult = await writeDeadLetters({
+        outDir,
+        existingEntries: existingDeadLetters.value,
         deadLetters: input.deadLetters,
         resolvedKeys: input.resolvedKeys,
         recordedAt: input.recordedAt,
       });
-      if (!dlqResult.ok) return dlqResult;
+      if (!dlqResult.ok) {
+        return {
+          ok: false,
+          reason: dlqResult.reason,
+          wroteAny: wroteSnapshots || stubResult.value.wrote,
+        };
+      }
 
       return {
         ok: true,
         value: {
           mailSnapshotPaths: snapshots.value.mailSnapshotPaths,
           attachmentSnapshotPaths: snapshots.value.attachmentSnapshotPaths,
-          portalStubCount: stubCount.value,
+          portalStubCount: stubResult.value.count,
           deadLetterCount: dlqResult.value.deadLetterCount,
           newDeadLetterCount: dlqResult.value.newDeadLetterCount,
         },

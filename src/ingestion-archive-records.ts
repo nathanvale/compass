@@ -1,12 +1,14 @@
 import {
   limitArchiveText,
   readArchiveJson,
+  writeArchiveJson,
 } from "./ingestion-archive-store.ts";
 import type {
   MailAttachmentKey,
   MailMessageId,
   PortalStubId,
   SchoolId,
+  SourceMessageId,
 } from "./mail-config.ts";
 import { redactedMailText } from "./mail-policy.ts";
 import type { FeedItemId, RuleCheck } from "./rules.ts";
@@ -50,7 +52,7 @@ type PortalStubStateWire =
       readonly locator: string;
     };
 
-export type PortalStubRecord =
+type PortalStubRecord =
   | {
       readonly stubId: string;
       readonly kind: "news-stub";
@@ -106,7 +108,7 @@ export type PortalStubArchiveInput =
       readonly mailMessageId: MailMessageId;
     };
 
-export function formatDeadLetterText(raw: string): string {
+function formatDeadLetterText(raw: string): string {
   return limitArchiveText(
     redactedMailText(raw).replace(/\s+/g, " ").trim(),
     maxDeadLetterTextLength,
@@ -299,7 +301,18 @@ export async function readPortalStubs(
   return { ok: true, value: stubs };
 }
 
-export function buildPortalStubRecord(
+export type DeadLetterArchiveInput = {
+  readonly key: string;
+  readonly code: string;
+  readonly reason: string;
+  readonly sourceMessageId: SourceMessageId;
+  readonly mailMessageId: MailMessageId | null;
+  readonly from: string;
+  readonly subject: string;
+  readonly occurred: string;
+};
+
+function buildPortalStubRecord(
   input: PortalStubArchiveInput,
 ): PortalStubRecord {
   switch (input.kind) {
@@ -331,4 +344,94 @@ export function buildPortalStubRecord(
       return unhandled;
     }
   }
+}
+
+export async function writePortalStubs(options: {
+  readonly outDir: string;
+  readonly existingStubs: readonly PortalStubRecord[];
+  readonly incomingStubs: readonly PortalStubArchiveInput[];
+}): Promise<RuleCheck<{ readonly count: number; readonly wrote: boolean }>> {
+  const stubMap = new Map<string, PortalStubRecord>();
+  for (const stub of options.existingStubs) {
+    stubMap.set(stub.stubId, stub);
+  }
+  for (const incoming of options.incomingStubs) {
+    const record = buildPortalStubRecord(incoming);
+    const prior = stubMap.get(record.stubId);
+    if (prior !== undefined && prior.state.status === "resolved") continue;
+    stubMap.set(record.stubId, record);
+  }
+  if (stubMap.size > 0 || options.incomingStubs.length > 0) {
+    const written = await writeArchiveJson({
+      outDir: options.outDir,
+      relativeSegments: [],
+      fileName: "portal-stubs.json",
+      payload: {
+        version: 1,
+        stubs: [...stubMap.values()],
+      },
+    });
+    if (!written.ok) return written;
+    return { ok: true, value: { count: stubMap.size, wrote: true } };
+  }
+  return { ok: true, value: { count: stubMap.size, wrote: false } };
+}
+
+export async function writeDeadLetters(options: {
+  readonly outDir: string;
+  readonly existingEntries: readonly DeadLetterEntry[];
+  readonly deadLetters: readonly DeadLetterArchiveInput[];
+  readonly resolvedKeys: readonly string[];
+  readonly recordedAt: string;
+}): Promise<
+  RuleCheck<{
+    readonly deadLetterCount: number;
+    readonly newDeadLetterCount: number;
+  }>
+> {
+  const dlqMap = new Map<string, DeadLetterEntry>();
+  for (const entry of options.existingEntries) {
+    dlqMap.set(entry.key, entry);
+  }
+  const hadBefore = new Set(dlqMap.keys());
+  for (const key of options.resolvedKeys) {
+    dlqMap.delete(key);
+  }
+  let newDeadLetterCount = 0;
+  for (const incoming of options.deadLetters) {
+    if (!hadBefore.has(incoming.key)) {
+      newDeadLetterCount += 1;
+      hadBefore.add(incoming.key);
+    }
+    dlqMap.set(incoming.key, {
+      key: incoming.key,
+      code: incoming.code,
+      reason: formatDeadLetterText(incoming.reason),
+      sourceMessageId: incoming.sourceMessageId.value,
+      mailMessageId: incoming.mailMessageId?.value ?? null,
+      from: formatDeadLetterText(incoming.from),
+      subject: formatDeadLetterText(incoming.subject),
+      occurred: incoming.occurred,
+      recordedAt: options.recordedAt,
+    });
+  }
+  if (
+    options.deadLetters.length > 0 ||
+    options.resolvedKeys.some((key) => hadBefore.has(key))
+  ) {
+    const written = await writeArchiveJson({
+      outDir: options.outDir,
+      relativeSegments: [],
+      fileName: "dead-letter.json",
+      payload: {
+        version: 1,
+        entries: [...dlqMap.values()],
+      },
+    });
+    if (!written.ok) return written;
+  }
+  return {
+    ok: true,
+    value: { deadLetterCount: dlqMap.size, newDeadLetterCount },
+  };
 }

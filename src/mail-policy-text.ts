@@ -83,10 +83,11 @@ export function readFeedItemId(
     if (!raw.toLowerCase().includes("accessnewsitem.aspx")) continue;
     try {
       const parsed = new URL(raw);
-      const rawId = parsed.searchParams.get("newsItemId");
-      if (rawId === null) continue;
-      const checked = FeedItemId.parse(rawId);
-      if (checked.ok) return checked.value;
+      for (const [key, value] of parsed.searchParams.entries()) {
+        if (key.toLowerCase() !== "newsitemid") continue;
+        const checked = FeedItemId.parse(value);
+        if (checked.ok) return checked.value;
+      }
     } catch {
       continue;
     }

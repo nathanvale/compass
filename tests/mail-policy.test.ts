@@ -179,9 +179,9 @@ describe("applyMailPolicy functional core (AC-05)", () => {
     }
   });
 
-  test("drops SENT, SPAM, TRASH labels, ownAddresses, and excludeSenderAddresses", () => {
+  test("drops SENT, SPAM, TRASH labels, ownAddresses (with positive control), and excludeSenderAddresses", () => {
     const mailConfig = buildConfig({
-      ownAddresses: ["parent@example.com"],
+      ownAddresses: ["parent@school-a.vic.edu.au"],
       excludeSenderAddresses: ["finance@school-a.vic.edu.au"],
       directSchoolDomains: ["school-a.vic.edu.au"],
     });
@@ -203,20 +203,39 @@ describe("applyMailPolicy functional core (AC-05)", () => {
         mailConfig,
       }).kind,
     ).toBe("drop");
-    expect(
-      applyMailPolicy({
-        message: buildMessage({ from: "Parent <parent@example.com>" }),
-        mailConfig,
-      }).kind,
-    ).toBe("drop");
-    expect(
-      applyMailPolicy({
-        message: buildMessage({
-          from: "Finance <finance@school-a.vic.edu.au>",
-        }),
-        mailConfig,
-      }).kind,
-    ).toBe("drop");
+
+    const ownMessage = buildMessage({
+      from: "Parent <parent@school-a.vic.edu.au>",
+      bodyText: "Direct school message from own address.",
+    });
+    const ownControl = applyMailPolicy({
+      message: ownMessage,
+      mailConfig: buildConfig({
+        ownAddresses: [],
+        directSchoolDomains: ["school-a.vic.edu.au"],
+      }),
+    });
+    expect(ownControl.kind, JSON.stringify(ownControl)).toBe("mail-item");
+
+    const ownDropped = applyMailPolicy({
+      message: ownMessage,
+      mailConfig,
+    });
+    expect(ownDropped.kind, JSON.stringify(ownDropped)).toBe("drop");
+    if (ownDropped.kind === "drop") {
+      expect(ownDropped.reason).toContain("ownAddresses");
+    }
+
+    const excludedDropped = applyMailPolicy({
+      message: buildMessage({
+        from: "Finance <finance@school-a.vic.edu.au>",
+      }),
+      mailConfig,
+    });
+    expect(excludedDropped.kind, JSON.stringify(excludedDropped)).toBe("drop");
+    if (excludedDropped.kind === "drop") {
+      expect(excludedDropped.reason).toContain("excludeSenderAddresses");
+    }
   });
 
   test("enforces topmost Gmail Authentication-Results DKIM on gog and rejects spoofed lower header", () => {

@@ -1,4 +1,10 @@
-import { readAttachmentState } from "./attachment-path.ts";
+import { constants as fsConstants } from "node:fs";
+import { access } from "node:fs/promises";
+import { dirname } from "node:path";
+import {
+  buildAttachmentFolder,
+  readAttachmentState,
+} from "./attachment-path.ts";
 import { writeBatchOutput } from "./feed-batch.ts";
 import type { ExportSubject, ExportWindow, StoreEpoch } from "./feed-export.ts";
 import { feedIngestionDeclarations } from "./feed-export.ts";
@@ -13,20 +19,18 @@ import type {
 import { checkArchivePath } from "./ingestion-archive-store.ts";
 import type {
   MailAttachmentTarget,
-  MailMessage,
-  MailMessageRefusal,
   MailRefusalCode,
   MailSource,
 } from "./mail-attachment.ts";
-import type { ByteLimit, MailConfig } from "./mail-config.ts";
+import { readCauseCode } from "./mail-attachment.ts";
+import type { ByteLimit } from "./mail-config.ts";
 import type { MailBatchExportItem } from "./mail-locator.ts";
 import {
   buildDeadLetterKey,
   buildMailAttachmentLocator,
   buildMailExportBatch,
 } from "./mail-locator.ts";
-import type { MailPolicyOutcome } from "./mail-policy.ts";
-import { applyMailPolicy } from "./mail-policy.ts";
+import type { MailWindowItem, MailWindowPolicyResult } from "./mail-window.ts";
 
 type PreBlobAbort = {
   readonly kind: "pre-blob";
@@ -41,26 +45,16 @@ type PartialExportAbort = {
 
 type ExportAbort = PreBlobAbort | PartialExportAbort;
 
-type CandidateMailItem = Extract<
-  MailPolicyOutcome,
-  { readonly kind: "mail-item" }
->;
-
-type ClassifiedMailWindow = {
-  readonly droppedCount: number;
-  readonly candidateMailItems: readonly CandidateMailItem[];
-  readonly portalStubs: readonly PortalStubArchiveInput[];
-  readonly deadLetters: DeadLetterArchiveInput[];
-  readonly resolvedKeys: string[];
-  readonly estimatedBatchCount: number;
-};
-
 type MailTransactionRecorder = {
   readonly record: <Value>(
     effect: "archive.blob.write" | "archive.commit" | "batch.write",
     operation: () => Promise<Value>,
     readBack: (value: Value) => Promise<boolean>,
   ) => Promise<Value>;
+  readonly notNeeded: (input: {
+    readonly effect: "archive.blob.write" | "archive.commit" | "batch.write";
+    readonly reason: string;
+  }) => Promise<void>;
 };
 
 export type MailExportState = {
@@ -68,122 +62,6 @@ export type MailExportState = {
   commitSummary: StoreMailBatchOutcome | null;
   exportedCount: number;
 };
-
-export function applyMailWindowPolicy(input: {
-  readonly messages: readonly MailMessage[];
-  readonly failures: readonly MailMessageRefusal[];
-  readonly mailConfig: MailConfig;
-  readonly fallbackOccurred: string;
-  readonly maxAttachmentBytes: number;
-}): ClassifiedMailWindow {
-  let droppedCount = 0;
-  const candidateMailItems: CandidateMailItem[] = [];
-  const portalStubs: PortalStubArchiveInput[] = [];
-  const deadLetters: DeadLetterArchiveInput[] = [];
-  const resolvedKeys: string[] = [];
-
-  for (const failure of input.failures) {
-    deadLetters.push({
-      key: buildDeadLetterKey(
-        input.mailConfig.provider.kind,
-        failure.sourceMessageId.value,
-        null,
-      ),
-      code: failure.code,
-      reason: failure.reason,
-      sourceMessageId: failure.sourceMessageId,
-      mailMessageId: null,
-      from: "",
-      subject: "",
-      occurred: input.fallbackOccurred,
-    });
-  }
-
-  for (const message of input.messages) {
-    const decision: MailPolicyOutcome = applyMailPolicy({
-      message,
-      mailConfig: input.mailConfig,
-    });
-    switch (decision.kind) {
-      case "drop":
-        droppedCount += 1;
-        break;
-      case "dead-letter":
-        deadLetters.push({
-          key: decision.deadLetterKey,
-          code: decision.code,
-          reason: decision.reason,
-          sourceMessageId: decision.sourceMessageId,
-          mailMessageId: decision.mailMessageId,
-          from: decision.from,
-          subject: decision.subject,
-          occurred: decision.occurred,
-        });
-        break;
-      case "portal-stub":
-        portalStubs.push({
-          stubId: decision.stubId,
-          kind: "news-stub",
-          feedItemId: decision.feedItemId,
-          feedLocator: decision.feedLocator,
-          title: decision.title,
-          occurred: decision.occurred,
-          mailMessageId: decision.mailMessageId,
-          schoolId: decision.schoolId,
-        });
-        resolvedKeys.push(decision.mailMessageId.value);
-        break;
-      case "mail-item": {
-        const oversized = decision.attachments.find(
-          (att) => att.sizeBytes > input.maxAttachmentBytes,
-        );
-        if (oversized !== undefined) {
-          deadLetters.push({
-            key: decision.mailMessageId.value,
-            code: "ATTACHMENT_TOO_LARGE",
-            reason: `Attachment "${oversized.filename}" (${String(oversized.sizeBytes)} bytes) exceeds the 50 MiB pre-flight cap.`,
-            sourceMessageId: message.sourceMessageId,
-            mailMessageId: decision.mailMessageId,
-            from: decision.from.value,
-            subject: decision.subject,
-            occurred: decision.occurred,
-          });
-          break;
-        }
-        candidateMailItems.push(decision);
-        for (const download of decision.portalDownloads) {
-          portalStubs.push({
-            stubId: download.stubId,
-            kind: "portal-download",
-            downloadUuid: download.downloadUuid,
-            name: download.name,
-            parentMailLocator: download.parentMailLocator,
-            occurred: download.occurred,
-            mailMessageId: download.mailMessageId,
-          });
-        }
-        break;
-      }
-      default: {
-        const unhandled: never = decision;
-        return unhandled;
-      }
-    }
-  }
-
-  const estimatedBatchCount = candidateMailItems.reduce(
-    (sum, item) => sum + 1 + item.attachments.length,
-    0,
-  );
-  return {
-    droppedCount,
-    candidateMailItems,
-    portalStubs,
-    deadLetters,
-    resolvedKeys,
-    estimatedBatchCount,
-  };
-}
 
 async function verifyAllRegularPaths(
   paths: readonly string[],
@@ -221,7 +99,7 @@ type SingleAttachmentOutcome =
   | { readonly kind: "abort"; readonly abort: ExportAbort };
 
 async function stageSingleAttachment(options: {
-  readonly item: CandidateMailItem;
+  readonly item: MailWindowItem;
   readonly attachment: MailAttachmentTarget;
   readonly archive: IngestionArchive;
   readonly source: MailSource;
@@ -326,7 +204,7 @@ type StageItemOutcome =
   | { readonly kind: "abort"; readonly abort: ExportAbort };
 
 async function stageOneMailItemAttachments(options: {
-  readonly item: CandidateMailItem;
+  readonly item: MailWindowItem;
   readonly archive: IngestionArchive;
   readonly source: MailSource;
   readonly maxAttachmentBytes: ByteLimit;
@@ -343,10 +221,30 @@ async function stageOneMailItemAttachments(options: {
   return { kind: "ok", attachments: archivedAttachments };
 }
 
+async function checkBatchOutputWritable(
+  batchOut: string,
+): Promise<
+  { readonly ok: true } | { readonly ok: false; readonly reason: string }
+> {
+  const parentDir = dirname(batchOut);
+  const folderReady = buildAttachmentFolder(parentDir);
+  if (!folderReady.ok) return folderReady;
+  try {
+    await access(parentDir, fsConstants.W_OK);
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `Batch output directory ${parentDir} is not writable (${readCauseCode(error)}).`,
+    };
+  }
+}
+
 async function commitArchiveAndWriteBatch(options: {
   readonly transaction: MailTransactionRecorder;
   readonly archive: IngestionArchive;
-  readonly classified: ClassifiedMailWindow;
+  readonly classified: MailWindowPolicyResult;
+  readonly portalStubs: readonly PortalStubArchiveInput[];
   readonly archivedItems: readonly MailArchiveItemInput[];
   readonly batchExportItems: readonly MailBatchExportItem[];
   readonly writtenBlobPaths: readonly string[];
@@ -380,18 +278,12 @@ async function commitArchiveAndWriteBatch(options: {
     return;
   }
 
-  const committed = await options.archive.storeMailBatch({
-    mailItems: options.archivedItems,
-    portalStubs: options.classified.portalStubs,
-    deadLetters: options.classified.deadLetters,
-    resolvedKeys: options.classified.resolvedKeys,
-    recordedAt: options.recordedAt,
-  });
-  if (!committed.ok) {
+  const archiveReady = await options.archive.checkArchiveState();
+  if (!archiveReady.ok) {
     options.stateBox.abort = buildAbort(
       options.writtenBlobPaths,
       "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-      committed.reason,
+      archiveReady.reason,
     );
     if (options.writtenBlobPaths.length > 0) {
       await recordWrittenBlobs(options.transaction, options.writtenBlobPaths);
@@ -399,36 +291,67 @@ async function commitArchiveAndWriteBatch(options: {
     return;
   }
 
+  if (options.writtenBlobPaths.length > 0) {
+    await recordWrittenBlobs(options.transaction, options.writtenBlobPaths);
+  } else {
+    await options.transaction.notNeeded({
+      effect: "archive.blob.write",
+      reason: "No new WORM CAS blobs needed writing.",
+    });
+  }
+
+  const committed = await options.transaction.record(
+    "archive.commit",
+    () =>
+      options.archive.storeMailBatch({
+        mailItems: options.archivedItems,
+        portalStubs: options.portalStubs,
+        deadLetters: options.classified.deadLetters,
+        resolvedKeys: options.classified.resolvedKeys,
+        recordedAt: options.recordedAt,
+      }),
+    async (result) =>
+      result.ok &&
+      (await verifyAllRegularPaths([
+        ...result.value.mailSnapshotPaths,
+        ...result.value.attachmentSnapshotPaths,
+      ])),
+  );
+  if (!committed.ok) {
+    options.stateBox.abort =
+      committed.wroteAny || options.writtenBlobPaths.length > 0
+        ? { kind: "partial", reason: committed.reason }
+        : {
+            kind: "pre-blob",
+            causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+            reason: committed.reason,
+          };
+    return;
+  }
+
   options.stateBox.commitSummary = committed.value;
   options.stateBox.exportedCount = batchCheck.value.items.length;
 
-  await recordWrittenBlobs(options.transaction, options.writtenBlobPaths);
-  await options.transaction.record(
-    "archive.commit",
-    () => Promise.resolve(committed.value),
-    (summary) =>
-      verifyAllRegularPaths([
-        ...summary.mailSnapshotPaths,
-        ...summary.attachmentSnapshotPaths,
-      ]),
-  );
-
-  const batchWrite = await writeBatchOutput(options.batchOut, batchCheck.value);
-  if (!batchWrite.ok) {
-    options.stateBox.abort = { kind: "partial", reason: batchWrite.reason };
+  const writable = await checkBatchOutputWritable(options.batchOut);
+  if (!writable.ok) {
+    options.stateBox.abort = { kind: "partial", reason: writable.reason };
     return;
   }
-  await options.transaction.record(
+
+  const batchWrite = await options.transaction.record(
     "batch.write",
-    () => Promise.resolve(batchWrite),
+    () => writeBatchOutput(options.batchOut, batchCheck.value),
     (written) =>
       Promise.resolve(written.ok && readAttachmentState(options.batchOut)),
   );
+  if (!batchWrite.ok) {
+    options.stateBox.abort = { kind: "partial", reason: batchWrite.reason };
+  }
 }
 
 export async function runMailExport(options: {
   readonly transaction: MailTransactionRecorder;
-  readonly classified: ClassifiedMailWindow;
+  readonly classified: MailWindowPolicyResult;
   readonly archive: IngestionArchive;
   readonly source: MailSource;
   readonly maxAttachmentBytes: ByteLimit;
@@ -444,6 +367,9 @@ export async function runMailExport(options: {
   const writtenBlobPaths: string[] = [];
   const archivedItems: MailArchiveItemInput[] = [];
   const batchExportItems: MailBatchExportItem[] = [];
+  const committedPortalStubs: PortalStubArchiveInput[] = [
+    ...options.classified.portalStubs,
+  ];
 
   for (const item of options.classified.candidateMailItems) {
     const staged = await stageOneMailItemAttachments({
@@ -464,6 +390,17 @@ export async function runMailExport(options: {
     }
     if (staged.kind === "poisoned") continue;
 
+    for (const download of item.portalDownloads) {
+      committedPortalStubs.push({
+        stubId: download.stubId,
+        kind: "portal-download",
+        downloadUuid: download.downloadUuid,
+        name: download.name,
+        parentMailLocator: download.parentMailLocator,
+        occurred: download.occurred,
+        mailMessageId: download.mailMessageId,
+      });
+    }
     archivedItems.push({
       mailMessageId: item.mailMessageId,
       locator: item.locator,
@@ -479,11 +416,15 @@ export async function runMailExport(options: {
       occurred: item.occurred,
       attachmentKeys: staged.attachments.map((att) => att.key),
     });
-    options.classified.resolvedKeys.push(item.mailMessageId.value);
+    options.classified.resolvedKeys.push(
+      item.mailMessageId.value,
+      buildDeadLetterKey(item.originKind, item.sourceMessageId.value, null),
+    );
   }
 
   await commitArchiveAndWriteBatch({
     ...options,
+    portalStubs: committedPortalStubs,
     archivedItems,
     batchExportItems,
     writtenBlobPaths,

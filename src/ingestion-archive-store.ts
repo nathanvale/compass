@@ -1,13 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { chmod, lstat, mkdir, open, rename, unlink } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rename,
+  unlink,
+} from "node:fs/promises";
+import { basename, join } from "node:path";
 import { readCauseCode } from "./mail-attachment.ts";
 import { ContentFingerprint } from "./mail-config.ts";
 import type { RuleCheck } from "./rules.ts";
 
 const noFollowFlag =
   typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+const ignorableDirSyncCodes = new Set(["EINVAL", "EBADF", "EISDIR"]);
 
 function fail(reason: string): RuleCheck<never> {
   return { ok: false, reason };
@@ -32,8 +42,11 @@ async function syncDirectory(dirPath: string): Promise<void> {
   try {
     handle = await open(dirPath, fsConstants.O_RDONLY | noFollowFlag);
     await handle.sync();
-  } catch {
-    return;
+  } catch (error) {
+    if (ignorableDirSyncCodes.has(readCauseCode(error))) {
+      return;
+    }
+    throw error;
   } finally {
     if (handle !== null) {
       await handle.close().catch(() => undefined);
@@ -41,22 +54,91 @@ async function syncDirectory(dirPath: string): Promise<void> {
   }
 }
 
-export async function buildArchiveFolder(
-  dirPath: string,
-): Promise<RuleCheck<string>> {
+async function ensureRootFolder(outDir: string): Promise<RuleCheck<string>> {
+  let exists = true;
   try {
-    await mkdir(dirPath, { recursive: true, mode: 0o700 });
-    const stat = await lstat(dirPath);
+    const stat = await lstat(outDir);
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
       return fail(
-        `Archive directory ${dirPath} must be a real directory, not a symlink.`,
+        `Archive directory ${outDir} must be a real directory, not a symlink.`,
       );
     }
-    await chmod(dirPath, 0o700);
-    return succeed(dirPath);
+  } catch (error) {
+    const code = readCauseCode(error);
+    if (code !== "ENOENT") {
+      return fail(`Could not inspect archive directory ${outDir} (${code}).`);
+    }
+    exists = false;
+  }
+
+  if (!exists) {
+    await mkdir(outDir, { recursive: true, mode: 0o700 });
+    const created = await lstat(outDir);
+    if (created.isSymbolicLink() || !created.isDirectory()) {
+      return fail(
+        `Archive directory ${outDir} must be a real directory, not a symlink.`,
+      );
+    }
+  }
+  await chmod(outDir, 0o700);
+  return succeed(await realpath(outDir));
+}
+
+async function ensureChildSegment(
+  parentRealPath: string,
+  segment: string,
+): Promise<RuleCheck<string>> {
+  const nextPath = join(parentRealPath, segment);
+  let exists = true;
+  try {
+    const stat = await lstat(nextPath);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return fail(
+        `Archive directory ${nextPath} must be a real directory, not a symlink.`,
+      );
+    }
+  } catch (error) {
+    const code = readCauseCode(error);
+    if (code !== "ENOENT") {
+      return fail(`Could not inspect archive directory ${nextPath} (${code}).`);
+    }
+    exists = false;
+  }
+
+  if (!exists) {
+    try {
+      await mkdir(nextPath, { mode: 0o700 });
+    } catch (mkdirError) {
+      if (readCauseCode(mkdirError) !== "EEXIST") throw mkdirError;
+    }
+    const created = await lstat(nextPath);
+    if (created.isSymbolicLink() || !created.isDirectory()) {
+      return fail(
+        `Archive directory ${nextPath} must be a real directory, not a symlink.`,
+      );
+    }
+  }
+  await chmod(nextPath, 0o700);
+  return succeed(nextPath);
+}
+
+export async function buildArchiveFolder(
+  outDir: string,
+  relativeSegments: readonly string[] = [],
+): Promise<RuleCheck<string>> {
+  try {
+    const rootReady = await ensureRootFolder(outDir);
+    if (!rootReady.ok) return rootReady;
+    let current = rootReady.value;
+    for (const segment of relativeSegments) {
+      const next = await ensureChildSegment(current, segment);
+      if (!next.ok) return next;
+      current = next.value;
+    }
+    return succeed(current);
   } catch (error) {
     return fail(
-      `Could not prepare archive directory ${dirPath} (${readCauseCode(error)}).`,
+      `Could not prepare archive directory ${outDir} (${readCauseCode(error)}).`,
     );
   }
 }
@@ -128,13 +210,20 @@ export async function readArchiveJson(
   }
 }
 
-export async function writeArchiveJson(
-  targetPath: string,
-  payload: unknown,
-): Promise<RuleCheck<string>> {
-  const parent = dirname(targetPath);
-  const ready = await buildArchiveFolder(parent);
+export async function writeArchiveJson(options: {
+  readonly outDir: string;
+  readonly relativeSegments: readonly string[];
+  readonly fileName: string;
+  readonly payload: unknown;
+}): Promise<RuleCheck<string>> {
+  const ready = await buildArchiveFolder(
+    options.outDir,
+    options.relativeSegments,
+  );
   if (!ready.ok) return ready;
+
+  const parent = ready.value;
+  const targetPath = join(parent, options.fileName);
 
   try {
     const existing = await lstat(targetPath);
@@ -150,7 +239,7 @@ export async function writeArchiveJson(
     }
   }
 
-  const serialized = `${JSON.stringify(payload, null, 2)}\n`;
+  const serialized = `${JSON.stringify(options.payload, null, 2)}\n`;
   const tempPath = join(
     parent,
     `.${basename(targetPath)}.tmp-${String(process.pid)}-${randomUUID()}`,
@@ -166,10 +255,10 @@ export async function writeArchiveJson(
       0o600,
     );
     await handle.writeFile(serialized, "utf8");
+    await handle.chmod(0o600);
     await handle.sync();
     await handle.close();
     handle = null;
-    await chmod(tempPath, 0o600);
     await rename(tempPath, targetPath);
     await syncDirectory(parent);
     return succeed(targetPath);
@@ -232,22 +321,82 @@ export async function readArchiveFingerprint(
   }
 }
 
+async function copyHandleBytes(
+  sourceHandle: Awaited<ReturnType<typeof open>>,
+  targetHandle: Awaited<ReturnType<typeof open>>,
+  blobPath: string,
+): Promise<RuleCheck<true>> {
+  const buffer = Buffer.alloc(64 * 1024);
+  while (true) {
+    const { bytesRead } = await sourceHandle.read(
+      buffer,
+      0,
+      buffer.length,
+      null,
+    );
+    if (bytesRead === 0) return succeed(true);
+    let offset = 0;
+    while (offset < bytesRead) {
+      const { bytesWritten } = await targetHandle.write(
+        buffer,
+        offset,
+        bytesRead - offset,
+      );
+      if (bytesWritten <= 0) {
+        return fail(`Short write while staging WORM CAS blob ${blobPath}.`);
+      }
+      offset += bytesWritten;
+    }
+  }
+}
+
+async function linkArchivePayload(
+  tempPath: string,
+  blobPath: string,
+  blobsDir: string,
+): Promise<
+  RuleCheck<{ readonly blobPath: string; readonly written: boolean }>
+> {
+  try {
+    await link(tempPath, blobPath);
+    await syncDirectory(blobsDir);
+    return succeed({ blobPath, written: true });
+  } catch (linkError) {
+    const linkCode = readCauseCode(linkError);
+    if (linkCode === "EEXIST") {
+      const safeExisting = await checkArchivePath(blobPath);
+      if (!safeExisting) {
+        return fail(
+          `Existing CAS blob path ${blobPath} is not a regular file.`,
+        );
+      }
+      return succeed({ blobPath, written: false });
+    }
+    return fail(`Could not commit WORM CAS blob ${blobPath} (${linkCode}).`);
+  }
+}
+
 export async function storeArchivePayload(options: {
-  readonly blobsDir: string;
+  readonly outDir: string;
   readonly stagingPath: string;
   readonly fingerprint: ContentFingerprint;
 }): Promise<
   RuleCheck<{ readonly blobPath: string; readonly written: boolean }>
 > {
-  const ready = await buildArchiveFolder(options.blobsDir);
+  const ready = await buildArchiveFolder(options.outDir, ["blobs", "sha256"]);
   if (!ready.ok) return ready;
 
-  const blobPath = join(options.blobsDir, options.fingerprint.value);
+  const blobsDir = ready.value;
+  const blobPath = join(blobsDir, options.fingerprint.value);
+  const tempPath = join(
+    blobsDir,
+    `.${options.fingerprint.value}.tmp-${String(process.pid)}-${randomUUID()}`,
+  );
   let sourceHandle: Awaited<ReturnType<typeof open>> | null = null;
   let targetHandle: Awaited<ReturnType<typeof open>> | null = null;
   try {
     targetHandle = await open(
-      blobPath,
+      tempPath,
       fsConstants.O_CREAT |
         fsConstants.O_EXCL |
         fsConstants.O_WRONLY |
@@ -258,43 +407,26 @@ export async function storeArchivePayload(options: {
       options.stagingPath,
       fsConstants.O_RDONLY | noFollowFlag,
     );
-    const buffer = Buffer.alloc(64 * 1024);
-    while (true) {
-      const { bytesRead } = await sourceHandle.read(
-        buffer,
-        0,
-        buffer.length,
-        null,
-      );
-      if (bytesRead === 0) break;
-      await targetHandle.write(buffer, 0, bytesRead);
-    }
+    const copied = await copyHandleBytes(sourceHandle, targetHandle, blobPath);
+    if (!copied.ok) return copied;
+    await targetHandle.chmod(0o600);
     await targetHandle.sync();
     await targetHandle.close();
     targetHandle = null;
     await sourceHandle.close();
     sourceHandle = null;
-    await chmod(blobPath, 0o600);
-    await syncDirectory(options.blobsDir);
-    return succeed({ blobPath, written: true });
+    return await linkArchivePayload(tempPath, blobPath, blobsDir);
   } catch (error) {
-    const code = readCauseCode(error);
+    return fail(
+      `Could not commit WORM CAS blob ${blobPath} (${readCauseCode(error)}).`,
+    );
+  } finally {
     if (targetHandle !== null) {
       await targetHandle.close().catch(() => undefined);
     }
     if (sourceHandle !== null) {
       await sourceHandle.close().catch(() => undefined);
     }
-    if (code === "EEXIST") {
-      const safeExisting = await checkArchivePath(blobPath);
-      if (!safeExisting) {
-        return fail(
-          `Existing CAS blob path ${blobPath} is not a regular file.`,
-        );
-      }
-      return succeed({ blobPath, written: false });
-    }
-    await unlink(blobPath).catch(() => undefined);
-    return fail(`Could not commit WORM CAS blob ${blobPath} (${code}).`);
+    await unlink(tempPath).catch(() => undefined);
   }
 }

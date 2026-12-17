@@ -21,6 +21,7 @@ import type { FeedItemId } from "./rules.ts";
 export { redactedMailText };
 
 const compassRelayAddress = "compass@compass.email";
+const hollowStubMaxProseChars = 120;
 const excludedLabels = new Set(["sent", "spam", "trash"]);
 const knownPlatformSubjects: readonly RegExp[] = [
   /^new login alert$/i,
@@ -34,6 +35,8 @@ const knownPlatformSubjects: readonly RegExp[] = [
 export type MailPolicyOutcome =
   | {
       readonly kind: "mail-item";
+      readonly originKind: MailMessage["originKind"];
+      readonly sourceMessageId: SourceMessageId;
       readonly mailMessageId: MailMessageId;
       readonly locator: string;
       readonly occurred: string;
@@ -46,6 +49,8 @@ export type MailPolicyOutcome =
     }
   | {
       readonly kind: "portal-stub";
+      readonly originKind: MailMessage["originKind"];
+      readonly sourceMessageId: SourceMessageId;
       readonly stubId: PortalStubId;
       readonly stubKind: "news-stub";
       readonly feedItemId: FeedItemId;
@@ -109,11 +114,53 @@ function findHeader(
   return null;
 }
 
+function stripRfc8601Comments(input: string): string {
+  let result = "";
+  let depth = 0;
+  let escaped = false;
+  for (const character of input) {
+    if (depth > 0) {
+      if (escaped) {
+        escaped = false;
+      } else if (character === "\\") {
+        escaped = true;
+      } else if (character === "(") {
+        depth += 1;
+      } else if (character === ")") {
+        depth -= 1;
+        if (depth === 0) result += " ";
+      }
+      continue;
+    }
+    if (character === "(") {
+      depth = 1;
+      continue;
+    }
+    result += character;
+  }
+  return result;
+}
+
+function matchesCompassDkimToken(token: string): boolean {
+  if (token === "header.d=compass.email" || token === "d=compass.email") {
+    return true;
+  }
+  if (!token.startsWith("header.i=")) return false;
+  const identity = token.slice("header.i=".length);
+  const atIndex = identity.indexOf("@");
+  return (
+    atIndex >= 0 &&
+    identity.slice(atIndex) === "@compass.email" &&
+    identity.indexOf("@", atIndex + 1) === -1
+  );
+}
+
 function checkCompassDkimPass(
   headerValue: string,
   requireGmailAuthServer: boolean,
 ): boolean {
-  const normalized = headerValue.replace(/\s+/g, " ").trim().toLowerCase();
+  const withoutComments = stripRfc8601Comments(headerValue);
+  const normalized = withoutComments.replace(/\s+/g, " ").trim().toLowerCase();
   if (requireGmailAuthServer) {
     if (
       !normalized.startsWith("mx.google.com;") &&
@@ -125,9 +172,13 @@ function checkCompassDkimPass(
   const segments = normalized.split(";");
   for (const segment of segments) {
     const trimmed = segment.trim();
-    if (!trimmed.startsWith("dkim=pass")) continue;
-    if (/(?:^|\s)(?:header\.)?d=compass\.email(?:\s|$|;)/.test(trimmed)) {
-      return true;
+    if (trimmed !== "dkim=pass" && !trimmed.startsWith("dkim=pass ")) continue;
+    const tokens = trimmed.split(" ");
+    for (let index = 1; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (token !== undefined && matchesCompassDkimToken(token)) {
+        return true;
+      }
     }
   }
   return false;
@@ -169,14 +220,21 @@ function makeDeadLetter(
 
 function isHollowNewsStub(
   subject: string,
+  bodyText: string,
   addresses: readonly string[],
 ): boolean {
   if (subject.trim().toLowerCase().startsWith("news:")) return true;
-  return addresses.some(
+  const hasNewsLink = addresses.some(
     (entry) =>
       entry.toLowerCase().includes("accessnewsitem.aspx") &&
       entry.toLowerCase().includes("newsitemid="),
   );
+  if (!hasNewsLink) return false;
+  const proseWithoutUrls = bodyText
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return proseWithoutUrls.length <= hollowStubMaxProseChars;
 }
 
 function matchDirectSchoolDomain(
@@ -243,7 +301,8 @@ function applyCompassRelayPolicy(
     );
   }
   const addresses = readMailAddresses(message);
-  if (isHollowNewsStub(cleanedSubject, addresses)) {
+  const bodyText = readMailBodyText(message);
+  if (isHollowNewsStub(cleanedSubject, bodyText, addresses)) {
     const feedItemId = readFeedItemId(addresses);
     if (feedItemId === null) {
       return makeDeadLetter(
@@ -262,6 +321,8 @@ function applyCompassRelayPolicy(
     }
     return {
       kind: "portal-stub",
+      originKind: message.originKind,
+      sourceMessageId: message.sourceMessageId,
       stubId: stubIdCheck.value,
       stubKind: "news-stub",
       feedItemId,
@@ -281,12 +342,14 @@ function applyCompassRelayPolicy(
   );
   return {
     kind: "mail-item",
+    originKind: message.originKind,
+    sourceMessageId: message.sourceMessageId,
     mailMessageId: message.mailMessageId,
     locator,
     occurred: message.occurred,
     from: sender.address,
     subject: cleanedSubject,
-    bodyText: readMailBodyText(message),
+    bodyText,
     attachments: message.attachments,
     portalDownloads,
     schoolId: matchedSchool,
@@ -344,6 +407,8 @@ export function applyMailPolicy(input: {
     }
     return {
       kind: "mail-item",
+      originKind: message.originKind,
+      sourceMessageId: message.sourceMessageId,
       mailMessageId: message.mailMessageId,
       locator: buildMailLocator(message.mailMessageId),
       occurred: message.occurred,

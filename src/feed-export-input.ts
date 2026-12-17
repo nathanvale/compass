@@ -1,4 +1,13 @@
-import { isAbsolute, relative, sep } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import type { commonCauses } from "agent-cli-kernel";
 import { checkAttachmentFolder } from "./attachment-path.ts";
 import { checkBatchOutputPath } from "./feed-batch.ts";
@@ -48,6 +57,45 @@ type ExportInputRepairTexts = {
   readonly subjectInvalid: string;
 };
 
+function resolveRealPathWithTail(targetPath: string): RuleCheck<string> {
+  const tail: string[] = [];
+  let current = resolve(targetPath);
+  while (true) {
+    let stat: ReturnType<typeof lstatSync>;
+    try {
+      stat = lstatSync(current, { throwIfNoEntry: false });
+    } catch {
+      return {
+        ok: false,
+        reason: `Could not inspect path ${current}.`,
+      };
+    }
+    if (stat !== undefined) {
+      try {
+        const realAncestor = realpathSync(current);
+        return {
+          ok: true,
+          value: tail.length === 0 ? realAncestor : join(realAncestor, ...tail),
+        };
+      } catch {
+        return {
+          ok: false,
+          reason: `Could not resolve real path for ${current}.`,
+        };
+      }
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return {
+        ok: false,
+        reason: `Could not resolve existing ancestor for ${targetPath}.`,
+      };
+    }
+    tail.unshift(basename(current));
+    current = parent;
+  }
+}
+
 export function parseExportInputs(
   input: RawExportInput,
   stateFolder: RuleCheck<string>,
@@ -69,7 +117,23 @@ export function parseExportInputs(
       record: portalRefusalRecord(batchPathCheck.reason, repairs.pathRefused),
     };
   }
-  const rel = relative(folderCheck.value, batchPathCheck.value);
+  const realOutDir = resolveRealPathWithTail(folderCheck.value);
+  if (!realOutDir.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+      record: portalRefusalRecord(realOutDir.reason, repairs.pathRefused),
+    };
+  }
+  const realBatchOut = resolveRealPathWithTail(batchPathCheck.value);
+  if (!realBatchOut.ok) {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+      record: portalRefusalRecord(realBatchOut.reason, repairs.pathRefused),
+    };
+  }
+  const rel = relative(realOutDir.value, realBatchOut.value);
   if (
     rel === "" ||
     (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
