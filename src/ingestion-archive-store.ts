@@ -30,7 +30,8 @@ const ignorableDirSyncCodes = new Set(["EINVAL", "EBADF", "EISDIR"]);
 type OpenHandle = Awaited<ReturnType<typeof open>>;
 
 async function closeQuietly(handle: OpenHandle | null): Promise<void> {
-  if (handle !== null) await handle.close().catch(() => undefined);
+  if (handle !== null)
+    await handle.close().catch((_error: unknown) => undefined);
 }
 
 function fail(reason: string): RuleCheck<never> {
@@ -271,7 +272,7 @@ export async function writeArchiveJson(options: {
     return succeed(targetPath);
   } catch (error) {
     await closeQuietly(handle);
-    await unlink(tempPath).catch(() => undefined);
+    await unlink(tempPath).catch((_error: unknown) => undefined);
     return fail(
       `Could not write archive JSON ${targetPath} (${readCauseCode(error)}).`,
     );
@@ -486,6 +487,6 @@ export async function storeArchivePayload(options: {
   } finally {
     await closeQuietly(targetHandle);
     await closeQuietly(sourceHandle);
-    await unlink(tempPath).catch(() => undefined);
+    await unlink(tempPath).catch((_error: unknown) => undefined);
   }
 }

@@ -1,4 +1,8 @@
-import { startChild, streamErrorMessage } from "./process-runner.ts";
+import {
+  runChildAndWait,
+  startChild,
+  streamErrorMessage,
+} from "./process-runner.ts";
 
 export type MiseVersion = string & { readonly __brand: "MiseVersion" };
 
@@ -18,6 +22,8 @@ const LOCK_CHECK_ARGS = [
 
 const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
 const DEFAULT_INSTALL_TIMEOUT_MS = 180_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_OUTPUT_BYTES = 1_048_576;
 
 const MISE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 const MISE_VERSION_PREFIX = /^(\d+\.\d+\.\d+)\b/;
@@ -33,84 +39,59 @@ export type LockCheckEntry = {
   readonly problems: readonly string[];
 };
 
+export type ProbeTimedOut = {
+  readonly kind: "timed-out";
+  readonly command: string;
+  readonly limitMilliseconds: number;
+};
+
+export type ProbeExited = {
+  readonly kind: "exited";
+  readonly exitCode: number;
+  readonly signalCode?: NodeJS.Signals | number | undefined;
+  readonly stderrFirstLine: string;
+};
+
 export type MiseVersionResult =
   | { readonly kind: "ok"; readonly version: MiseVersion }
   | { readonly kind: "missing" }
   | { readonly kind: "invalid-version"; readonly firstLine: string }
-  | {
-      readonly kind: "timed-out";
-      readonly command: string;
-      readonly limitMilliseconds: number;
-    }
-  | {
-      readonly kind: "exited";
-      readonly exitCode: number;
-      readonly stderrFirstLine: string;
-    };
+  | ProbeTimedOut
+  | ProbeExited;
 
 export type MiseLockCheckResult =
   | { readonly kind: "ok"; readonly entries: readonly LockCheckEntry[] }
   | { readonly kind: "missing" }
   | { readonly kind: "untrusted"; readonly stderrFirstLine: string }
-  | {
-      readonly kind: "timed-out";
-      readonly command: string;
-      readonly limitMilliseconds: number;
-    }
-  | {
-      readonly kind: "exited";
-      readonly exitCode: number;
-      readonly stderrFirstLine: string;
-    };
+  | ProbeTimedOut
+  | ProbeExited;
 
 export type MisePathResult =
   | { readonly kind: "ok"; readonly path: string }
   | { readonly kind: "missing" }
   | { readonly kind: "untrusted"; readonly stderrFirstLine: string }
-  | {
-      readonly kind: "timed-out";
-      readonly command: string;
-      readonly limitMilliseconds: number;
-    }
-  | {
-      readonly kind: "exited";
-      readonly exitCode: number;
-      readonly stderrFirstLine: string;
-    };
+  | { readonly kind: "empty-output"; readonly command: string }
+  | ProbeTimedOut
+  | ProbeExited;
 
 export type MiseInstallResult =
   | { readonly kind: "ok" }
   | { readonly kind: "missing" }
-  | {
-      readonly kind: "timed-out";
-      readonly command: string;
-      readonly limitMilliseconds: number;
-    }
-  | {
-      readonly kind: "exited";
-      readonly exitCode: number;
-      readonly stderrFirstLine: string;
-    };
+  | ProbeTimedOut
+  | ProbeExited;
 
 export type MiseLockResult = MiseInstallResult;
 
 export type BunVersionProbeResult =
   | { readonly kind: "ok"; readonly version: string }
   | { readonly kind: "missing" }
-  | {
-      readonly kind: "timed-out";
-      readonly command: string;
-      readonly limitMilliseconds: number;
-    }
-  | {
-      readonly kind: "exited";
-      readonly exitCode: number;
-      readonly stderrFirstLine: string;
-    };
+  | { readonly kind: "empty-output"; readonly command: string }
+  | ProbeTimedOut
+  | ProbeExited;
 
 export type MiseProbeOptions = {
   readonly cwd: string;
-  readonly env: ProcessEnvironment;
+  readonly env?: ProcessEnvironment | undefined;
   readonly timeoutMilliseconds?: number | undefined;
 };
 
@@ -136,6 +117,16 @@ export function compareVersions(left: string, right: string): number {
   return Bun.semver.order(left, right);
 }
 
+export function boundTimeoutMilliseconds(
+  value: number | undefined,
+  fallback: number,
+): number {
+  if (value === undefined || Number.isNaN(value)) return fallback;
+  if (value <= 1) return 1;
+  if (value >= MAX_TIMEOUT_MS) return MAX_TIMEOUT_MS;
+  return Math.trunc(value);
+}
+
 export function parseMiseVersionOutput(
   output: string,
 ):
@@ -156,12 +147,29 @@ function firstNonEmptyLine(text: string): string {
   return "";
 }
 
-function decodeBoundedText(bytes: Uint8Array): string {
-  const slice =
-    bytes.byteLength > MAX_STDERR_BYTES
-      ? bytes.subarray(0, MAX_STDERR_BYTES)
-      : bytes;
-  return new TextDecoder("utf-8").decode(slice);
+export function decodeBoundedText(
+  bytes: Uint8Array,
+  maxBytes: number = MAX_STDERR_BYTES,
+): string {
+  if (bytes.byteLength <= maxBytes)
+    return new TextDecoder("utf-8").decode(bytes);
+  let end = maxBytes;
+  const boundaryByte = bytes[end];
+  if (boundaryByte !== undefined && (boundaryByte & 0xc0) === 0x80) {
+    while (end > 0) {
+      const previous = bytes[end - 1];
+      if (previous === undefined || (previous & 0xc0) !== 0x80) break;
+      end -= 1;
+    }
+    if (end > 0) end -= 1;
+  }
+  return new TextDecoder("utf-8").decode(bytes.subarray(0, end));
+}
+
+function resolveProbeEnv(
+  env: ProcessEnvironment | undefined,
+): ProcessEnvironment {
+  return env === undefined ? { ...process.env } : { ...env };
 }
 
 function isMissingBinaryError(error: unknown): boolean {
@@ -179,11 +187,7 @@ function isUntrustedMessage(stderr: string): boolean {
 
 type RawProbe =
   | { readonly kind: "missing" }
-  | {
-      readonly kind: "timed-out";
-      readonly command: string;
-      readonly limitMilliseconds: number;
-    }
+  | ProbeTimedOut
   | {
       readonly kind: "done";
       readonly exitCode: number;
@@ -197,51 +201,58 @@ function runProbe(
   argv: readonly string[],
   options: MiseProbeOptions,
 ): RawProbe {
-  const limitMilliseconds =
-    options.timeoutMilliseconds ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const limitMilliseconds = boundTimeoutMilliseconds(
+    options.timeoutMilliseconds,
+    DEFAULT_PROBE_TIMEOUT_MS,
+  );
   const command = argv.join(" ");
-  let child: ReturnType<typeof Bun.spawnSync>;
+  let finished: ReturnType<typeof runChildAndWait>;
   try {
-    child = Bun.spawnSync([...argv], {
+    finished = runChildAndWait(argv, {
       cwd: options.cwd,
-      env: { ...options.env },
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: limitMilliseconds,
-      killSignal: "SIGKILL",
+      env: resolveProbeEnv(options.env),
+      ownGroup: true,
+      limitMilliseconds,
+      outputLimitBytes: MAX_OUTPUT_BYTES,
     });
   } catch (error) {
     if (isMissingBinaryError(error)) return { kind: "missing" };
     throw error;
   }
-  if (child.exitedDueToTimeout === true)
+  if (finished.kind === "exited" && finished.timedOut)
     return { kind: "timed-out", command, limitMilliseconds };
-  const stderr = decodeBoundedText(child.stderr ?? new Uint8Array());
-  return {
-    kind: "done",
-    exitCode: child.exitCode,
-    signalCode: child.signalCode ?? null,
-    stdout: new TextDecoder("utf-8").decode(child.stdout ?? new Uint8Array()),
-    stderr,
-    stderrFirstLine: firstNonEmptyLine(stderr),
-  };
+  const stderr = decodeBoundedText(new TextEncoder().encode(finished.stderr));
+  const first = firstNonEmptyLine(stderr);
+  return finished.kind === "stream-error"
+    ? {
+        kind: "done",
+        exitCode: 1,
+        signalCode: null,
+        stdout: finished.stdout,
+        stderr,
+        stderrFirstLine: first || streamErrorMessage(finished),
+      }
+    : {
+        kind: "done",
+        exitCode: finished.exitCode,
+        signalCode: finished.signalCode,
+        stdout: finished.stdout,
+        stderr,
+        stderrFirstLine: first,
+      };
 }
 
 function asStringField(record: object, key: string): string | undefined {
   const value: unknown = Reflect.get(record, key);
   return typeof value === "string" ? value : undefined;
 }
-
 function asNullableStringField(
   record: object,
   key: string,
 ): string | null | undefined {
   const value: unknown = Reflect.get(record, key);
-  if (value === null) return null;
-  return typeof value === "string" ? value : undefined;
+  return value === null || typeof value === "string" ? value : undefined;
 }
-
 function isStringArray(value: unknown): value is readonly string[] {
   return (
     Array.isArray(value) &&
@@ -352,18 +363,23 @@ export function lockPlatformsWithUrl(
 
 type DoneProbe = Extract<RawProbe, { readonly kind: "done" }>;
 
-function exitedProbe(probe: DoneProbe): {
-  readonly kind: "exited";
+function exitedProbe(probe: {
   readonly exitCode: number;
+  readonly signalCode: NodeJS.Signals | number | null;
   readonly stderrFirstLine: string;
-} {
+}): ProbeExited {
   const stderrFirstLine =
     probe.stderrFirstLine !== ""
       ? probe.stderrFirstLine
       : probe.signalCode !== null
         ? `killed by ${String(probe.signalCode)}`
         : "";
-  return { kind: "exited", exitCode: probe.exitCode, stderrFirstLine };
+  return {
+    kind: "exited",
+    exitCode: probe.exitCode,
+    ...(probe.signalCode !== null ? { signalCode: probe.signalCode } : {}),
+    stderrFirstLine,
+  };
 }
 
 function classifyLockProbe(probe: DoneProbe): MiseLockCheckResult {
@@ -387,14 +403,17 @@ async function runMiseCommand(
   label: string,
   options: MiseProbeOptions,
 ): Promise<MiseInstallResult> {
-  const limitMilliseconds =
-    options.timeoutMilliseconds ?? DEFAULT_INSTALL_TIMEOUT_MS;
+  const limitMilliseconds = boundTimeoutMilliseconds(
+    options.timeoutMilliseconds,
+    DEFAULT_INSTALL_TIMEOUT_MS,
+  );
   let child: ReturnType<typeof startChild>;
   try {
     child = startChild(args, {
       cwd: options.cwd,
-      env: options.env,
+      env: resolveProbeEnv(options.env),
       limitMilliseconds,
+      outputLimitBytes: MAX_OUTPUT_BYTES,
     });
   } catch (error) {
     if (isMissingBinaryError(error)) return { kind: "missing" };
@@ -406,11 +425,13 @@ async function runMiseCommand(
       if (finished.timedOut)
         return { kind: "timed-out", command: label, limitMilliseconds };
       if (finished.signalCode !== null || finished.exitCode !== 0)
-        return {
-          kind: "exited",
+        return exitedProbe({
           exitCode: finished.exitCode,
-          stderrFirstLine: firstNonEmptyLine(finished.stderr),
-        };
+          signalCode: finished.signalCode,
+          stderrFirstLine: firstNonEmptyLine(
+            decodeBoundedText(new TextEncoder().encode(finished.stderr)),
+          ),
+        });
       return { kind: "ok" };
     case "stream-error":
       throw new Error(`${label} ${streamErrorMessage(finished)}`, {
@@ -429,11 +450,7 @@ export function createMiseAdapter(): MiseAdapter {
       const probe = runProbe(["mise", "--version"], options);
       if (probe.kind !== "done") return probe;
       if (probe.signalCode !== null || probe.exitCode !== 0)
-        return {
-          kind: "exited",
-          exitCode: probe.exitCode,
-          stderrFirstLine: probe.stderrFirstLine,
-        };
+        return exitedProbe(probe);
       const parsed = parseMiseVersionOutput(probe.stdout);
       if (!parsed.ok)
         return { kind: "invalid-version", firstLine: parsed.firstLine };
@@ -449,12 +466,11 @@ export function createMiseAdapter(): MiseAdapter {
       if (isUntrustedMessage(probe.stderr))
         return { kind: "untrusted", stderrFirstLine: probe.stderrFirstLine };
       if (probe.signalCode !== null || probe.exitCode !== 0)
-        return {
-          kind: "exited",
-          exitCode: probe.exitCode,
-          stderrFirstLine: probe.stderrFirstLine,
-        };
-      return { kind: "ok", path: firstNonEmptyLine(probe.stdout) };
+        return exitedProbe(probe);
+      const path = firstNonEmptyLine(probe.stdout);
+      if (path === "")
+        return { kind: "empty-output", command: "mise which bun" };
+      return { kind: "ok", path };
     },
     installLocked(options): Promise<MiseInstallResult> {
       return runMiseCommand(
@@ -474,12 +490,11 @@ export function createMiseAdapter(): MiseAdapter {
       const probe = runProbe([bunPath, "--version"], options);
       if (probe.kind !== "done") return probe;
       if (probe.signalCode !== null || probe.exitCode !== 0)
-        return {
-          kind: "exited",
-          exitCode: probe.exitCode,
-          stderrFirstLine: probe.stderrFirstLine,
-        };
-      return { kind: "ok", version: firstNonEmptyLine(probe.stdout) };
+        return exitedProbe(probe);
+      const version = firstNonEmptyLine(probe.stdout);
+      if (version === "")
+        return { kind: "empty-output", command: `${bunPath} --version` };
+      return { kind: "ok", version };
     },
   };
 }

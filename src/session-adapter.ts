@@ -221,12 +221,16 @@ export function portalSessionProbe(fetchFn: PortalRequest): PortalProbe {
       );
       const checked = await checkPortalState(response, session);
       if (!checked.ok) return checked.outcome;
-      await response.body?.cancel().catch(() => undefined);
+      await response.body?.cancel().catch((_error: unknown) => undefined);
       return { kind: "valid" };
-    } catch {
+    } catch (error) {
+      const reason =
+        error instanceof Error && error.name === "TimeoutError"
+          ? "Portal probe timed out."
+          : "Portal could not be reached.";
       return {
         kind: "unavailable",
-        reason: redactedSessionText("Portal could not be reached.", session),
+        reason: redactedSessionText(reason, session),
       };
     }
   };

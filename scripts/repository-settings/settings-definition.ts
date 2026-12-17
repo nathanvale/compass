@@ -1,7 +1,32 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readBoundedFileText } from "./github-seam.ts";
+import {
+  type BypassActor,
+  compareText,
+  definitionError,
+  isPlainRecord,
+  ownField,
+  parseAllowedText,
+  parseBypassActor,
+  parseRequiredReviewer,
+  readText,
+  type RequiredReviewer,
+  SETTINGS_DEFINITION_FILE,
+  unknownList,
+} from "./ruleset-record.ts";
 
-export const SETTINGS_DEFINITION_FILE = "repository-settings.json";
+export {
+  type BypassActor,
+  compareText,
+  isPlainRecord,
+  ownField,
+  readText,
+  type RequiredReviewer,
+  SETTINGS_DEFINITION_FILE,
+  unknownList,
+};
+
+const maxSettingsDefinitionBytes = 256 * 1024;
 
 export type FeatureState = "enabled" | "disabled";
 
@@ -28,10 +53,28 @@ export type AdvisoryFields = {
 
 export type WorkflowPermission = "read" | "write";
 
+const contributorApprovalPolicies = [
+  "first_time_contributors_new_to_github",
+  "first_time_contributors",
+  "all_external_contributors",
+] as const;
+export type ContributorApprovalPolicy =
+  (typeof contributorApprovalPolicies)[number];
+
+export function isContributorApprovalPolicy(
+  value: unknown,
+): value is ContributorApprovalPolicy {
+  return (
+    value === "first_time_contributors_new_to_github" ||
+    value === "first_time_contributors" ||
+    value === "all_external_contributors"
+  );
+}
+
 export type ActionsFields = {
   readonly default_workflow_permissions: WorkflowPermission;
   readonly can_approve_pull_request_reviews: boolean;
-  readonly fork_pr_contributor_approval: string;
+  readonly fork_pr_contributor_approval: ContributorApprovalPolicy;
   readonly artifact_and_log_retention_days: number;
 };
 
@@ -42,30 +85,12 @@ export type PullRequestParameters = {
   readonly require_last_push_approval: boolean;
   readonly required_approving_review_count: number;
   readonly required_review_thread_resolution: boolean;
-  readonly required_reviewers: readonly unknown[];
+  readonly required_reviewers: readonly RequiredReviewer[];
 };
 
 export type ReviewParameters = {
   readonly review_draft_pull_requests: boolean;
   readonly review_on_push: boolean;
-};
-
-const bypassActorTypes = [
-  "Integration",
-  "OrganizationAdmin",
-  "RepositoryRole",
-  "Team",
-  "DeployKey",
-] as const;
-export type BypassActorType = (typeof bypassActorTypes)[number];
-
-const bypassModes = ["always", "pull_request", "exempt"] as const;
-export type BypassMode = (typeof bypassModes)[number];
-
-export type BypassActor = {
-  readonly actor_id?: number | null;
-  readonly actor_type: BypassActorType;
-  readonly bypass_mode?: BypassMode;
 };
 
 export type RulesetDefinition = {
@@ -128,34 +153,8 @@ export type RulesetRecord = {
   readonly rules: readonly RulesetRule[];
 };
 
-export function compareText(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-export function isPlainRecord(
-  value: unknown,
-): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function ownField(value: unknown, key: string): unknown {
-  return isPlainRecord(value)
-    ? Object.getOwnPropertyDescriptor(value, key)?.value
-    : undefined;
-}
-
-export function readText(value: unknown, fallback = ""): string {
-  return typeof value === "string" ? value : fallback;
-}
-
-export function unknownList(value: unknown): readonly unknown[] {
-  return Array.isArray(value) ? Array.from<unknown>(value) : [];
-}
-
-function definitionError(detail: string, repair: string): Error {
-  return new Error(
-    `${SETTINGS_DEFINITION_FILE}: ${detail}. Repair: ${repair} in ${SETTINGS_DEFINITION_FILE}.`,
-  );
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function recordObject(value: unknown, label: string): Record<string, unknown> {
@@ -165,19 +164,6 @@ function recordObject(value: unknown, label: string): Record<string, unknown> {
       `restore ${SETTINGS_DEFINITION_FILE} from the template`,
     );
   return Object.fromEntries(Object.entries(value));
-}
-
-function parseAllowedText<T extends string>(
-  value: unknown,
-  allowed: readonly T[],
-  label: string,
-): T {
-  const matched = allowed.find((item) => item === value);
-  if (matched !== undefined) return matched;
-  throw definitionError(
-    `${label} must be one of ${allowed.join(", ")}`,
-    `set ${label}`,
-  );
 }
 
 function sectionReader(object: Record<string, unknown>, section: string) {
@@ -202,14 +188,19 @@ function sectionReader(object: Record<string, unknown>, section: string) {
     },
     int(key: string): number {
       const value = object[key];
-      if (
-        typeof value !== "number" ||
-        !Number.isSafeInteger(value) ||
-        value < 0
-      )
+      if (!isNonNegativeInt(value))
         throw definitionError(
           `${section}.${key} must be a non-negative integer`,
           `set ${section}.${key}`,
+        );
+      return value;
+    },
+    posInt(key: string): number {
+      const value = object[key];
+      if (!isNonNegativeInt(value) || value === 0)
+        throw definitionError(
+          `${section}.${key} must be a positive integer`,
+          `set ${section}.${key} to a positive integer`,
         );
       return value;
     },
@@ -221,6 +212,12 @@ function sectionReader(object: Record<string, unknown>, section: string) {
       ),
     permission: (key: string): WorkflowPermission =>
       parseAllowedText(object[key], ["read", "write"], `${section}.${key}`),
+    forkApproval: (key: string): ContributorApprovalPolicy =>
+      parseAllowedText(
+        object[key],
+        contributorApprovalPolicies,
+        `${section}.${key}`,
+      ),
   };
 }
 
@@ -233,74 +230,16 @@ function requireStringList(value: unknown, label: string): readonly string[] {
   return value.filter((item): item is string => typeof item === "string");
 }
 
-const bypassActorKeys = new Set(["actor_id", "actor_type", "bypass_mode"]);
-const bypassActorsRequiringId = new Set<BypassActorType>([
-  "Integration",
-  "RepositoryRole",
-  "Team",
-]);
-
-function parseOptionalActorId(
-  value: unknown,
-  actorType: BypassActorType,
-  label: string,
-): number | null | undefined {
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
-    return value;
-  const required = bypassActorsRequiringId.has(actorType);
-  if ((value === undefined || value === null) && !required) return value;
-  throw definitionError(
-    `${label}.actor_id must be a non-negative integer${required ? ` for ${actorType}` : " or null"}`,
-    `fix ${label}.actor_id`,
-  );
-}
-
-function parseBypassActor(value: unknown, label: string): BypassActor {
-  if (!isPlainRecord(value))
-    throw definitionError(`${label} must be a JSON object`, `fix ${label}`);
-  const badKey = Object.keys(value).find((key) => !bypassActorKeys.has(key));
-  if (badKey !== undefined)
-    throw definitionError(
-      `${label} has unknown field ${JSON.stringify(badKey)}`,
-      `remove ${badKey} from ${label}`,
-    );
-  const actorType = parseAllowedText(
-    ownField(value, "actor_type"),
-    bypassActorTypes,
-    `${label}.actor_type`,
-  );
-  const actorId = parseOptionalActorId(
-    ownField(value, "actor_id"),
-    actorType,
-    label,
-  );
-  const rawMode = ownField(value, "bypass_mode");
-  const mode =
-    rawMode === undefined
-      ? undefined
-      : parseAllowedText(rawMode, bypassModes, `${label}.bypass_mode`);
-  return {
-    actor_type: actorType,
-    ...(actorId !== undefined ? { actor_id: actorId } : {}),
-    ...(mode !== undefined ? { bypass_mode: mode } : {}),
-  };
-}
-
-function requireBypassActors(
+function requireTypedArray<T>(
   value: unknown,
   label: string,
-): readonly BypassActor[] {
+  parseItem: (entry: unknown, itemLabel: string) => T,
+): readonly T[] {
   if (!Array.isArray(value))
     throw definitionError(`${label} must be an array`, `fix ${label}`);
   return Array.from<unknown>(value).map((entry, index) =>
-    parseBypassActor(entry, `${label}[${String(index)}]`),
+    parseItem(entry, `${label}[${String(index)}]`),
   );
-}
-
-function requireArray(value: unknown, label: string): readonly unknown[] {
-  if (!Array.isArray(value))
-    throw definitionError(`${label} must be an array`, `fix ${label}`);
-  return Array.from<unknown>(value);
 }
 
 function parseSettingsDefinition(raw: unknown): SettingsDefinition {
@@ -326,7 +265,6 @@ function parseSettingsDefinition(raw: unknown): SettingsDefinition {
     "copilot_code_review",
     "ruleset.copilot_code_review",
   );
-
   return {
     repository: {
       allow_merge_commit: repo.bool("allow_merge_commit"),
@@ -358,8 +296,10 @@ function parseSettingsDefinition(raw: unknown): SettingsDefinition {
       can_approve_pull_request_reviews: actions.bool(
         "can_approve_pull_request_reviews",
       ),
-      fork_pr_contributor_approval: actions.str("fork_pr_contributor_approval"),
-      artifact_and_log_retention_days: actions.int(
+      fork_pr_contributor_approval: actions.forkApproval(
+        "fork_pr_contributor_approval",
+      ),
+      artifact_and_log_retention_days: actions.posInt(
         "artifact_and_log_retention_days",
       ),
     },
@@ -367,9 +307,10 @@ function parseSettingsDefinition(raw: unknown): SettingsDefinition {
       name: ruleset.str("name"),
       target: ruleset.str("target"),
       enforcement: ruleset.str("enforcement"),
-      bypass_actors: requireBypassActors(
+      bypass_actors: requireTypedArray(
         rulesetObj["bypass_actors"],
         "ruleset.bypass_actors",
+        parseBypassActor,
       ),
       conditions: {
         ref_name: {
@@ -404,9 +345,10 @@ function parseSettingsDefinition(raw: unknown): SettingsDefinition {
         required_review_thread_resolution: pr.bool(
           "required_review_thread_resolution",
         ),
-        required_reviewers: requireArray(
+        required_reviewers: requireTypedArray(
           prObj["required_reviewers"],
           "ruleset.pull_request.required_reviewers",
+          parseRequiredReviewer,
         ),
       },
       copilot_code_review: {
@@ -422,12 +364,16 @@ function parseSettingsDefinition(raw: unknown): SettingsDefinition {
 }
 
 export function readSettingsDefinition(root: string): SettingsDefinition {
-  const file = join(root, SETTINGS_DEFINITION_FILE);
-  if (!existsSync(file))
+  const text = readBoundedFileText(
+    join(root, SETTINGS_DEFINITION_FILE),
+    maxSettingsDefinitionBytes,
+    SETTINGS_DEFINITION_FILE,
+  );
+  if (text === undefined)
     throw new Error(
       `${SETTINGS_DEFINITION_FILE} is missing from ${root}. Repair: restore ${SETTINGS_DEFINITION_FILE} from the template.`,
     );
-  const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+  const parsed: unknown = JSON.parse(text);
   return parseSettingsDefinition(parsed);
 }
 
@@ -470,7 +416,11 @@ export function targetRulesetRecord(
       parameters: {
         ...pr,
         allowed_merge_methods: [...pr.allowed_merge_methods].sort(compareText),
-        required_reviewers: [...pr.required_reviewers],
+        required_reviewers: pr.required_reviewers.map((entry) => ({
+          file_patterns: [...entry.file_patterns],
+          minimum_approvals: entry.minimum_approvals,
+          reviewer: { ...entry.reviewer },
+        })),
       },
     },
     {

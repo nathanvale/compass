@@ -71,6 +71,8 @@ const linkOrCopyCalls = new Set([
   "linkSync",
   "copyFile",
   "copyFileSync",
+  "cp",
+  "cpSync",
 ]);
 const systemBinaryPath = /^\/(?:usr\/(?:local\/)?)?s?bin\/.+/;
 const timerPromises = new Set(["node:timers/promises", "timers/promises"]);

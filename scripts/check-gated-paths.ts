@@ -49,11 +49,17 @@ function repositoryGatedPaths(
     "changesets",
   );
   if (changesets === undefined) return none;
-  const patterns: unknown =
-    typeof changesets === "object" && changesets !== null
-      ? Reflect.get(changesets, "gatedPaths")
-      : null;
-  if (patterns === undefined) return none;
+  if (
+    typeof changesets !== "object" ||
+    changesets === null ||
+    Array.isArray(changesets)
+  )
+    return {
+      kind: "refused",
+      refusal: `package.json changesets is ${JSON.stringify(changesets)}, which gives no gatedPaths list of path patterns, so the changeset check cannot tell which of this repository's own paths need a changeset. Repair: write "changesets": { "gatedPaths": ["skills/**"] } with one non-empty glob pattern per path, or remove it, then run bun run check:changesets again.\n`,
+    };
+  if (!Object.hasOwn(changesets, "gatedPaths")) return none;
+  const patterns: unknown = Reflect.get(changesets, "gatedPaths");
   if (
     Array.isArray(patterns) &&
     patterns.every(
@@ -143,19 +149,24 @@ async function checkGatedPaths(): Promise<number> {
     read?.kind === "listed" ? read.globs : [],
   );
   const refusal = inIndex?.kind === "refused" ? inIndex.refusal : undefined;
-  const gatedPaths = [
+  const allChangedPaths = [
     ...new Set([
       ...changedPaths(mergeBase, "HEAD"),
       ...changedPaths("--cached", mergeBase),
       ...changedPaths(mergeBase),
     ]),
-  ].filter(
+  ];
+  const gatedPaths = allChangedPaths.filter(
     (path) =>
       isGatedPath(path, packages) || listed.some((glob) => glob.match(path)),
   );
   const [firstGatedPath] = gatedPaths;
+  const hasChangedChangeset = allChangedPaths.some(
+    (path) => path.startsWith(".changeset/") && path.endsWith(".md"),
+  );
   const changesets =
-    refusal === undefined && firstGatedPath !== undefined
+    refusal === undefined &&
+    (firstGatedPath !== undefined || hasChangedChangeset)
       ? await readChangesets(root, baseRef)
       : [];
   const levelRefusal = versionLevelRefusal(changesets, gatedPaths);

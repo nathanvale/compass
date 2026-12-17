@@ -1,6 +1,19 @@
-import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+} from "node:fs";
 import { join, relative, resolve } from "node:path";
 import ts from "typescript";
+import {
+  assertInsideRoot,
+  errorCauseOf,
+  errorCodeOf,
+  openRootFile,
+  writeRootText,
+} from "../root-file.ts";
 import { type EntryRefusal, refusalOf, runEntry } from "../refusal-entry.ts";
 
 export interface ExpectMessageRewrite {
@@ -246,35 +259,123 @@ function findAll(checker: ts.TypeChecker, source: ts.SourceFile): Found[] {
   return found;
 }
 
-function collect(root: string, path: string, files: string[]): void {
-  const full = resolve(root, path);
-  if (!existsSync(full))
-    throw new Error(
-      `${path} does not exist. Repair: pass a file or folder inside this repository, such as tests.`,
-    );
-  if (statSync(full).isFile()) {
-    if (full.endsWith(".ts")) files.push(full);
-    return;
-  }
-  for (const entry of readdirSync(full, { withFileTypes: true }))
-    if (!entry.name.startsWith(".") && !skippedFolders.has(entry.name))
-      collect(root, join(path, entry.name), files);
+const rerunCommand = "bun run lint:expect-messages";
+
+function verifyConfinedRegularFile(
+  realRoot: string,
+  full: string,
+  label: string,
+): void {
+  const { fd } = openRootFile({
+    realRoot,
+    full,
+    label,
+    flags: constants.O_RDONLY,
+    rerun: rerunCommand,
+  });
+  closeSync(fd);
 }
 
-function compilerOptions(root: string): ts.CompilerOptions {
+function collect(
+  realRoot: string,
+  root: string,
+  path: string,
+  files: string[],
+): void {
+  const full = resolve(root, path);
+  let stats: ReturnType<typeof lstatSync>;
+  try {
+    stats = lstatSync(full);
+  } catch (error) {
+    if (errorCodeOf(error) === "ENOENT")
+      throw new Error(
+        `${path} does not exist. Repair: pass a file or folder inside this repository, such as tests.`,
+        { cause: error },
+      );
+    throw new Error(
+      `could not inspect ${path}: ${errorCauseOf(error)}. Repair: fix permissions on ${path}, then run ${rerunCommand} again.`,
+      { cause: error },
+    );
+  }
+  if (stats.isSymbolicLink())
+    throw new Error(
+      `${path} is a symbolic link and will not be followed. Repair: pass a regular file or folder inside this repository.`,
+    );
+  assertInsideRoot(realRoot, full, path, rerunCommand);
+  if (stats.isFile()) {
+    if (full.endsWith(".ts")) {
+      verifyConfinedRegularFile(realRoot, full, path);
+      files.push(full);
+    }
+    return;
+  }
+  if (!stats.isDirectory()) return;
+  for (const entry of readdirSync(full, { withFileTypes: true }))
+    if (!entry.name.startsWith(".") && !skippedFolders.has(entry.name))
+      collect(realRoot, root, join(path, entry.name), files);
+}
+
+function formatDiagnostic(diagnostic: ts.Diagnostic): string {
+  const text = ts.flattenDiagnosticMessageText(diagnostic.messageText, " ");
+  if (diagnostic.file === undefined || diagnostic.start === undefined)
+    return text;
+  const { line } = diagnostic.file.getLineAndCharacterOfPosition(
+    diagnostic.start,
+  );
+  return `${diagnostic.file.fileName}:${String(line + 1)} ${text}`;
+}
+
+function compilerOptions(realRoot: string, root: string): ts.CompilerOptions {
   const configFile = join(root, "tsconfig.json");
-  if (!existsSync(configFile)) return { strict: true, noEmit: true };
+  let configStats: ReturnType<typeof lstatSync>;
+  try {
+    configStats = lstatSync(configFile);
+  } catch (error) {
+    if (errorCodeOf(error) === "ENOENT") return { strict: true, noEmit: true };
+    throw new Error(
+      `could not inspect tsconfig.json: ${errorCauseOf(error)}. Repair: fix permissions on tsconfig.json, then run ${rerunCommand} again.`,
+      { cause: error },
+    );
+  }
+  if (configStats.isSymbolicLink())
+    throw new Error(
+      `tsconfig.json is a symbolic link and will not be followed. Repair: replace tsconfig.json with a regular file, then run ${rerunCommand} again.`,
+    );
+  verifyConfinedRegularFile(realRoot, configFile, "tsconfig.json");
   const read = ts.readConfigFile(configFile, (file) => ts.sys.readFile(file));
-  return ts.parseJsonConfigFileContent(read.config, ts.sys, root).options;
+  if (read.error !== undefined)
+    throw new Error(
+      `tsconfig.json cannot be read: ${formatDiagnostic(read.error)}. Repair: fix tsconfig.json, then run ${rerunCommand} again.`,
+    );
+  const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, root);
+  const configErrors = parsed.errors.filter(
+    (diagnostic) => diagnostic.code !== 18003,
+  );
+  if (configErrors.length > 0)
+    throw new Error(
+      `tsconfig.json has configuration errors: ${configErrors.map(formatDiagnostic).join("; ")}. Repair: fix tsconfig.json, then run ${rerunCommand} again.`,
+    );
+  return parsed.options;
 }
 
 export function planExpectMessages(
   root: string,
   paths: readonly string[],
 ): ExpectMessagePlan {
+  const realRoot = realpathSync(root);
   const files: string[] = [];
-  for (const path of paths) collect(root, path, files);
-  const program = ts.createProgram(files, compilerOptions(root));
+  for (const path of paths) collect(realRoot, root, path, files);
+  const program = ts.createProgram(files, compilerOptions(realRoot, root));
+  const syntaxErrors = files.flatMap((file) => {
+    const source = program.getSourceFile(file);
+    return source === undefined
+      ? []
+      : [...program.getSyntacticDiagnostics(source)];
+  });
+  if (syntaxErrors.length > 0)
+    throw new Error(
+      `syntax errors prevent safe rewriting: ${syntaxErrors.map(formatDiagnostic).join("; ")}. Repair: fix the TypeScript syntax errors above, then run ${rerunCommand} again.`,
+    );
   const checker = program.getTypeChecker();
   const rewritten: ExpectMessageRewrite[] = [];
   const leftovers: ExpectMessageLeftover[] = [];
@@ -312,12 +413,24 @@ export function rewriteExpectMessages(
   root: string,
 ): { readonly stdout: string; readonly stderr: string; readonly code: number } {
   try {
+    const realRoot = realpathSync(root);
     const plan = planExpectMessages(root, argv.length > 0 ? argv : ["tests"]);
-    for (const [file, text] of plan.texts) writeFileSync(file, text);
+    for (const [file, text] of plan.texts)
+      writeRootText({
+        realRoot,
+        full: file,
+        label: relative(root, file) || file,
+        content: text,
+        rerun: rerunCommand,
+      });
     const stdout = plan.leftovers
       .map(({ file, line, reason }) => `${file}:${String(line)} ${reason}\n`)
       .join("");
-    const stderr = `Rewrote ${plural(plan.rewritten.length, "expect")} in ${plural(plan.texts.size, "file")}; ${String(plan.leftovers.length)} left for a person to fix.\n`;
+    const repair =
+      plan.leftovers.length > 0
+        ? ` Repair: add a diagnostic second argument to each listed expect() call, then run ${rerunCommand} again.`
+        : "";
+    const stderr = `Rewrote ${plural(plan.rewritten.length, "expect")} in ${plural(plan.texts.size, "file")}; ${String(plan.leftovers.length)} left for a person to fix.${repair}\n`;
     return { stdout, stderr, code: plan.leftovers.length > 0 ? 1 : 0 };
   } catch (error) {
     return {

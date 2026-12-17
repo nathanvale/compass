@@ -25,7 +25,7 @@ export function asPlainObject(
 
 export function parseJsonValue(text: string): JsonParseResult {
   try {
-    return { kind: "ok", value: JSON.parse(text) as unknown };
+    return { kind: "ok", value: JSON.parse(text) };
   } catch (error) {
     return {
       kind: "invalid",

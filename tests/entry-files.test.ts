@@ -50,7 +50,8 @@ function refusingFixture(): string {
 }
 
 function run(fixture: string, args: readonly string[]) {
-  const child = Bun.spawnSync([process.execPath, ...args], {
+  const command = [process.execPath, ...args];
+  const child = Bun.spawnSync(command, {
     cwd: fixture,
     env: {
       ...Object.fromEntries(
@@ -66,9 +67,14 @@ function run(fixture: string, args: readonly string[]) {
     timeout: runMilliseconds,
     killSignal: "SIGKILL",
   });
+  const output = `${child.stdout.toString()}${child.stderr.toString()}`;
+  if (child.exitedDueToTimeout)
+    throw new Error(
+      `Command timed out after ${runMilliseconds}ms: ${command.join(" ")}\n${output}\nRepair: check why the entry file hung or raise runMilliseconds in entry-files.test.ts.`,
+    );
   return {
     exitCode: child.exitCode,
-    output: `${child.stdout.toString()}${child.stderr.toString()}`,
+    output,
   };
 }
 

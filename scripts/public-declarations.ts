@@ -50,24 +50,27 @@ function compiler(root: string, texts: ReadonlyMap<string, string>) {
   return { sources, checker: program.getTypeChecker() };
 }
 
+const namedDeclarationPredicates: readonly ((
+  node: ts.Node,
+) => node is ts.NamedDeclaration)[] = [
+  ts.isDeclarationStatement,
+  ts.isVariableDeclaration,
+  ts.isParameter,
+  ts.isPropertyDeclaration,
+  ts.isPropertySignature,
+  ts.isMethodDeclaration,
+  ts.isMethodSignature,
+  ts.isGetAccessorDeclaration,
+  ts.isSetAccessorDeclaration,
+  ts.isEnumMember,
+  ts.isExportSpecifier,
+  ts.isBindingElement,
+];
+
 function declarationName(node: ts.Node) {
-  const declarationKinds: readonly ((node: ts.Node) => boolean)[] = [
-    ts.isDeclarationStatement,
-    ts.isVariableDeclaration,
-    ts.isParameter,
-    ts.isPropertyDeclaration,
-    ts.isPropertySignature,
-    ts.isMethodDeclaration,
-    ts.isMethodSignature,
-    ts.isGetAccessorDeclaration,
-    ts.isSetAccessorDeclaration,
-    ts.isEnumMember,
-    ts.isExportSpecifier,
-    ts.isBindingElement,
-  ];
-  return declarationKinds.some((kind) => kind(node))
-    ? (node as ts.NamedDeclaration).name
-    : undefined;
+  for (const matches of namedDeclarationPredicates)
+    if (matches(node)) return node.name;
+  return undefined;
 }
 
 function publicNode(node: ts.Node): boolean {
@@ -189,19 +192,18 @@ function parameters(
   signature: ts.Signature,
   declaration: string,
 ) {
-  const nodes = signature.parameters
-    .flatMap((parameter) => parameter.declarations ?? [])
-    .filter((node) => publicNode(node) && ts.isParameter(node));
-  for (const node of nodes)
-    for (const key of parameterKeys((node as ts.ParameterDeclaration).name))
-      remember(context, key.text, key, `${declaration}.${key.text}`);
+  for (const parameter of signature.parameters)
+    for (const node of parameter.declarations ?? [])
+      if (publicNode(node) && ts.isParameter(node))
+        for (const key of parameterKeys(node.name))
+          remember(context, key.text, key, `${declaration}.${key.text}`);
 }
 
 function returnedTypes(context: Context, signature: ts.Signature): ts.Type[] {
   const result = context.checker.getReturnTypeOfSignature(signature);
   const promised =
-    result.symbol?.getName() === "Promise" && result.flags & ts.TypeFlags.Object
-      ? context.checker.getTypeArguments(result as ts.TypeReference)[0]
+    result.symbol?.getName() === "Promise"
+      ? context.checker.getAwaitedType(result)
       : undefined;
   return promised === undefined ? [result] : [result, promised];
 }

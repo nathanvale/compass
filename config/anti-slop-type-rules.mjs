@@ -193,7 +193,7 @@ export const noUnknownTypeAliases = {
     },
     messages: {
       unknownAlias:
-        "Type alias `{{alias}}` hides `unknown`. Keep `unknown` explicit at the parsing boundary or on an allowed `cause` field; otherwise use the parsed owner type.",
+        "Type alias `{{alias}}` hides `unknown`. Repair: keep `unknown` explicit at the parsing boundary or on an allowed `cause` field; otherwise use the parsed owner type.",
     },
   },
   create(context) {
@@ -482,7 +482,7 @@ export const noWidenThenAssert = {
     },
     messages: {
       widenThenAssert:
-        'Binding "{{name}}" discards type evidence and later recreates it with an assertion. Keep the precise type from initialization through use; parse boundary input once.',
+        'Binding "{{name}}" discards type evidence and later recreates it with an assertion. Repair: keep the precise type from initialization through use; parse boundary input once.',
     },
   },
   create(context) {

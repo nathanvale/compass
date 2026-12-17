@@ -1,5 +1,6 @@
 import { lstatSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { readCauseCode } from "./mail-attachment.ts";
 import type { AttachmentId, DownloadPath, RuleCheck } from "./rules.ts";
 
 export { readArchivedAttachment } from "./archived-attachment.ts";
@@ -27,7 +28,8 @@ function readQueryName(downloadPath: DownloadPath): string {
       const value = resolved.searchParams.get(key);
       if (value !== null && value.trim().length > 0) return value;
     }
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return "";
   }
   return "";
@@ -57,10 +59,10 @@ function inspectNearestFolder(resolvedFolder: string): RuleCheck<string> {
     let stat: ReturnType<typeof lstatSync>;
     try {
       stat = lstatSync(current, { throwIfNoEntry: false });
-    } catch {
+    } catch (error) {
       return {
         ok: false,
-        reason: `Could not inspect output folder ${current}.`,
+        reason: `Could not inspect output folder ${current} (${readCauseCode(error)}).`,
       };
     }
     if (stat !== undefined) {
@@ -112,10 +114,10 @@ export function checkAttachmentPath(
   let stat: ReturnType<typeof lstatSync>;
   try {
     stat = lstatSync(outputPath, { throwIfNoEntry: false });
-  } catch {
+  } catch (error) {
     return {
       kind: "path-refused",
-      reason: `Could not inspect attachment path ${outputPath}.`,
+      reason: `Could not inspect attachment path ${outputPath} (${readCauseCode(error)}).`,
     };
   }
   if (stat === undefined)
@@ -141,7 +143,8 @@ export function readAttachmentState(outputPath: string): boolean {
   try {
     const stat = lstatSync(outputPath, { throwIfNoEntry: false });
     return stat !== undefined && !stat.isSymbolicLink() && stat.isFile();
-  } catch {
+  } catch (error) {
+    if (readCauseCode(error) === "UNKNOWN") throw error;
     return false;
   }
 }
@@ -159,10 +162,10 @@ export function buildAttachmentFolder(
     if (!stat.isDirectory())
       return { ok: false, reason: "Output folder path is not a directory." };
     return { ok: true, value: resolvedFolder };
-  } catch {
+  } catch (error) {
     return {
       ok: false,
-      reason: `Could not prepare output folder ${resolvedFolder}.`,
+      reason: `Could not prepare output folder ${resolvedFolder} (${readCauseCode(error)}).`,
     };
   }
 }

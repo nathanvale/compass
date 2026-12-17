@@ -8,6 +8,7 @@ import {
   checkArchivePathState,
   readArchiveJson,
 } from "./ingestion-archive-store.ts";
+import { readCauseCode } from "./mail-attachment.ts";
 import type { ContentFingerprint } from "./mail-config.ts";
 
 const noFollowFlag =
@@ -26,7 +27,7 @@ type OpenHandle = Awaited<ReturnType<typeof open>>;
 
 type VerifiedBlobOutcome =
   | { readonly ok: true; readonly text: string | null }
-  | { readonly ok: false };
+  | { readonly ok: false; readonly causeCode?: string };
 
 type SnapshotReadOutcome =
   | { readonly kind: "found"; readonly path: string; readonly value: unknown }
@@ -54,7 +55,8 @@ export function checkArchiveText(raw: string): string | null {
   if (raw.length === 0 || loneSurrogatePattern.test(raw)) return null;
   try {
     return utf8Decoder.decode(utf8Encoder.encode(raw));
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return null;
   }
 }
@@ -65,7 +67,8 @@ function decodeVerifiedUtf8Bytes(bytes: Buffer): string | null {
     return decoded.length === 0 || loneSurrogatePattern.test(decoded)
       ? null
       : decoded;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return null;
   }
 }
@@ -227,9 +230,10 @@ export async function readArchiveBlob(
       collectUtf8,
       limits.signal,
     );
-  } catch {
-    return { ok: false };
+  } catch (error) {
+    return { ok: false, causeCode: readCauseCode(error) };
   } finally {
-    if (handle !== null) await handle.close().catch(() => undefined);
+    if (handle !== null)
+      await handle.close().catch((_error: unknown) => undefined);
   }
 }

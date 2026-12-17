@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, normalize } from "node:path";
 import type { ProgramsCapability } from "agent-cli-kernel";
 import { xdgBaseFolder } from "agent-cli-kernel/xdg-base";
+import { readCauseCode } from "./mail-attachment.ts";
 import { portalRefusalRecord } from "./portal-refusal.ts";
 import type { PortalConfig, RedactedSession, RuleCheck } from "./rules.ts";
 import { readCredentialMap, readPortalConfig } from "./rules.ts";
@@ -71,8 +72,10 @@ export function readConfigJson(
   let folderStat: ReturnType<typeof lstatSync>;
   try {
     folderStat = lstatSync(configFolder, { throwIfNoEntry: false });
-  } catch {
-    return fail(`Could not inspect config folder at ${configFolder}.`);
+  } catch (error) {
+    return fail(
+      `Could not inspect config folder at ${configFolder} (${readCauseCode(error)}).`,
+    );
   }
   if (folderStat === undefined || !folderStat.isDirectory())
     return fail(`Config folder does not exist at ${configFolder}.`);
@@ -85,8 +88,10 @@ export function readConfigJson(
   let entryStat: ReturnType<typeof lstatSync>;
   try {
     entryStat = lstatSync(entryPath, { throwIfNoEntry: false });
-  } catch {
-    return fail(`Could not inspect ${entryName} in ${configFolder}.`);
+  } catch (error) {
+    return fail(
+      `Could not inspect ${entryName} in ${configFolder} (${readCauseCode(error)}).`,
+    );
   }
   if (entryStat === undefined || !entryStat.isFile())
     return fail(`Missing ${entryName} in ${configFolder}.`);
@@ -100,8 +105,13 @@ export function readConfigJson(
   try {
     const parsed: unknown = JSON.parse(readFileSync(entryPath, "utf8"));
     return { ok: true, value: parsed };
-  } catch {
-    return fail(`${entryName} is not valid JSON.`);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return fail(`${entryName} is not valid JSON.`);
+    }
+    return fail(
+      `Could not read ${entryName} in ${configFolder} (${readCauseCode(error)}).`,
+    );
   }
 }
 

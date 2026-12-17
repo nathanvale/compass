@@ -99,11 +99,21 @@ function errorCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function isTimeoutError(error: unknown): boolean {
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
 function abortReason(
   timeoutSignal: AbortSignal,
   callerSignal: AbortSignal,
+  error?: unknown,
 ): string {
-  if (timeoutSignal.aborted) return "Attachment download timed out.";
+  if (timeoutSignal.aborted || isTimeoutError(error))
+    return "Attachment download timed out.";
   if (callerSignal.aborted)
     return "Attachment download was cancelled before completion.";
   return "Portal could not be reached.";
@@ -125,26 +135,20 @@ function fsyncFolder(folderPath: string): void {
     const code = errorCode(error);
     if (code !== "EINVAL" && code !== "EBADF" && code !== "EPERM") throw error;
   } finally {
-    if (dirFd !== null) {
-      try {
-        closeSync(dirFd);
-      } catch {
-        void 0;
-      }
-    }
+    closeFdQuietly(dirFd);
   }
 }
 
 function removeTempPath(tempPath: string): void {
   try {
     unlinkSync(tempPath);
-  } catch {
-    void 0;
+  } catch (error) {
+    void error;
   }
 }
 
 async function cancelUnreadBody(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => undefined);
+  await response.body?.cancel().catch((_error: unknown) => undefined);
 }
 
 function inspectExistingTarget(outputPath: string): CommitOutcome {
@@ -163,10 +167,14 @@ function inspectExistingTarget(outputPath: string): CommitOutcome {
       kind: "path-refused",
       reason: "Target attachment path is not a regular file.",
     };
-  } catch {
+  } catch (error) {
+    const code = errorCode(error);
     return {
       kind: "path-refused",
-      reason: `Could not inspect attachment path ${outputPath}.`,
+      reason:
+        code === undefined
+          ? `Could not inspect attachment path ${outputPath}.`
+          : `Could not inspect attachment path ${outputPath} (${code}).`,
     };
   }
 }
@@ -202,7 +210,7 @@ async function streamBodyToFd(input: {
   let totalBytes = 0;
   let finished = false;
   const onAbort = (): void => {
-    void reader.cancel().catch(() => undefined);
+    void reader.cancel().catch((_error: unknown) => undefined);
   };
   input.combinedSignal.addEventListener("abort", onAbort, { once: true });
   try {
@@ -225,7 +233,7 @@ async function streamBodyToFd(input: {
       const chunk: unknown = step.value;
       if (!(chunk instanceof Uint8Array)) {
         finished = true;
-        await reader.cancel().catch(() => undefined);
+        await reader.cancel().catch((_error: unknown) => undefined);
         return {
           ok: false,
           reason: "Portal returned a non-binary attachment stream.",
@@ -234,7 +242,7 @@ async function streamBodyToFd(input: {
       totalBytes += chunk.byteLength;
       if (totalBytes > input.maxBytes) {
         finished = true;
-        await reader.cancel().catch(() => undefined);
+        await reader.cancel().catch((_error: unknown) => undefined);
         return {
           ok: false,
           reason: "Attachment exceeded the 50 MiB download limit.",
@@ -244,7 +252,7 @@ async function streamBodyToFd(input: {
     }
   } finally {
     input.combinedSignal.removeEventListener("abort", onAbort);
-    if (!finished) await reader.cancel().catch(() => undefined);
+    if (!finished) await reader.cancel().catch((_error: unknown) => undefined);
     reader.releaseLock();
   }
 }
@@ -253,8 +261,8 @@ function closeFdQuietly(fd: number | null): void {
   if (fd === null) return;
   try {
     closeSync(fd);
-  } catch {
-    void 0;
+  } catch (error) {
+    void error;
   }
 }
 
@@ -342,11 +350,14 @@ async function writeAtomicAttachment(input: {
         ? {}
         : { commitWrite: input.commitWrite }),
     });
-  } catch {
+  } catch (error) {
     if (!streamStarted) await cancelUnreadBody(input.response);
     const reason =
-      input.timeoutSignal.aborted || input.callerSignal.aborted
-        ? abortReason(input.timeoutSignal, input.callerSignal)
+      input.timeoutSignal.aborted ||
+      input.callerSignal.aborted ||
+      isAbortError(error) ||
+      isTimeoutError(error)
+        ? abortReason(input.timeoutSignal, input.callerSignal, error)
         : "Could not write Attachment to disk.";
     return { kind: "unavailable", reason };
   } finally {
@@ -425,7 +436,7 @@ export function attachmentAdapter(
         const checked = await checkPortalState(response, request.session);
         if (!checked.ok) return checked.outcome;
         if (exceedsContentLength(response, maxBytes)) {
-          await response.body?.cancel().catch(() => undefined);
+          await response.body?.cancel().catch((_error: unknown) => undefined);
           return {
             kind: "unavailable",
             reason: "Attachment exceeded the 50 MiB download limit.",
@@ -469,11 +480,11 @@ export function attachmentAdapter(
           outputPath: pathCheck.outputPath,
           sizeBytes: written.sizeBytes,
         };
-      } catch {
+      } catch (error) {
         return {
           kind: "unavailable",
           reason: redactedSessionText(
-            abortReason(timeoutController.signal, request.signal),
+            abortReason(timeoutController.signal, request.signal, error),
             request.session,
           ),
         };

@@ -45,7 +45,7 @@ const constAt = (path) => `[${path}typeAnnotation.typeName.name="const"]`;
 const assertionAt = (path) =>
   `[${path}type=/^(?:TSAsExpression|TSTypeAssertion)$/]`;
 const chainedMessage =
-  "This assertion chain discards type evidence. Keep the original precise type, or parse untrusted input at its boundary before narrowing it.";
+  "This assertion chain discards type evidence. Repair: keep the original precise type, or parse untrusted input at its boundary before narrowing it.";
 const chainLevels = [
   "",
   "expression.",
@@ -125,7 +125,7 @@ const noModuleMocking = {
     },
     messages: {
       moduleMock:
-        "Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.",
+        "Module mocking hides real contract breaks. Repair: Replace module mocking with dependency injection through a real interface, service layer, or faithful test implementation.",
     },
   },
   create(context) {
@@ -336,7 +336,7 @@ const noReduceAccumulatorCopy = {
     },
     messages: {
       accumulatorCopy:
-        "Do not copy the reducer accumulator on every iteration; growing copies can cause quadratic work. Mutate a fresh, locally owned accumulator and return it, or use an iterator pipeline/flatMap.",
+        "Do not copy the reducer accumulator on every iteration; growing copies can cause quadratic work. Repair: mutate a fresh, locally owned accumulator and return it, or use an iterator pipeline/flatMap.",
     },
   },
   create(context) {
@@ -521,11 +521,11 @@ const noAccumulatingSpread = {
         "Prevents using object or array spreads on accumulators in `Array.prototype.reduce()` and in loops.",
     },
     messages: {
-      reduceArray: `${reduceSummary} It looks like you're spreading an \`Array\`. Consider using the \`Array.push\` or \`Array.concat\` methods to mutate the accumulator instead. ${accumulatingNote}`,
-      reduceObject: `${reduceSummary} It looks like you're spreading an \`Object\`. Consider using the \`Object.assign\` or assignment operators to mutate the accumulator instead. ${accumulatingNote}`,
-      reduceUnknown: `${reduceSummary} Consider using \`Object.assign()\` or \`Array.prototype.push()\` to mutate the accumulator instead. ${accumulatingNote}`,
-      loopArray: `${loopSummary} Consider using \`Array.prototype.push()\` to mutate the accumulator instead. ${accumulatingNote}`,
-      loopObject: `${loopSummary} Consider using \`Object.assign()\` to mutate the accumulator instead. ${accumulatingNote}`,
+      reduceArray: `${reduceSummary} It looks like you're spreading an \`Array\`. ${accumulatingNote} Repair: mutate the accumulator with \`Array.push\` or \`Array.concat\` instead.`,
+      reduceObject: `${reduceSummary} It looks like you're spreading an \`Object\`. ${accumulatingNote} Repair: mutate the accumulator with \`Object.assign\` or assignment operators instead.`,
+      reduceUnknown: `${reduceSummary} ${accumulatingNote} Repair: mutate the accumulator with \`Object.assign()\` or \`Array.prototype.push()\` instead.`,
+      loopArray: `${loopSummary} ${accumulatingNote} Repair: mutate the accumulator with \`Array.prototype.push()\` instead.`,
+      loopObject: `${loopSummary} ${accumulatingNote} Repair: mutate the accumulator with \`Object.assign()\` instead.`,
     },
   },
   create(context) {

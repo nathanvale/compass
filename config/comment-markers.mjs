@@ -13,8 +13,7 @@ const eslintBlockDirective = new RegExp(
   `^(?:eslint-(?:disable|enable)${eslintRuleList}${eslintReason}|eslint\\s+${eslintRule}\\s*:\\s*\\S.*|globals?\\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\\s*:\\s*(?:readonly|writable|off|true|false))?(?:\\s*,\\s*[A-Za-z_$][A-Za-z0-9_$]*(?:\\s*:\\s*(?:readonly|writable|off|true|false))?)*|exported\\s+[A-Za-z_$][A-Za-z0-9_$]*(?:\\s*,\\s*[A-Za-z_$][A-Za-z0-9_$]*)*)$`,
 );
 const tsLineOnlyDirective = /^@ts-check$/;
-const tsCommentDirective = /^@ts-(?:expect-error|ignore|nocheck)/;
-const tsCommentReason = /^@ts-[\w-]+(?![\w-]).*\p{L}/u;
+const tsCommentDirective = /^@ts-(?:expect-error|ignore|nocheck)[\s:].*\p{L}/u;
 const directiveCandidate =
   /^[\s/*]*(?:(@ts-|(?:biome|fallow)-ignore)|(?:eslint(?:-enable|-disable(?:(?:-next)?-line)?)?|exported|globals?)(?:\s|$))/m;
 const biomeCategory = "[a-z]+(?:/[A-Za-z][A-Za-z0-9]*){0,2}(?:\\([^()]+\\))?";
@@ -23,12 +22,11 @@ const biomeDirective = new RegExp(
   `^biome-ignore(-all|-start|-end)?\\s+(${biomeCategory}(?:\\s+${biomeCategory})*):.*\\p{L}`,
   "u",
 );
-const fallowPolicyRule =
-  /^policy-violation:[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/;
+const fallowPolicyRule = /^policy-violation:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const fallowTargetList =
-  "(?:[a-z0-9][a-z0-9:/-]*(?:(?:\\s*,\\s*|\\s+)[a-z0-9][a-z0-9:/-]*)*)";
+  "(?:[A-Za-z0-9][A-Za-z0-9._:/-]*(?:(?:\\s*,\\s*|\\s+)[A-Za-z0-9][A-Za-z0-9._:/-]*)*)";
 const fallowDirective = new RegExp(
-  `^fallow-ignore(?:-next-line|-file)?(?:\\s+(${fallowTargetList}))?\\s+-{2,}\\s+.*\\p{L}`,
+  `^fallow-ignore-(?:next-line|file)(?:\\s+(${fallowTargetList}))?\\s+--\\s+.*\\p{L}`,
   "u",
 );
 const fallowSuppressComment =
@@ -80,14 +78,15 @@ function readJsonDependency(specifier, filePath) {
 function collectSchemaRefs(prop) {
   if (!isRecord(prop)) return [];
   const refs = typeof prop.$ref === "string" ? [prop.$ref] : [];
-  if (!Array.isArray(prop.anyOf)) return refs;
-  return refs.concat(
-    prop.anyOf
-      .map((item) =>
-        isRecord(item) && typeof item.$ref === "string" ? item.$ref : "",
-      )
-      .filter(Boolean),
-  );
+  for (const key of ["anyOf", "oneOf"]) {
+    if (!Array.isArray(prop[key])) continue;
+    for (const item of prop[key]) {
+      if (isRecord(item) && typeof item.$ref === "string") {
+        refs.push(item.$ref);
+      }
+    }
+  }
+  return refs;
 }
 
 function resolveSchemaDefinition(ref, defs, seen) {
@@ -97,7 +96,7 @@ function resolveSchemaDefinition(ref, defs, seen) {
   const def = Object.hasOwn(defs, name) ? defs[name] : undefined;
   if (!isRecord(def)) return undefined;
   if (isRecord(def.properties)) return def.properties;
-  return Array.isArray(def.anyOf)
+  return Array.isArray(def.anyOf) || Array.isArray(def.oneOf)
     ? resolveSchemaProperties(def, defs, seen)
     : undefined;
 }
@@ -308,10 +307,11 @@ function addFallowRegistryTarget(targets, item) {
 
 function addFallowIssueTargets(targets, item) {
   if (!isRecord(item)) return;
-  if (typeof item.suppress_comment !== "string") {
+  if (item.suppress_comment === null) {
     addFallowRegistryTarget(targets, item);
     return;
   }
+  if (typeof item.suppress_comment !== "string") return;
   const match = fallowSuppressComment.exec(item.suppress_comment);
   if (match === null) return;
   targets.add(match[1]);
@@ -397,7 +397,7 @@ function isEslintDirective(comment, text) {
 function isTsDirective(comment, text) {
   return (
     (comment.type === "Line" && tsLineOnlyDirective.test(text)) ||
-    (tsCommentDirective.test(text) && tsCommentReason.test(text))
+    tsCommentDirective.test(text)
   );
 }
 

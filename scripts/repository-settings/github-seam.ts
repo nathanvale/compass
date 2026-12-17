@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 
 export type SeamAction = "GET" | "PATCH" | "POST" | "PUT" | "DELETE";
@@ -23,7 +23,13 @@ export type RepositoryTarget = {
 };
 
 const ghTimeoutMilliseconds = 15_000;
+const ghKillGraceMilliseconds = 500;
+const ghMaxOutputBytes = 4 * 1024 * 1024;
 const gitTimeoutMilliseconds = 4_000;
+const gitMaxBufferBytes = 64 * 1024;
+const maxRepositoryJsonBytes = 64 * 1024;
+const readChunkBytes = 65_536;
+
 const gitLocationVariables: readonly string[] = [
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -36,13 +42,20 @@ const gitLocationVariables: readonly string[] = [
   "GIT_QUARANTINE_PATH",
 ];
 
+function isStrippedGitVariable(name: string): boolean {
+  return (
+    gitLocationVariables.includes(name) ||
+    name === "GIT_SHALLOW_FILE" ||
+    name === "GIT_CONFIG" ||
+    name.startsWith("GIT_CONFIG_")
+  );
+}
+
 function gitEnvironment(
   env: Readonly<Record<string, string | undefined>>,
 ): Record<string, string | undefined> {
   const cleaned = Object.fromEntries(
-    Object.entries(env).filter(
-      ([name]) => !gitLocationVariables.includes(name),
-    ),
+    Object.entries(env).filter(([name]) => !isStrippedGitVariable(name)),
   );
   return {
     ...cleaned,
@@ -53,6 +66,43 @@ function gitEnvironment(
   };
 }
 
+export function readBoundedFileText(
+  file: string,
+  maxBytes: number,
+  label: string,
+): string | undefined {
+  let fd: number;
+  try {
+    fd = openSync(file, "r");
+  } catch (error) {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      Reflect.get(error, "code") === "ENOENT"
+    )
+      return undefined;
+    throw error;
+  }
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunk = Buffer.allocUnsafe(Math.min(maxBytes + 1, readChunkBytes));
+    for (;;) {
+      const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes)
+        throw new Error(
+          `${label} exceeds the ${String(maxBytes)}-byte limit. Repair: reduce ${label} to ${String(maxBytes)} bytes or fewer.`,
+        );
+      chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks, total).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function runGitOriginUrl(
   root: string,
   args: readonly string[],
@@ -61,11 +111,19 @@ function runGitOriginUrl(
   const remote = Bun.spawnSync(["git", ...args], {
     cwd: root,
     env: gitEnvironment(env),
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
     timeout: gitTimeoutMilliseconds,
+    killSignal: "SIGKILL",
+    maxBuffer: gitMaxBufferBytes,
   });
-  if (remote.exitCode !== 0) return undefined;
+  if (
+    remote.exitedDueToTimeout ||
+    (remote.signalCode !== null && remote.signalCode !== undefined) ||
+    remote.exitCode !== 0
+  )
+    return undefined;
   return parseRemoteTarget(remote.stdout.toString());
 }
 
@@ -110,18 +168,33 @@ export function resolveRepositoryTarget(
     env,
   );
   if (fetchTarget !== undefined) return fetchTarget;
-  const repositoryJson = join(root, "repository.json");
-  if (!existsSync(repositoryJson)) return undefined;
+  const text = readBoundedFileText(
+    join(root, "repository.json"),
+    maxRepositoryJsonBytes,
+    "repository.json",
+  );
+  if (text === undefined) return undefined;
+  let data: unknown;
   try {
-    const data: unknown = JSON.parse(readFileSync(repositoryJson, "utf8"));
-    const web: unknown =
-      typeof data === "object" && data !== null
-        ? Reflect.get(data, "web")
-        : undefined;
-    return typeof web === "string" ? parseRemoteTarget(web) : undefined;
-  } catch {
-    return undefined;
+    data = JSON.parse(text);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `repository.json is not valid JSON (${detail}). Repair: fix repository.json or pass --repo owner/name.`,
+      { cause: error },
+    );
   }
+  if (typeof data !== "object" || data === null || Array.isArray(data))
+    throw new Error(
+      "repository.json must be a JSON object. Repair: fix repository.json or pass --repo owner/name.",
+    );
+  const web: unknown = Reflect.get(data, "web");
+  if (web === undefined) return undefined;
+  if (typeof web !== "string")
+    throw new Error(
+      "repository.json web field must be a string. Repair: fix repository.json or pass --repo owner/name.",
+    );
+  return parseRemoteTarget(web);
 }
 
 function parseJsonBody(
@@ -198,11 +271,125 @@ function startErrorMessage(
     : `gh api ${method} ${endpoint} failed to start: ${detail}`;
 }
 
+function startCappedReader(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  onOverflow: () => void,
+): {
+  readonly done: Promise<{ readonly text: string; readonly exceeded: boolean }>;
+  readonly cancel: () => void;
+} {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let cancelled = false;
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    void reader.cancel().catch(() => undefined);
+  };
+  const done = (async () => {
+    try {
+      for (;;) {
+        const { done: finished, value } = await reader.read();
+        if (finished || cancelled) break;
+        if (total + value.byteLength > maxBytes) {
+          onOverflow();
+          cancel();
+          return {
+            text: Buffer.concat(chunks, total).toString("utf8"),
+            exceeded: true,
+          };
+        }
+        chunks.push(value);
+        total += value.byteLength;
+      }
+      return {
+        text: Buffer.concat(chunks, total).toString("utf8"),
+        exceeded: false,
+      };
+    } catch {
+      return {
+        text: Buffer.concat(chunks, total).toString("utf8"),
+        exceeded: false,
+      };
+    } finally {
+      reader.releaseLock();
+    }
+  })();
+  return { done, cancel };
+}
+
+function killQuietly(
+  child: Bun.Subprocess<"ignore" | Uint8Array, "pipe", "pipe">,
+  signal: "SIGTERM" | "SIGKILL",
+): void {
+  try {
+    child.kill(signal);
+  } catch {
+    return;
+  }
+}
+
+function interpretCommandOutput(
+  method: SeamAction,
+  endpoint: string,
+  exitCode: number | null,
+  stdout: string,
+  stderr: string,
+): SeamResult {
+  const parsed = parseJsonBody(stdout);
+  if (exitCode === 0) {
+    if (!parsed.ok)
+      return {
+        status: 0,
+        body: null,
+        message: `gh api ${method} ${endpoint} returned invalid JSON`,
+      };
+    return { status: 200, body: parsed.body };
+  }
+  const body = parsed.ok ? parsed.body : parsed.raw;
+  return {
+    status: extractHttpStatus(stderr, body),
+    body,
+    message: extractMessage(stderr, body),
+  };
+}
+
+function abortReason(
+  method: SeamAction,
+  endpoint: string,
+  state: {
+    readonly timedOut: boolean;
+    readonly overflowed: boolean;
+    readonly signalCode: string | number | null | undefined;
+    readonly timeoutMs: number;
+    readonly maxOutputBytes: number;
+  },
+): string | undefined {
+  if (state.timedOut)
+    return `gh api ${method} ${endpoint} timed out after ${String(state.timeoutMs)} ms`;
+  if (state.overflowed)
+    return `gh api ${method} ${endpoint} output exceeded ${String(state.maxOutputBytes)} bytes`;
+  if (state.signalCode !== null && state.signalCode !== undefined)
+    return `gh api ${method} ${endpoint} terminated by signal ${String(state.signalCode)}`;
+  return undefined;
+}
+
 export function commandSeam(
   cwd: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
   executable = "gh",
+  limits?: {
+    readonly timeoutMs?: number;
+    readonly killGraceMs?: number;
+    readonly maxOutputBytes?: number;
+  },
 ): SettingsSeam {
+  const timeoutMs = limits?.timeoutMs ?? ghTimeoutMilliseconds;
+  const killGraceMs = limits?.killGraceMs ?? ghKillGraceMilliseconds;
+  const maxOutputBytes = limits?.maxOutputBytes ?? ghMaxOutputBytes;
+
   return {
     request: async (method, endpoint, payload) => {
       const args = [
@@ -213,52 +400,98 @@ export function commandSeam(
           executable,
         ),
       ];
-      let result: Bun.SyncSubprocess<"pipe", "pipe">;
+      let child: Bun.Subprocess<"ignore" | Uint8Array, "pipe", "pipe">;
       try {
-        result = Bun.spawnSync(args, {
+        child = Bun.spawn(args, {
           cwd,
-          env,
+          env: { ...env },
           stdin:
             payload === undefined
               ? "ignore"
               : new TextEncoder().encode(JSON.stringify(payload)),
           stdout: "pipe",
           stderr: "pipe",
-          timeout: ghTimeoutMilliseconds,
         });
       } catch (error) {
-        await Promise.resolve();
         return {
           status: 0,
           body: null,
           message: startErrorMessage(method, endpoint, error),
         };
       }
-      await Promise.resolve();
-      if (result.exitedDueToTimeout)
+
+      let timedOut = false;
+      let overflowed = false;
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      const triggerOverflow = () => {
+        overflowed = true;
+        killQuietly(child, "SIGKILL");
+      };
+      const stdoutReader = startCappedReader(
+        child.stdout,
+        maxOutputBytes,
+        triggerOverflow,
+      );
+      const stderrReader = startCappedReader(
+        child.stderr,
+        maxOutputBytes,
+        triggerOverflow,
+      );
+      const timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        killQuietly(child, "SIGTERM");
+        graceTimer = setTimeout(() => {
+          killQuietly(child, "SIGKILL");
+          stdoutReader.cancel();
+          stderrReader.cancel();
+        }, killGraceMs);
+      }, timeoutMs);
+
+      let stdoutRead: { readonly text: string; readonly exceeded: boolean };
+      let stderrRead: { readonly text: string; readonly exceeded: boolean };
+      try {
+        await child.exited;
+        const aborted = abortReason(method, endpoint, {
+          timedOut,
+          overflowed,
+          signalCode: child.signalCode,
+          timeoutMs,
+          maxOutputBytes,
+        });
+        if (aborted !== undefined) {
+          stdoutReader.cancel();
+          stderrReader.cancel();
+          return { status: 0, body: null, message: aborted };
+        }
+        [stdoutRead, stderrRead] = await Promise.all([
+          stdoutReader.done,
+          stderrReader.done,
+        ]);
+      } finally {
+        clearTimeout(timeoutTimer);
+        if (graceTimer !== undefined) clearTimeout(graceTimer);
+      }
+
+      if (timedOut)
         return {
           status: 0,
           body: null,
-          message: `gh api ${method} ${endpoint} timed out after ${String(ghTimeoutMilliseconds)} ms`,
+          message: `gh api ${method} ${endpoint} timed out after ${String(timeoutMs)} ms`,
         };
-      const stdout = result.stdout.toString();
-      const stderr = result.stderr.toString();
-      const parsed = parseJsonBody(stdout);
-      if (result.exitCode === 0) {
-        if (!parsed.ok)
-          return {
-            status: 0,
-            body: null,
-            message: `gh api ${method} ${endpoint} returned invalid JSON`,
-          };
-        return { status: 200, body: parsed.body };
-      }
-      const body = parsed.ok ? parsed.body : parsed.raw;
-      return {
-        status: extractHttpStatus(stderr, body),
-        body,
-        message: extractMessage(stderr, body),
-      };
+      if (overflowed || stdoutRead.exceeded || stderrRead.exceeded)
+        return {
+          status: 0,
+          body: null,
+          message: `gh api ${method} ${endpoint} output exceeded ${String(maxOutputBytes)} bytes`,
+        };
+
+      return interpretCommandOutput(
+        method,
+        endpoint,
+        child.exitCode,
+        stdoutRead.text,
+        stderrRead.text,
+      );
     },
   };
 }

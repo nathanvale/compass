@@ -237,7 +237,8 @@ function verifyTextChunk(
   let decoded: string;
   try {
     decoded = state.decoder.decode(slice, { stream: true });
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return fail(
       `Capture payload ${resolvedPath} is not valid UTF-8 text. Repair: Re-save the file as valid UTF-8 text.`,
     );
@@ -265,7 +266,8 @@ function finalizeStreamVerification(
   let tail: string;
   try {
     tail = state.decoder.decode();
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return fail(
       `Capture payload ${resolvedPath} ends with an incomplete UTF-8 sequence. Repair: Re-save the file as valid UTF-8 text without truncated bytes.`,
     );
@@ -451,7 +453,7 @@ async function openAndVerifyCaptureHandle(options: {
     );
   } finally {
     if (handle !== null) {
-      await handle.close().catch(() => undefined);
+      await handle.close().catch((_error: unknown) => undefined);
     }
   }
 }

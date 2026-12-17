@@ -46,6 +46,7 @@ import {
   basePathWords,
   droppedContentFiles,
   publicSurfaceFile,
+  readEarlierSurface,
   readPublicSurface,
   repositoryNamePaths,
   repositoryPathItems,
@@ -193,7 +194,7 @@ async function revisionDeclarations(
   }
   const hasSurface = committedFileExists(root, revision, publicSurfaceFile);
   if (!hasSurface && !existsSync(join(root, publicSurfaceFile))) return [];
-  const surface = readPublicSurface(
+  const surface = readEarlierSurface(
     hasSurface
       ? gitOrThrow(root, ["show", `${revision}:${publicSurfaceFile}`])
       : readFileSync(join(root, publicSurfaceFile), "utf8"),
@@ -477,6 +478,7 @@ export async function givenNameWordProblems(
           !names.some((other) => other.startsWith(`${name}/`)) &&
           !isDirectoryAt(tree, name),
       })),
+    parents,
     [...moves, ...renames],
   );
   const existingFiles = names.filter((path) => isFileAt(tree, path));
@@ -605,7 +607,7 @@ export async function stagedNameWordProblems(root: string): Promise<string[]> {
     ...unknownPathProblems(
       words,
       glossary,
-      repositoryPathItems(root, true, allNew, renames),
+      repositoryPathItems(root, true, allNew, parents, renames),
     ),
     ...(await newDeclarationGlossaryProblems(declarations, glossary, recorded)),
     ...unknownDeclarationProblems(words, glossary, declarations),
@@ -665,20 +667,17 @@ export async function againstNameWordProblems(
     renames,
     earlierDecls,
   );
+  const newPaths = allNew.map(({ path }) => path);
   return [
     ...newNameProblems(
-      repositoryNamePaths(
-        root,
-        false,
-        allNew.map(({ path }) => path),
-      ),
+      repositoryNamePaths(root, false, newPaths, base),
       loaded.glossary,
       recorded,
     ),
     ...unknownPathProblems(
       words,
       loaded.glossary,
-      repositoryPathItems(root, false, allNew, renames),
+      repositoryPathItems(root, false, allNew, base, renames),
     ),
     ...(await newDeclarationGlossaryProblems(
       declarations,

@@ -102,7 +102,8 @@ async function readArchiveOriginalSafely(
 ): Promise<OriginalOutcome> {
   try {
     return await archive.readOriginal(locator, readOptions);
-  } catch {
+  } catch (error) {
+    void error;
     return { status: "unavailable" };
   }
 }
@@ -156,7 +157,8 @@ async function resolveLiveFeedItem(
         return unhandled;
       }
     }
-  } catch {
+  } catch (error) {
+    void error;
     return { status: "unavailable" };
   }
 }

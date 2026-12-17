@@ -5,6 +5,7 @@ import type {
 } from "./github-seam.ts";
 import { readRulesetByName, readRuleSuites } from "./ruleset-read.ts";
 import {
+  isContributorApprovalPolicy,
   ownField,
   type SettingsDefinition,
   unknownList,
@@ -32,13 +33,22 @@ export {
   type SettingsRefusalKind,
 };
 
-function checkRunNames(res: SeamResult): readonly string[] | undefined {
-  const runs = res.status === 200 ? ownField(res.body, "check_runs") : null;
-  return Array.isArray(runs)
-    ? runs
-        .map((run) => ownField(run, "name"))
-        .filter((name): name is string => typeof name === "string")
-    : undefined;
+type CheckRunNamesResult =
+  | { readonly ok: true; readonly names: readonly string[] }
+  | { readonly ok: false; readonly field: "check_runs" };
+
+function checkRunNames(res: SeamResult): CheckRunNamesResult {
+  if (res.status !== 200) return { ok: false, field: "check_runs" };
+  const runs = ownField(res.body, "check_runs");
+  if (!Array.isArray(runs)) return { ok: false, field: "check_runs" };
+  const names: string[] = [];
+  for (const run of unknownList(runs)) {
+    const name = ownField(run, "name");
+    if (typeof name !== "string" || name.trim() === "")
+      return { ok: false, field: "check_runs" };
+    names.push(name);
+  }
+  return { ok: true, names };
 }
 
 type PullRequestShasResult =
@@ -79,9 +89,9 @@ async function readRecentChecks(
   const names = new Set<string>();
   const addRuns = (res: SeamResult) => {
     const found = checkRunNames(res);
-    if (found === undefined) {
-      if (!unreadable.includes("check_runs")) unreadable.push("check_runs");
-    } else for (const name of found) names.add(name);
+    if (!found.ok) {
+      if (!unreadable.includes(found.field)) unreadable.push(found.field);
+    } else for (const name of found.names) names.add(name);
   };
   addRuns(branchRuns);
   const pullShas = recentPullRequestShas(pullsResponse);
@@ -183,16 +193,16 @@ async function readSecondarySettings(options: {
       forkApproval,
       "approval_policy",
       "actions.fork_pr_contributor_approval",
-      "",
-      (v): v is string => typeof v === "string" && v.trim() !== "",
+      "first_time_contributors",
+      isContributorApprovalPolicy,
     ),
     artifact_and_log_retention_days: read(
       retention,
       "days",
       "actions.artifact_and_log_retention_days",
-      0,
+      1,
       (v): v is number =>
-        typeof v === "number" && Number.isSafeInteger(v) && v >= 0,
+        typeof v === "number" && Number.isSafeInteger(v) && v > 0,
     ),
   };
   const recentChecks = await readRecentChecks(

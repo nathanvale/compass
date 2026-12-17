@@ -40,6 +40,27 @@ function matching(pattern: string, files: readonly string[]): string[] {
   return files.filter((file) => glob.match(file));
 }
 
+function effectivelyMatched(
+  patterns: readonly string[],
+  files: readonly string[],
+): ReadonlySet<string> {
+  const positive: Bun.Glob[] = [];
+  const negated: Bun.Glob[] = [];
+  for (const pattern of patterns) {
+    const isNegated = pattern.startsWith("!");
+    const raw = isNegated ? pattern.slice(1) : pattern;
+    if (raw === "") continue;
+    (isNegated ? negated : positive).push(new Bun.Glob(raw));
+  }
+  return new Set(
+    files.filter(
+      (file) =>
+        positive.some((glob) => glob.match(file)) &&
+        !negated.some((glob) => glob.match(file)),
+    ),
+  );
+}
+
 function folderSwaps(source: string, destination: string): [string, string][] {
   const was = source.split("/");
   const now = destination.split("/");
@@ -76,13 +97,18 @@ function isMove(
   to: string,
   before: RevisionTree,
   after: RevisionTree,
+  effectiveBefore: ReadonlySet<string>,
+  effectiveAfter: ReadonlySet<string>,
   renames: ReadonlyMap<string, string>,
 ): boolean {
-  const moves = matching(from, before.files).map(
-    (file) => [file, renames.get(file)] as const,
-  );
+  if (from.startsWith("!") || to.startsWith("!")) return false;
+  const moves = matching(from, before.files)
+    .filter((file) => effectiveBefore.has(file))
+    .map((file) => [file, renames.get(file)] as const);
   const destinations = new Set(moves.map(([, destination]) => destination));
-  const matched = matching(to, after.files);
+  const matched = matching(to, after.files).filter((file) =>
+    effectiveAfter.has(file),
+  );
   return (
     keepsShape(from, to, moves) &&
     matched.length === destinations.size &&
@@ -99,10 +125,20 @@ function movedEntries(
   for (const kind of entryKinds) {
     const was = patternsOf(before.config, kind);
     const now = patternsOf(after.config, kind);
+    const effectiveBefore = effectivelyMatched(was, before.files);
+    const effectiveAfter = effectivelyMatched(now, after.files);
     const removed = was.filter((pattern) => !now.includes(pattern));
     for (const pattern of now.filter((item) => !was.includes(item))) {
       const from = removed.findIndex((old) =>
-        isMove(old, pattern, before, after, renames),
+        isMove(
+          old,
+          pattern,
+          before,
+          after,
+          effectiveBefore,
+          effectiveAfter,
+          renames,
+        ),
       );
       if (from < 0) continue;
       removed.splice(from, 1);

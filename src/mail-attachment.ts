@@ -135,9 +135,7 @@ function readContentFingerprint(bytes: Buffer): RuleCheck<ContentFingerprint> {
 
 export function readCauseCode(error: unknown): string {
   if (typeof error !== "object" || error === null) return "UNKNOWN";
-  const code: unknown = Object.hasOwn(error, "code")
-    ? Reflect.get(error, "code")
-    : undefined;
+  const code: unknown = Reflect.get(error, "code");
   return typeof code === "string" ? code : "UNKNOWN";
 }
 
@@ -207,11 +205,8 @@ const attachmentProviderFail = (
   failureKind: "systemic",
 });
 
-const ignoredDirSyncCodes: ReadonlySet<string> = new Set([
-  "EINVAL",
-  "EBADF",
-  "EISDIR",
-]);
+const ignoreTeardownError = (_error: unknown): undefined => undefined;
+const ignoredDirSyncCodes = new Set(["EINVAL", "EBADF", "EISDIR"]);
 
 async function writeTempAttachmentBytes(
   stagingPath: string,
@@ -241,7 +236,7 @@ async function writeTempAttachmentBytes(
       reason: `Could not write staged attachment ${stagingPath} (${readCauseCode(error)}). Repair: check directory permissions and disk space, then retry.`,
     };
   } finally {
-    if (handle !== undefined) await handle.close().catch(() => undefined);
+    if (handle !== undefined) await handle.close().catch(ignoreTeardownError);
   }
 }
 
@@ -310,7 +305,7 @@ async function publishStagedAttachment(
       ),
     };
   } finally {
-    await dirHandle.close().catch(() => undefined);
+    await dirHandle.close().catch(ignoreTeardownError);
   }
 }
 
@@ -367,7 +362,7 @@ export async function writeStagedAttachment(options: {
     published = outcome.published;
     return outcome.result;
   } finally {
-    if (!published) await unlink(stagingPath).catch(() => undefined);
+    if (!published) await unlink(stagingPath).catch(ignoreTeardownError);
   }
 }
 
@@ -420,7 +415,7 @@ export async function downloadStagedAttachment(options: {
     published = outcome.published;
     return outcome.result;
   } finally {
-    if (!published) await unlink(stagingPath).catch(() => undefined);
+    if (!published) await unlink(stagingPath).catch(ignoreTeardownError);
   }
 }
 
@@ -494,6 +489,6 @@ async function readAttachmentContentFingerprint(options: {
       reason: `Could not verify downloaded attachment on disk (${readCauseCode(error)}). Repair: check disk permissions and retry.`,
     };
   } finally {
-    if (handle !== undefined) await handle.close().catch(() => undefined);
+    if (handle !== undefined) await handle.close().catch(ignoreTeardownError);
   }
 }

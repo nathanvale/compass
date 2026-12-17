@@ -45,7 +45,8 @@ function stripSingleWebAddress(rawAddress: string): string {
       parsed.searchParams.delete(key);
     }
     return parsed.toString();
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return decoded.replace(querySecretFallbackPattern, "");
   }
 }
@@ -77,21 +78,27 @@ export function readMailAddresses(message: MailMessage): readonly string[] {
   return matches.map((entry) => decodeHtmlEntities(entry));
 }
 
+function readFeedItemIdFromAddress(raw: string): FeedItemId | null {
+  if (!raw.toLowerCase().includes("accessnewsitem.aspx")) return null;
+  try {
+    const parsed = new URL(raw);
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (key.toLowerCase() !== "newsitemid") continue;
+      const checked = FeedItemId.parse(value);
+      if (checked.ok) return checked.value;
+    }
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  return null;
+}
+
 export function readFeedItemId(
   addresses: readonly string[],
 ): FeedItemId | null {
   for (const raw of addresses) {
-    if (!raw.toLowerCase().includes("accessnewsitem.aspx")) continue;
-    try {
-      const parsed = new URL(raw);
-      for (const [key, value] of parsed.searchParams.entries()) {
-        if (key.toLowerCase() !== "newsitemid") continue;
-        const checked = FeedItemId.parse(value);
-        if (checked.ok) return checked.value;
-      }
-    } catch {
-      continue;
-    }
+    const matched = readFeedItemIdFromAddress(raw);
+    if (matched !== null) return matched;
   }
   return null;
 }
@@ -129,7 +136,8 @@ function parsePortalDownloadAddress(
       mailMessageId,
       occurred,
     };
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return null;
   }
 }

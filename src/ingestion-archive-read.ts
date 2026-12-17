@@ -101,7 +101,8 @@ async function readAttachmentOriginal(
         return unhandled;
       }
     }
-  } catch {
+  } catch (error) {
+    void error;
     return { status: "unavailable" };
   }
 }

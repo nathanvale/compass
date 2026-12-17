@@ -3,186 +3,24 @@ import { resolve } from "node:path";
 import {
   checkedLockPlatforms,
   compareVersions,
-  LOCK_COMMAND,
   type LockCheckEntry,
+  type MisePathResult,
 } from "./mise-adapter.ts";
+import {
+  TOOLCHAIN_DIAGNOSTICS,
+  type ToolchainDiagnosticId,
+  type ToolchainSeverity,
+} from "./toolchain-catalog.ts";
+import {
+  type OptionalFileRead,
+  unreadableFileRepair,
+} from "./toolchain-files.ts";
 
-export type ToolchainDiagnosticId =
-  | "D1"
-  | "D2"
-  | "D3"
-  | "D4"
-  | "D5"
-  | "D6"
-  | "D7"
-  | "D8"
-  | "D9"
-  | "D10"
-  | "D11"
-  | "D12"
-  | "D15"
-  | "D21"
-  | "D22"
-  | "D23"
-  | "D24"
-  | "D25"
-  | "D26";
-
-export type ToolchainSeverity = "FAIL" | "WARN";
-
-export type ToolchainDiagnostic = {
-  readonly id: ToolchainDiagnosticId;
-  readonly severity: ToolchainSeverity;
-  readonly check: string;
-  readonly summary: string;
-  readonly repair: string;
+export {
+  TOOLCHAIN_DIAGNOSTICS,
+  type ToolchainDiagnosticId,
+  type ToolchainSeverity,
 };
-
-export const TOOLCHAIN_DIAGNOSTICS = {
-  D1: {
-    id: "D1",
-    severity: "WARN",
-    check: "mise",
-    summary: "mise is not installed",
-    repair: "install mise, then run mise install --locked.",
-  },
-  D2: {
-    id: "D2",
-    severity: "WARN",
-    check: "mise",
-    summary: "mise is older than min_version",
-    repair: "run mise self-update or upgrade mise with your package manager.",
-  },
-  D3: {
-    id: "D3",
-    severity: "WARN",
-    check: "bun",
-    summary: "active Bun is outside mise",
-    repair:
-      "run commands as mise exec -- <command>, or put mise shims ahead of other Bun installs on PATH.",
-  },
-  D4: {
-    id: "D4",
-    severity: "FAIL",
-    check: "bun",
-    summary: "active Bun is below the Support floor",
-    repair: "run mise install --locked.",
-  },
-  D5: {
-    id: "D5",
-    severity: "WARN",
-    check: "bun",
-    summary: "active Bun differs from the mise.toml Toolchain pin",
-    repair:
-      "run commands as mise exec -- <command> to use the pinned Bun, or keep testing above the pin.",
-  },
-  D6: {
-    id: "D6",
-    severity: "FAIL",
-    check: "bun",
-    summary:
-      "devEngines.packageManager.version Support floor is missing, not >=, or above the mise.toml pin",
-    repair:
-      'set devEngines.packageManager in package.json to { "name": "bun", "version": ">=<floor>", "onFail": "error" } at or below the mise.toml bun pin.',
-  },
-  D7: {
-    id: "D7",
-    severity: "FAIL",
-    check: "mise-lock",
-    summary: "mise.lock is missing",
-    repair: `run ${LOCK_COMMAND}.`,
-  },
-  D8: {
-    id: "D8",
-    severity: "FAIL",
-    check: "mise-lock",
-    summary: "mise.lock Bun version differs from mise.toml",
-    repair: `run ${LOCK_COMMAND}.`,
-  },
-  D9: {
-    id: "D9",
-    severity: "FAIL",
-    check: "mise-lock",
-    summary: "mise.lock lacks a required platform or checksum",
-    repair: `run ${LOCK_COMMAND}.`,
-  },
-  D10: {
-    id: "D10",
-    severity: "FAIL",
-    check: "mise-config",
-    summary: "mise config holds a key or template that needs trust",
-    repair: "move it to mise.local.toml or run mise trust.",
-  },
-  D11: {
-    id: "D11",
-    severity: "FAIL",
-    check: "toolchain-drift",
-    summary:
-      "a Bun version appears outside mise.toml, mise.lock, the Support floor, and the fixture list",
-    repair:
-      "remove the hardcoded Bun version or read it from mise.toml instead.",
-  },
-  D12: {
-    id: "D12",
-    severity: "FAIL",
-    check: "workflow",
-    summary:
-      "workflow uses setup-bun, names a Bun version, or misconfigures jdx/mise-action",
-    repair:
-      "use jdx/mise-action@v5 with version equal to min_version and cache: false.",
-  },
-  D15: {
-    id: "D15",
-    severity: "FAIL",
-    check: "workflow",
-    summary: "jdx/mise-action step lacks its D15 failure reporting step",
-    repair: `add an id on jdx/mise-action@v5 and a failure step printing D15 and ${LOCK_COMMAND}.`,
-  },
-  D21: {
-    id: "D21",
-    severity: "FAIL",
-    check: "mise-config",
-    summary:
-      "mise.toml holds unexpected keys or tools, or .config/mise.toml declares bun",
-    repair: "move the tool to .config/mise.toml, or move bun to mise.toml.",
-  },
-  D22: {
-    id: "D22",
-    severity: "FAIL",
-    check: "mise-config",
-    summary: "mise.toml bun pin is not an exact x.y.z version",
-    repair: 'write an exact version such as "1.4.5" in mise.toml.',
-  },
-  D23: {
-    id: "D23",
-    severity: "FAIL",
-    check: "mise-config",
-    summary: "mise config is not valid TOML",
-    repair: "fix the TOML syntax in the named file.",
-  },
-  D24: {
-    id: "D24",
-    severity: "FAIL",
-    check: "mise",
-    summary: "mise --version output cannot be read as a version",
-    repair: "reinstall mise.",
-  },
-  D25: {
-    id: "D25",
-    severity: "FAIL",
-    check: "mise",
-    summary: "a mise command timed out",
-    repair: "rerun; check the network for install and lock.",
-  },
-  D26: {
-    id: "D26",
-    severity: "FAIL",
-    check: "bunfig",
-    summary: "a bunfig.toml lets Bun read an env file from the working folder",
-    repair:
-      "write env = false as the first line of the named bunfig.toml, above every [section]; a command that needs an env file passes --env-file.",
-  },
-} as const satisfies Record<ToolchainDiagnosticId, ToolchainDiagnostic>;
 
 export type ToolchainFinding = {
   readonly id: ToolchainDiagnosticId;
@@ -192,32 +30,50 @@ export type ToolchainFinding = {
 };
 
 export const EXACT_VERSION =
-  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 export type BunVersion = string & { readonly __brand: "BunVersion" };
 export type BunSupportFloor = string & { readonly __brand: "BunSupportFloor" };
 
-const FLOOR_PREFIX = ">=";
-const UPPER_MAJOR_BOUND = /^ <(\d+)\.0\.0$/;
+export type BunSupportRange = {
+  readonly minVersion: BunVersion;
+  readonly upperMajor?: number | undefined;
+};
 
-function parseFloorParts(
+const FLOOR_PREFIX = ">=";
+const UPPER_MAJOR_BOUND = /^ <([1-9]\d*)\.0\.0$/;
+
+function versionMajor(version: BunVersion): number {
+  return Number(version.slice(0, version.indexOf(".")));
+}
+
+export function isAboveRangeMajor(
+  version: BunVersion,
+  range: BunSupportRange,
+): boolean {
+  return (
+    range.upperMajor !== undefined && versionMajor(version) >= range.upperMajor
+  );
+}
+
+export function parseBunSupportRange(
   value: string,
-):
-  | { readonly minVersion: BunVersion; readonly upperMajor?: number }
-  | undefined {
+): BunSupportRange | undefined {
   if (!value.startsWith(FLOOR_PREFIX)) return undefined;
   const rest = value.slice(FLOOR_PREFIX.length);
   const space = rest.indexOf(" ");
   const minPart = space < 0 ? rest : rest.slice(0, space);
   if (!isBunVersion(minPart)) return undefined;
-  if (space < 0) return { minVersion: minPart };
+  const withoutBuild = /^[^+]+/.exec(minPart)?.[0] ?? minPart;
+  if (!isBunVersion(withoutBuild)) return undefined;
+  if (space < 0) return { minVersion: withoutBuild };
   const bound = UPPER_MAJOR_BOUND.exec(rest.slice(space));
   if (bound === null) return undefined;
-  const minMajor = Number(minPart.split(".")[0]);
+  const minMajor = versionMajor(withoutBuild);
   const upperMajor = Number(bound[1]);
   if (!Number.isSafeInteger(minMajor) || upperMajor !== minMajor + 1)
     return undefined;
-  return { minVersion: minPart, upperMajor };
+  return { minVersion: withoutBuild, upperMajor };
 }
 
 export function isBunVersion(value: string): value is BunVersion {
@@ -225,18 +81,17 @@ export function isBunVersion(value: string): value is BunVersion {
 }
 
 export function isBunSupportFloor(value: string): value is BunSupportFloor {
-  return parseFloorParts(value) !== undefined;
+  return parseBunSupportRange(value) !== undefined;
 }
 
-export function supportFloorVersion(supportFloor: BunSupportFloor): BunVersion {
-  const parsed = parseFloorParts(supportFloor);
+export function supportFloorVersion(
+  supportFloor: BunSupportFloor | BunSupportRange,
+): BunVersion {
+  if (typeof supportFloor !== "string") return supportFloor.minVersion;
+  const parsed = parseBunSupportRange(supportFloor);
   if (parsed === undefined)
     throw new Error(`Invalid BunSupportFloor: ${supportFloor}`);
-  const withoutBuild =
-    /^[^+]+/.exec(parsed.minVersion)?.[0] ?? parsed.minVersion;
-  if (!isBunVersion(withoutBuild))
-    throw new Error(`Invalid BunSupportFloor: ${supportFloor}`);
-  return withoutBuild;
+  return parsed.minVersion;
 }
 
 export function toolchainFinding(
@@ -261,7 +116,8 @@ function canonicalBinaryPath(path: string): string {
   }
 }
 
-function belowFloorFinding(
+function outOfRangeFinding(
+  relation: string,
   activeVersion: string,
   supportFloor: BunSupportFloor,
   pin: BunVersion | undefined,
@@ -273,8 +129,87 @@ function belowFloorFinding(
     id: "D4",
     severity: "FAIL",
     check: "bun",
-    detail: `D4: found Bun ${activeVersion}, below Support floor ${supportFloor}${pinnedNote}. Repair: run mise install --locked. Then run each command as mise exec bun@${target} -- <command>. If mise reports bun@${target} missing, run mise install --locked first. In a hosted check, pin bun = "${target}" in mise.toml so mise install --locked installs it.`,
+    detail: `D4: found Bun ${activeVersion}, ${relation} ${supportFloor}${pinnedNote}. Repair: run mise install --locked. Then run each command as mise exec bun@${target} -- <command>. If mise reports bun@${target} missing, run mise install --locked first. In a hosted check, pin bun = "${target}" in mise.toml so mise install --locked installs it.`,
   };
+}
+
+function miseWhichWarning(detail: string): ToolchainFinding {
+  return {
+    id: "D3",
+    severity: "WARN",
+    check: "bun",
+    detail: `D3: ${detail} Repair: run mise install --locked, then confirm mise which bun prints the Bun binary path.`,
+  };
+}
+
+function judgeMisePathResult(
+  miseBun: MisePathResult,
+  activePath: string | undefined,
+  untrustedSeverity: ToolchainSeverity | undefined,
+): readonly ToolchainFinding[] {
+  if (miseBun.kind === "ok")
+    return compareBinaryPaths(activePath, miseBun.path);
+  if (miseBun.kind === "missing")
+    return [toolchainFinding("D1", "mise is not installed on PATH.")];
+  if (miseBun.kind === "timed-out")
+    return [
+      toolchainFinding(
+        "D25",
+        `${miseBun.command} timed out after ${String(miseBun.limitMilliseconds)} ms.`,
+      ),
+    ];
+  if (miseBun.kind === "untrusted")
+    return [
+      toolchainFinding(
+        "D10",
+        `mise reported an untrusted config (${miseBun.stderrFirstLine}).`,
+        untrustedSeverity,
+      ),
+    ];
+  if (miseBun.kind === "empty-output")
+    return [
+      miseWhichWarning(
+        `${miseBun.command} exited 0 without printing a Bun path.`,
+      ),
+    ];
+  const suffix =
+    miseBun.stderrFirstLine !== "" ? ` (${miseBun.stderrFirstLine})` : "";
+  return [
+    miseWhichWarning(
+      `mise which bun exited ${String(miseBun.exitCode)}${suffix}.`,
+    ),
+  ];
+}
+
+function judgeMiseBunPath(
+  miseBun: MisePathResult | null | undefined,
+  miseBunPath: string | undefined,
+  activePath: string | undefined,
+  untrustedSeverity: ToolchainSeverity | undefined,
+): readonly ToolchainFinding[] {
+  return miseBun !== undefined && miseBun !== null
+    ? judgeMisePathResult(miseBun, activePath, untrustedSeverity)
+    : compareBinaryPaths(activePath, miseBunPath);
+}
+
+function compareBinaryPaths(
+  activePath: string | undefined,
+  miseBunPath: string | undefined,
+): readonly ToolchainFinding[] {
+  if (
+    activePath !== undefined &&
+    activePath !== "" &&
+    miseBunPath !== undefined &&
+    miseBunPath !== "" &&
+    canonicalBinaryPath(activePath) !== canonicalBinaryPath(miseBunPath)
+  )
+    return [
+      toolchainFinding(
+        "D3",
+        `active Bun at ${activePath} is outside mise (${miseBunPath}).`,
+      ),
+    ];
+  return [];
 }
 
 export type BunFloorJudgeInput = {
@@ -283,13 +218,33 @@ export type BunFloorJudgeInput = {
   readonly activeVersion: string;
   readonly activePath?: string | undefined;
   readonly miseBunPath?: string | undefined;
+  readonly miseBun?: MisePathResult | null | undefined;
+  readonly untrustedSeverity?: ToolchainSeverity | undefined;
 };
 
 export function judgeBunSupportFloor(
   input: BunFloorJudgeInput,
 ): readonly ToolchainFinding[] {
-  const { floorResult, pin, activeVersion, activePath, miseBunPath } = input;
-  if (!floorResult.ok) return [toolchainFinding("D6", floorResult.detail)];
+  const {
+    floorResult,
+    pin,
+    activeVersion,
+    activePath,
+    miseBunPath,
+    miseBun,
+    untrustedSeverity,
+  } = input;
+  if (!floorResult.ok)
+    return [
+      floorResult.repair !== undefined
+        ? {
+            id: "D6",
+            severity: "FAIL",
+            check: "bun",
+            detail: `D6: ${floorResult.detail} Repair: ${floorResult.repair}`,
+          }
+        : toolchainFinding("D6", floorResult.detail),
+    ];
   if (pin !== undefined && compareVersions(floorResult.minBun, pin) > 0)
     return [
       toolchainFinding(
@@ -297,12 +252,30 @@ export function judgeBunSupportFloor(
         `package.json devEngines.packageManager.version (${floorResult.supportFloor}) is above the mise.toml bun pin (${pin}).`,
       ),
     ];
+  if (pin !== undefined && isAboveRangeMajor(pin, floorResult.range))
+    return [
+      toolchainFinding(
+        "D6",
+        `mise.toml bun pin (${pin}) is outside Support floor ${floorResult.supportFloor} (at or above major ${String(floorResult.range.upperMajor)}).`,
+      ),
+    ];
   if (
     !isBunVersion(activeVersion) ||
     compareVersions(activeVersion, floorResult.minBun) < 0
   )
     return [
-      belowFloorFinding(
+      outOfRangeFinding(
+        "below Support floor",
+        activeVersion,
+        floorResult.supportFloor,
+        pin,
+        floorResult.minBun,
+      ),
+    ];
+  if (isAboveRangeMajor(activeVersion, floorResult.range))
+    return [
+      outOfRangeFinding(
+        `above upper bound of Support floor`,
         activeVersion,
         floorResult.supportFloor,
         pin,
@@ -328,19 +301,9 @@ export function judgeBunSupportFloor(
         ),
       );
   }
-  if (
-    activePath !== undefined &&
-    activePath !== "" &&
-    miseBunPath !== undefined &&
-    miseBunPath !== "" &&
-    canonicalBinaryPath(activePath) !== canonicalBinaryPath(miseBunPath)
-  )
-    findings.push(
-      toolchainFinding(
-        "D3",
-        `active Bun at ${activePath} is outside mise (${miseBunPath}).`,
-      ),
-    );
+  findings.push(
+    ...judgeMiseBunPath(miseBun, miseBunPath, activePath, untrustedSeverity),
+  );
   return findings;
 }
 
@@ -418,12 +381,14 @@ export type ReadBunSupportFloorResult =
       readonly ok: true;
       readonly supportFloor: BunSupportFloor;
       readonly minBun: BunVersion;
+      readonly range: BunSupportRange;
     }
   | {
       readonly ok: false;
-      readonly reason: "missing" | "not-range" | "malformed";
+      readonly reason: "missing" | "not-range" | "malformed" | "unreadable";
       readonly raw?: string | undefined;
       readonly detail: string;
+      readonly repair?: string | undefined;
     };
 
 function ownField(value: unknown, key: string): unknown {
@@ -432,6 +397,59 @@ function ownField(value: unknown, key: string): unknown {
     Object.hasOwn(value, key)
     ? Reflect.get(value, key)
     : undefined;
+}
+
+function hasParsedRange(
+  _value: string,
+  range: BunSupportRange | undefined,
+): _value is BunSupportFloor {
+  return range !== undefined;
+}
+
+export function unreadableFileFinding(
+  id: ToolchainDiagnosticId,
+  file: string,
+  reason: string,
+): ToolchainFinding {
+  const spec = TOOLCHAIN_DIAGNOSTICS[id];
+  return {
+    id,
+    severity: "FAIL",
+    check: spec.check,
+    detail: `${id}: ${file} could not be read (${reason}). Repair: ${unreadableFileRepair(file)}`,
+  };
+}
+
+export function readPackageJsonSupportFloor(
+  file: OptionalFileRead | string | null,
+): ReadBunSupportFloorResult {
+  if (file === null || (typeof file !== "string" && file.kind === "missing"))
+    return {
+      ok: false,
+      reason: "missing",
+      detail:
+        "package.json is missing, so devEngines.packageManager.version has no Bun Support floor.",
+    };
+  if (typeof file !== "string" && file.kind === "unreadable")
+    return {
+      ok: false,
+      reason: "unreadable",
+      detail: `package.json could not be read (${file.reason}).`,
+      repair: unreadableFileRepair("package.json"),
+    };
+  const text = typeof file === "string" ? file : file.content;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return {
+      ok: false,
+      reason: "malformed",
+      detail:
+        "package.json is not valid JSON, so devEngines.packageManager.version cannot be read.",
+    };
+  }
+  return readBunSupportFloor(parsed);
 }
 
 export function readBunSupportFloor(
@@ -461,7 +479,8 @@ export function readBunSupportFloor(
       raw: version,
       detail: `package.json devEngines.packageManager.version is ${JSON.stringify(version)}, which must start with ">=" (for example ">=1.4.5").`,
     };
-  if (!isBunSupportFloor(version))
+  const range = parseBunSupportRange(version);
+  if (!hasParsedRange(version, range) || range === undefined)
     return {
       ok: false,
       reason: "malformed",
@@ -471,6 +490,7 @@ export function readBunSupportFloor(
   return {
     ok: true,
     supportFloor: version,
-    minBun: supportFloorVersion(version),
+    minBun: range.minVersion,
+    range,
   };
 }

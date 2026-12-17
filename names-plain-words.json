@@ -1,11 +1,6 @@
 {
   "words": [
     {
-      "word": "adr",
-      "reason": "Fixed docs/adr/ folder required by docs/agents/domain.md.",
-      "approved": "Nathan 2026-12-17 13:26"
-    },
-    {
       "word": "domain",
       "reason": "Fixed docs/agents/domain.md filename required by setup-matt-pocock-skills.",
       "approved": "Nathan 2026-12-08 17:49 (docs PR #8)"

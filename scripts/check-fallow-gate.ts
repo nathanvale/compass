@@ -20,6 +20,10 @@ import {
   runFallowProcess,
   withoutRepositoryLocation,
 } from "./fallow-process.ts";
+import {
+  allowedUpgradePatterns,
+  ruleSeverityPrefix,
+} from "./fallow-upgrade-allowance.ts";
 import { type EntryRefusal, refusalOf, runEntry } from "./refusal-entry.ts";
 
 const check = "quality:fallow:gate";
@@ -27,14 +31,9 @@ const remoteMain = "origin/main";
 const common = ["--baseline-mode", "identity", "--quiet"];
 const usage = `Usage: bun run ${check} [--staged]\n`;
 const noCommitNotice = `${check}: no commit exists yet, so the Fallow diff gate has nothing to compare; commit once to enable diff checks.`;
-const upgradeIgnoreEnv = "TEMPLATE_UPGRADE_FALLOW_IGNORE_PATTERNS";
-const ruleSeverityPrefix = "rule-severity: ";
 const protectedRules = new Set(["weakened-tests", "added-suppression"]);
-const templateRecordFiles = [".template.json", ".cli-design-template.json"];
 const ignorePatternEvidence =
   /^(ignorePatterns|entry|boundaries\.coverage\.allowUnmatched):\s*\+\s*(.+)$/u;
-const upgradeSkipListLine = /^\s*-\s+adds `([^`]+)` to Fallow's skip list\s*$/u;
-const upgradeRuleLine = /^\s*-\s+relaxes `([^`]+)` in Fallow's rules\s*$/u;
 
 export type Finished = {
   readonly stdout: string;
@@ -99,8 +98,11 @@ const fallowGateRefusal: EntryRefusal = {
   exitCode: 2,
 };
 
-function failure(reason: string, repair: string): Error {
-  return new Error(`${check}: ${reason} Repair: ${repair}`);
+function failure(reason: string, repair: string, cause?: unknown): Error {
+  return new Error(
+    `${check}: ${reason} Repair: ${repair}`,
+    cause === undefined ? undefined : { cause },
+  );
 }
 
 export function planGate(
@@ -262,7 +264,7 @@ async function gateStagedTree(
   }
   const commit = stagedCommit(root, staged);
   const audit = planGate(root, commit, env);
-  const allowed = allowedPatterns(root, audit.base, commit, env, false);
+  const allowed = allowedPatterns(root, audit.base, commit, env, false, staged);
   const scratch = mkdtempSync(join(tmpdir(), "fallow-audit-"));
   const tree = join(scratch, "tree");
   try {
@@ -296,86 +298,6 @@ async function gateStagedTree(
   }
 }
 
-function allowedUpgradeIgnorePatterns(env: Env): ReadonlySet<string> {
-  const raw = env[upgradeIgnoreEnv];
-  if (raw === undefined || raw === "") return new Set();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return new Set();
-  }
-  if (!Array.isArray(parsed)) return new Set();
-  return new Set(
-    parsed.filter(
-      (entry): entry is string => typeof entry === "string" && entry !== "",
-    ),
-  );
-}
-
-function readTemplateRevisionAt(
-  root: string,
-  rev: string,
-  env: Env,
-): string | undefined {
-  for (const file of templateRecordFiles) {
-    const shown = git(root, ["show", `${rev}:${file}`], env);
-    if (shown.code !== 0 || shown.stdout === "") continue;
-    try {
-      const revText = asRecord(JSON.parse(shown.stdout))?.templateRevision;
-      if (typeof revText === "string" && revText !== "") return revText;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
-function parseUpgradeCommitPatterns(body: string): string[] {
-  const entries: string[] = [];
-  for (const line of body.split(/\r?\n/)) {
-    const skip = upgradeSkipListLine.exec(line)?.[1];
-    if (skip !== undefined) entries.push(skip);
-    const rule = upgradeRuleLine.exec(line)?.[1];
-    if (rule !== undefined) entries.push(`${ruleSeverityPrefix}${rule}`);
-  }
-  return entries;
-}
-
-function allowedUpgradePatterns(
-  root: string,
-  base: string,
-  head: string,
-  env: Env,
-  checkWorkingTreeClean: boolean,
-): ReadonlySet<string> {
-  const fromEnv = allowedUpgradeIgnorePatterns(env);
-  if (fromEnv.size > 0) return fromEnv;
-  if (base === head) return new Set();
-  const baseRev = readTemplateRevisionAt(root, base, env);
-  const headRev = readTemplateRevisionAt(root, head, env);
-  if (!baseRev || !headRev || baseRev === headRev) return new Set();
-  if (
-    checkWorkingTreeClean &&
-    git(root, ["diff", "--quiet", head, "--", ".fallowrc.json"], env).code !== 0
-  )
-    return new Set();
-  const commits = git(
-    root,
-    ["log", "--format=%H", `${base}..${head}`, "--", ".template.json"],
-    env,
-  );
-  if (commits.code !== 0 || commits.stdout === "") return new Set();
-  const allowed = new Set<string>();
-  for (const sha of commits.stdout.split(/\r?\n/).filter(Boolean)) {
-    const body = git(root, ["log", "-1", "--format=%B", sha], env);
-    if (body.code === 0)
-      for (const entry of parseUpgradeCommitPatterns(body.stdout))
-        allowed.add(entry);
-  }
-  return allowed;
-}
-
 type Allowance = {
   readonly upgrade: ReadonlySet<string>;
   readonly moved: MovedEntries;
@@ -391,16 +313,28 @@ function allowedPatterns(
   head: string,
   env: Env,
   clean: boolean,
-  movedTo: string = head,
+  stagedTree?: string,
 ): Allowance {
-  const upgrade = allowedUpgradePatterns(root, base, head, env, clean);
+  const read = (args: readonly string[]) => git(root, args, env);
+  const upgrade = allowedUpgradePatterns({
+    root,
+    base,
+    head,
+    env,
+    checkWorkingTreeClean: clean,
+    stagedTree,
+    git: read,
+  });
+  if (!upgrade.ok) throw failure(upgrade.reason, upgrade.repair, upgrade.cause);
   if (
     clean &&
-    git(root, ["diff", "--quiet", head, "--", ".fallowrc.json"], env).code !== 0
+    read(["diff", "--quiet", head, "--", ".fallowrc.json"]).code !== 0
   )
-    return { upgrade, moved: new Map() };
-  const read = (args: readonly string[]) => git(root, args, env);
-  return { upgrade, moved: readMovedEntries(read, base, movedTo) };
+    return { upgrade: upgrade.value, moved: new Map() };
+  return {
+    upgrade: upgrade.value,
+    moved: readMovedEntries(read, base, stagedTree ?? head),
+  };
 }
 
 function isAllowedIgnoreFinding(
@@ -474,13 +408,13 @@ export async function runFallowGate(
     }
     const audit = planGate(tree, "HEAD", env);
     if (audit.notice !== null) say(audit.notice);
+    const allowed = allowedPatterns(tree, audit.base, "HEAD", env, true);
     const result = await runFallow(
       tree,
       tree,
       ["--base", audit.base, ...common, "--format", "json"],
       withoutRepositoryLocation(env),
     );
-    const allowed = allowedPatterns(tree, audit.base, "HEAD", env, true);
     return acceptAllowedFindings(result, allowed);
   } catch (error) {
     const stderr = `${refusalOf(error, fallowGateRefusal)}\n`;

@@ -21,6 +21,7 @@ import {
   formatRepairTargetFlags,
   formatRepairCommand,
   type RepairTargetFlags,
+  unknownRulesetRulesRefusal,
 } from "./repository-settings/settings-refusal.ts";
 import { runEntry } from "./refusal-entry.ts";
 
@@ -41,6 +42,7 @@ export async function applyRepositorySettings(
   seam: SettingsSeam,
   slug: RepositoryTarget,
   applyCommand = defaultApplyCommand,
+  options: { readonly allowRemoveUnmanagedRules?: boolean } = {},
 ): Promise<ApplyOutcome> {
   const planned = await planRepositorySettings(root, seam, slug);
   if (!planned.ok) return planned;
@@ -53,6 +55,16 @@ export async function applyRepositorySettings(
       message: `Account lacks admin permission on ${slug.repositoryOwner}/${slug.name}; no settings were changed.`,
       repair: `sign in as an account with admin on ${slug.repositoryOwner}/${slug.name}, then rerun ${applyCommand}.`,
     };
+  }
+  if (
+    plan.unmanagedRuleTypes.length > 0 &&
+    options.allowRemoveUnmanagedRules !== true
+  ) {
+    return unknownRulesetRulesRefusal(
+      slug,
+      plan.unmanagedRuleTypes,
+      applyCommand,
+    );
   }
 
   let writeError: SettingsRefusal | undefined;
@@ -114,7 +126,7 @@ export async function applyRepositorySettings(
   };
 }
 const usage =
-  "Usage: bun run repo-settings [--plan | --apply | --explain] [--repo owner/name] [--root path] [--fixtures path] [--json]";
+  "Usage: bun run repo-settings [--plan | --apply | --explain] [--repo owner/name] [--root path] [--fixtures path] [--allow-remove-unmanaged-rules] [--json]";
 
 function requireOptionValue(
   args: readonly string[],
@@ -139,6 +151,7 @@ function parseArguments(args: readonly string[]) {
   let rootArg: string | undefined;
   let fixtures: string | undefined;
   let fixturesArg: string | undefined;
+  let allowRemoveUnmanagedRules = false;
   let json = false;
   let help = false;
 
@@ -156,6 +169,8 @@ function parseArguments(args: readonly string[]) {
         arg === "--apply" ? "apply" : arg === "--explain" ? "explain" : "plan";
       explicitModeFlag = arg;
     } else if (arg === "--json") json = true;
+    else if (arg === "--allow-remove-unmanaged-rules")
+      allowRemoveUnmanagedRules = true;
     else if (arg === "--repo") {
       index += 1;
       const next = requireOptionValue(args, index, "--repo");
@@ -188,6 +203,7 @@ function parseArguments(args: readonly string[]) {
     repo,
     root,
     fixtures,
+    allowRemoveUnmanagedRules,
     repairFlags,
     json,
     help,
@@ -208,7 +224,18 @@ export async function runRepositorySettings(
     return 0;
   }
 
-  const slug = resolveRepositoryTarget(parsed.root, parsed.repo);
+  let slug: RepositoryTarget | undefined;
+  try {
+    slug = resolveRepositoryTarget(parsed.root, parsed.repo);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    writeStderr(
+      detail.includes("Repair:")
+        ? `${detail}\n`
+        : `Cannot read repository.json: ${detail}. Repair: fix repository.json or pass --repo owner/name.\n`,
+    );
+    return 3;
+  }
   if (slug === undefined) {
     writeStderr(
       "Cannot determine GitHub repository owner/name. Repair: pass --repo owner/name or configure a GitHub origin remote.\n",
@@ -267,6 +294,7 @@ export async function runRepositorySettings(
       seam,
       slug,
       applyCommand,
+      { allowRemoveUnmanagedRules: parsed.allowRemoveUnmanagedRules },
     );
     if (!applied.ok) {
       const repair = formatRepairTargetFlags(

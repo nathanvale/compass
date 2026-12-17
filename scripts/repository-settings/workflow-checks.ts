@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readBoundedFileText } from "./github-seam.ts";
 import { compareText, isPlainRecord, ownField } from "./settings-definition.ts";
 
 export const HOSTED_CHECK_WORKFLOW_FILE = ".github/workflows/ci.yml";
+const maxWorkflowBytes = 256 * 1024;
+const maxMatrixCombinations = 256;
 
 function workflowError(detail: string, repair: string): Error {
   return new Error(
@@ -41,9 +43,15 @@ function matrixValueText(value: unknown): string {
 
 function matrixBaseCombinations(
   axes: readonly (readonly [string, readonly unknown[]])[],
+  jobId: string,
 ): Record<string, unknown>[] {
   let combos: Record<string, unknown>[] = [{}];
   for (const [axis, values] of axes) {
+    if (combos.length * values.length > maxMatrixCombinations)
+      throw workflowError(
+        `job ${JSON.stringify(jobId)} strategy.matrix expands to more than ${String(maxMatrixCombinations)} combinations`,
+        `keep strategy.matrix within ${String(maxMatrixCombinations)} combinations`,
+      );
     const next: Record<string, unknown>[] = [];
     for (const prefix of combos) {
       for (const value of values) next.push({ ...prefix, [axis]: value });
@@ -213,12 +221,17 @@ function expandMatrixContexts(
       `job ${JSON.stringify(jobId)} strategy.matrix defines no axes or include entries`,
       "add matrix axes or include entries",
     );
-  const baseCombos = axes.length > 0 ? matrixBaseCombinations(axes) : [];
+  const baseCombos = axes.length > 0 ? matrixBaseCombinations(axes, jobId) : [];
   const filtered = baseCombos.filter(
     (combo) => !excludes.some((rule) => matchesAllEntries(combo, rule)),
   );
   const axisNames = axes.map(([axis]) => axis);
   const finalRows = applyMatrixIncludes(filtered, includes, axisNames);
+  if (finalRows.length > maxMatrixCombinations)
+    throw workflowError(
+      `job ${JSON.stringify(jobId)} strategy.matrix expands to more than ${String(maxMatrixCombinations)} combinations`,
+      `keep strategy.matrix within ${String(maxMatrixCombinations)} combinations`,
+    );
   return finalRows.map((row) =>
     requireStaticJobName(jobId, formatMatrixJobName(baseName, row, axisNames)),
   );
@@ -232,8 +245,38 @@ function expandJobContexts(jobId: string, job: unknown): readonly string[] {
   return expandMatrixContexts(jobId, baseName, matrixRecord);
 }
 
+function usesPullRequestTarget(onField: unknown): boolean {
+  if (onField === "pull_request_target") return true;
+  if (Array.isArray(onField)) return onField.includes("pull_request_target");
+  return (
+    isPlainRecord(onField) && Object.hasOwn(onField, "pull_request_target")
+  );
+}
+
+function validateWorkflowTriggers(parsed: unknown): void {
+  const onField = ownField(parsed, "on");
+  if (usesPullRequestTarget(onField))
+    throw workflowError(
+      "uses unsupported pull_request_target trigger",
+      "replace pull_request_target with pull_request",
+    );
+  const prTrigger = ownField(onField, "pull_request");
+  if (!isPlainRecord(prTrigger)) return;
+  if (ownField(prTrigger, "paths") !== undefined)
+    throw workflowError(
+      "uses pull_request.paths, which skips required checks on pull requests outside those paths",
+      "remove pull_request.paths",
+    );
+  if (ownField(prTrigger, "paths-ignore") !== undefined)
+    throw workflowError(
+      "uses pull_request.paths-ignore, which skips required checks on pull requests matching those paths",
+      "remove pull_request.paths-ignore",
+    );
+}
+
 function workflowChecks(workflowText: string): readonly string[] {
   const parsed: unknown = Bun.YAML.parse(workflowText);
+  validateWorkflowTriggers(parsed);
   const jobs = ownField(parsed, "jobs");
   if (!isPlainRecord(jobs))
     throw workflowError("has no jobs map", "define jobs");
@@ -251,14 +294,27 @@ function workflowChecks(workflowText: string): readonly string[] {
       "gives no required check, since its jobs and matrix rows expand to no job, and repo-settings would leave the branch with no required check",
       "add a job, or keep at least one strategy.matrix row,",
     );
-  return [...new Set(contexts)].sort(compareText);
+  const seen = new Set<string>();
+  for (const context of contexts) {
+    if (seen.has(context))
+      throw workflowError(
+        `duplicate required check context ${JSON.stringify(context)}`,
+        "give each job and matrix row a unique check name",
+      );
+    seen.add(context);
+  }
+  return [...contexts].sort(compareText);
 }
 
 export function readWorkflowChecks(root: string): readonly string[] {
-  const file = join(root, HOSTED_CHECK_WORKFLOW_FILE);
-  if (!existsSync(file))
+  const text = readBoundedFileText(
+    join(root, HOSTED_CHECK_WORKFLOW_FILE),
+    maxWorkflowBytes,
+    HOSTED_CHECK_WORKFLOW_FILE,
+  );
+  if (text === undefined)
     throw new Error(
       `${HOSTED_CHECK_WORKFLOW_FILE} is missing from ${root}. Repair: restore ${HOSTED_CHECK_WORKFLOW_FILE} before running repo-settings.`,
     );
-  return workflowChecks(readFileSync(file, "utf8"));
+  return workflowChecks(text);
 }

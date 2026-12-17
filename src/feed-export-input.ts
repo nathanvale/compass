@@ -13,6 +13,7 @@ import { checkAttachmentFolder } from "./attachment-path.ts";
 import { checkBatchOutputPath } from "./feed-batch.ts";
 import type { ExportSubject } from "./feed-export.ts";
 import { ExportWindow, StoreEpoch, parseExportSubject } from "./feed-export.ts";
+import { readCauseCode } from "./mail-attachment.ts";
 import { portalRefusalRecord } from "./portal-refusal.ts";
 import type { RuleCheck } from "./rules.ts";
 
@@ -64,10 +65,10 @@ function resolveRealPathWithTail(targetPath: string): RuleCheck<string> {
     let stat: ReturnType<typeof lstatSync>;
     try {
       stat = lstatSync(current, { throwIfNoEntry: false });
-    } catch {
+    } catch (error) {
       return {
         ok: false,
-        reason: `Could not inspect path ${current}.`,
+        reason: `Could not inspect path ${current} (${readCauseCode(error)}).`,
       };
     }
     if (stat !== undefined) {
@@ -77,10 +78,10 @@ function resolveRealPathWithTail(targetPath: string): RuleCheck<string> {
           ok: true,
           value: tail.length === 0 ? realAncestor : join(realAncestor, ...tail),
         };
-      } catch {
+      } catch (error) {
         return {
           ok: false,
-          reason: `Could not resolve real path for ${current}.`,
+          reason: `Could not resolve real path for ${current} (${readCauseCode(error)}).`,
         };
       }
     }

@@ -86,7 +86,8 @@ export class PortalOrigin {
     let parsed: URL;
     try {
       parsed = new URL(trimmed);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
       return fail("Portal origin is not a valid HTTPS origin.");
     }
     if (parsed.protocol !== "https:")
@@ -131,7 +132,8 @@ export class DownloadPath {
     let resolved: URL;
     try {
       resolved = new URL(raw, "https://compass.invalid");
-    } catch {
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
       return fail("Download path must be a valid relative download path.");
     }
     if (

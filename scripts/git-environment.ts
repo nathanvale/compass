@@ -70,6 +70,11 @@ export function gitStagedEnvironment(
       kind: "refused",
       refusal: `${named} cannot be checked: git rev-parse --absolute-git-dir did not exit within ${String(limitMilliseconds)} ms in ${root}. Repair: find what holds git there (a stale index.lock, a hung hook or a stalled disk), then run the check again.`,
     };
+  if (typeof gitDir.signalCode === "string")
+    return {
+      kind: "refused",
+      refusal: `${named} cannot be checked: git rev-parse --absolute-git-dir was terminated by signal ${gitDir.signalCode} in ${root}. Repair: retry the check or inspect what terminated git, ${unsetRepair}.`,
+    };
   const gitDirPath = gitDir.stdout.toString().trim();
   if (gitDir.exitCode !== 0 || gitDirPath === "")
     return {

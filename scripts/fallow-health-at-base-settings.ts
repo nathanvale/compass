@@ -200,7 +200,7 @@ function parseSettingsExtends(
   try {
     if (relPath.endsWith(".toml")) parsed = Bun.TOML.parse(text);
     else if (relPath.endsWith(".jsonc")) parsed = Bun.JSONC.parse(text);
-    else parsed = JSON.parse(text) as unknown;
+    else parsed = JSON.parse(text);
   } catch (error) {
     fail(
       `${relPath} at ${baseSha} is not valid settings syntax: ${error instanceof Error ? error.message : String(error)}. Repair: fix ${relPath} in the base revision, then run this check again.`,
@@ -436,7 +436,7 @@ function parseReportedMarkers(
   const where = `fallow suppressions output at ${rev}`;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(stdout) as unknown;
+    parsed = JSON.parse(stdout);
   } catch (error) {
     fail(
       `${where} is not valid JSON: ${error instanceof Error ? error.message : String(error)}. ${PINNED_FALLOW_REPAIR}`,

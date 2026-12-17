@@ -14,6 +14,7 @@ import {
   checkAttachmentFolder,
   checkAttachmentPath,
 } from "./attachment-path.ts";
+import { readCauseCode } from "./mail-attachment.ts";
 import type { FeedAttachment, FeedItem } from "./portal-feed.ts";
 import {
   formatPortalRefusalText,
@@ -299,10 +300,10 @@ export function checkBatchOutputPath(rawPath: string): RuleCheck<string> {
   let stat: ReturnType<typeof lstatSync>;
   try {
     stat = lstatSync(resolved, { throwIfNoEntry: false });
-  } catch {
+  } catch (error) {
     return {
       ok: false,
-      reason: `Could not inspect batch output path ${resolved}.`,
+      reason: `Could not inspect batch output path ${resolved} (${readCauseCode(error)}).`,
     };
   }
   if (stat !== undefined) {
@@ -342,9 +343,9 @@ export async function writeBatchOutput(
     return { ok: true, value: outputPath };
   } catch (error) {
     if (handle !== null) {
-      await handle.close().catch(() => undefined);
+      await handle.close().catch((_error: unknown) => undefined);
     }
-    await rm(tempPath, { force: true }).catch(() => undefined);
+    await rm(tempPath, { force: true }).catch((_error: unknown) => undefined);
     const detail = error instanceof Error ? error.message : String(error);
     return {
       ok: false,

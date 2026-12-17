@@ -1,1 +1,104 @@
-{}
+{
+  "scripts/check-file-size.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/check-test-counts.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/check-test-only-exports.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 3
+    }
+  },
+  "scripts/fallow-audit-report.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/fallow-entry-moves.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/fallow-health-at-base-settings.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/fallow-process.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/fallow-upgrade-allowance.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/glossary-map.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/mise-adapter.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 2
+    }
+  },
+  "scripts/process-runner.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 3
+    }
+  },
+  "scripts/repository-settings/github-seam.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 4
+    }
+  },
+  "scripts/repository-settings/ruleset-record.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  },
+  "scripts/test-run.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 5
+    }
+  },
+  "scripts/toolchain-diagnostics.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 2
+    }
+  },
+  "scripts/toolchain-files.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 2
+    }
+  },
+  "scripts/toolchain-workflows.ts": {
+    "repository/no-swallowed-catch": {
+      "approved": "https://github.com/nathanvale/agent-repo-template/issues/517: recorded when no-swallowed-catch landed",
+      "count": 1
+    }
+  }
+}
