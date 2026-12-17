@@ -137,6 +137,24 @@ async function readAndClassifyWindow(options: {
   return { ok: true as const, source, classified, itemLimit };
 }
 
+function buildPartialExportResult(
+  reason: string,
+  transactionState: string,
+): {
+  readonly causeCode:
+    | "DOMAIN_COMPASS_PARTIAL_DOWNLOAD"
+    | "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT";
+  readonly message: string;
+} {
+  return {
+    causeCode:
+      transactionState === "unknown"
+        ? "DOMAIN_COMPASS_PARTIAL_DOWNLOAD"
+        : "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT",
+    message: formatPortalRefusalText(reason, mailExportRepairs.partialExport),
+  };
+}
+
 export function buildMailExportCommand(setup: MailExportSetup) {
   return changing({
     identity: mailExportIdentity,
@@ -265,16 +283,17 @@ export function buildMailExportCommand(setup: MailExportSetup) {
             refused.record,
           );
         }
+        const partial = buildPartialExportResult(
+          stateBox.abort.reason,
+          outcome.proof.transactionState,
+        );
         return context.result(
           {
             commandIdentity: mailExportIdentity,
-            causeCode: "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT",
+            causeCode: partial.causeCode,
           },
           {
-            message: formatPortalRefusalText(
-              stateBox.abort.reason,
-              mailExportRepairs.partialExport,
-            ),
+            message: partial.message,
             data: null,
             transaction: outcome.proof,
           },
@@ -284,17 +303,21 @@ export function buildMailExportCommand(setup: MailExportSetup) {
         stateBox.commitSummary === null ||
         outcome.proof.transactionState !== "completed"
       ) {
-        if (outcome.proof.transactionState === "partially-completed") {
+        if (
+          outcome.proof.transactionState === "partially-completed" ||
+          outcome.proof.transactionState === "unknown"
+        ) {
+          const partial = buildPartialExportResult(
+            "Mail export completion could not be confirmed on disk.",
+            outcome.proof.transactionState,
+          );
           return context.result(
             {
               commandIdentity: mailExportIdentity,
-              causeCode: "DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT",
+              causeCode: partial.causeCode,
             },
             {
-              message: formatPortalRefusalText(
-                "Mail export completion could not be confirmed on disk.",
-                mailExportRepairs.partialExport,
-              ),
+              message: partial.message,
               data: null,
               transaction: outcome.proof,
             },
@@ -307,7 +330,7 @@ export function buildMailExportCommand(setup: MailExportSetup) {
           },
           portalRefusalRecord(
             "Mail export completion could not be confirmed on disk.",
-            mailExportRepairs.stateUnavailable,
+            mailExportRepairs.partialExport,
           ),
         );
       }

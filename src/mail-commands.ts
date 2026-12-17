@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import type { ParsedPath, commonCauses } from "agent-cli-kernel";
 import { command, station } from "agent-cli-kernel";
 import type { stateAddon } from "agent-cli-kernel/addons/state";
@@ -5,6 +6,7 @@ import { checkAttachmentFolder } from "./attachment-path.ts";
 import type { CliHelpGroup } from "./cli-help.ts";
 import type { DeadLetterEntry } from "./ingestion-archive.ts";
 import { buildIngestionArchive } from "./ingestion-archive.ts";
+import { readCauseCode } from "./mail-attachment.ts";
 import type { MailConfig, SchoolDomain, SchoolId } from "./mail-config.ts";
 import { readMailConfig } from "./mail-config.ts";
 import { buildMailExportCommand } from "./mail-export.ts";
@@ -227,7 +229,7 @@ export function buildMailCommands(setup: MailCommandsSetup) {
 
   const deadLetterIdentity = "compass.mail.dead-letter";
   const pathRepairText =
-    "Pass a valid non-symlink Ingestion archive directory to --out-dir.";
+    "Pass an existing non-symlink Ingestion archive directory to --out-dir.";
   const archiveReadRepairText =
     "Inspect dead-letter.json permissions and integrity inside --out-dir, then retry.";
   const mailDeadLetter = command({
@@ -301,6 +303,34 @@ export function buildMailCommands(setup: MailCommandsSetup) {
             causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
           },
           portalRefusalRecord(folderCheck.reason, pathRepairText),
+        );
+      }
+      try {
+        const dirStat = lstatSync(folderCheck.value);
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+          return context.result(
+            {
+              commandIdentity: deadLetterIdentity,
+              causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+            },
+            portalRefusalRecord(
+              `Archive directory ${folderCheck.value} is not a real directory.`,
+              pathRepairText,
+            ),
+          );
+        }
+      } catch (error) {
+        const code = readCauseCode(error);
+        const reason =
+          code === "ENOENT"
+            ? `Archive directory ${folderCheck.value} does not exist.`
+            : `Could not inspect archive directory ${folderCheck.value} (${code}).`;
+        return context.result(
+          {
+            commandIdentity: deadLetterIdentity,
+            causeCode: "DOMAIN_COMPASS_PATH_REFUSED",
+          },
+          portalRefusalRecord(reason, pathRepairText),
         );
       }
       const archive = buildIngestionArchive({ outDir: folderCheck.value });

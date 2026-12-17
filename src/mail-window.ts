@@ -3,7 +3,7 @@ import type {
   PortalStubArchiveInput,
 } from "./ingestion-archive.ts";
 import type { MailMessage, MailMessageRefusal } from "./mail-attachment.ts";
-import type { MailConfig } from "./mail-config.ts";
+import type { MailAttachmentKey, MailConfig } from "./mail-config.ts";
 import { buildDeadLetterKey } from "./mail-locator.ts";
 import type { MailPolicyOutcome } from "./mail-policy.ts";
 import { applyMailPolicy } from "./mail-policy.ts";
@@ -21,6 +21,19 @@ export type MailWindowPolicyResult = {
   readonly resolvedKeys: string[];
   readonly estimatedBatchCount: number;
 };
+
+function formatEstimatedAttachmentKey(key: MailAttachmentKey): string {
+  switch (key.kind) {
+    case "mime":
+      return `mime:${key.partId}`;
+    case "portal-download":
+      return `download:${key.downloadUuid.toLowerCase()}`;
+    default: {
+      const unhandled: never = key;
+      return unhandled;
+    }
+  }
+}
 
 export function applyMailWindowPolicy(input: {
   readonly messages: readonly MailMessage[];
@@ -120,10 +133,16 @@ export function applyMailWindowPolicy(input: {
     }
   }
 
-  const estimatedBatchCount = candidateMailItems.reduce(
-    (sum, item) => sum + 1 + item.attachments.length,
-    0,
-  );
+  const estimatedBatchKeys = new Set<string>();
+  for (const item of candidateMailItems) {
+    estimatedBatchKeys.add(item.mailMessageId.value);
+    for (const attachment of item.attachments) {
+      estimatedBatchKeys.add(
+        `${item.mailMessageId.value}\u0000${formatEstimatedAttachmentKey(attachment.key)}`,
+      );
+    }
+  }
+  const estimatedBatchCount = estimatedBatchKeys.size;
   return {
     droppedCount,
     candidateMailItems,

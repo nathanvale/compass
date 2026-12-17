@@ -90,7 +90,9 @@ function parseSender(rawFrom: string): ParsedSender | null {
   const trimmed = rawFrom.trim();
   const angleMatch = /^(.*)<([^<>]+)>$/.exec(trimmed);
   if (angleMatch !== null) {
-    const displayName = (angleMatch[1] ?? "")
+    const rawDisplay = angleMatch[1] ?? "";
+    if (/[<>]/.test(rawDisplay)) return null;
+    const displayName = rawDisplay
       .trim()
       .replace(/^["']+|["']+$/g, "")
       .trim();

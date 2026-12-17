@@ -44,7 +44,7 @@ export const mailExportRepairs = {
   stateUnavailable:
     "Check the local state and archive folder permissions and disk space, then retry.",
   partialExport:
-    "Run compass pending and inspect the Ingestion archive; --batch-out was not written and already archived blobs will be reused via Claim Check on retry.",
+    "Run compass pending and inspect the Ingestion archive; --batch-out was not written. Claim Check skips downloads only for attachments with committed snapshots, while already-written uncommitted CAS blobs deduplicate on retry.",
 } as const;
 
 export function mailExportRefusalResponse(
@@ -261,6 +261,23 @@ export function buildMailExportRules() {
         },
       },
       independentObservable: `${identity}:partial-export`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_PARTIAL_DOWNLOAD",
+      trigger:
+        "Writing or confirming --batch-out failed after committing the Ingestion archive, leaving batch output state unknown.",
+      repairAction: mailExportRepairs.partialExport,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason:
+            "Mail export failed while writing --batch-out after committing the Ingestion archive; batch output state is unknown.",
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:partial-unknown`,
     }),
   ] as const;
 }

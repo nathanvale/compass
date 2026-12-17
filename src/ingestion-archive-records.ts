@@ -10,6 +10,7 @@ import type {
   SchoolId,
   SourceMessageId,
 } from "./mail-config.ts";
+import { ContentFingerprint } from "./mail-config.ts";
 import { redactedMailText } from "./mail-policy.ts";
 import type { FeedItemId, RuleCheck } from "./rules.ts";
 import { readRuleRecord } from "./rules.ts";
@@ -135,9 +136,8 @@ function parseDeadLetterEntry(raw: unknown): DeadLetterEntry | null {
     typeof subject !== "string" ||
     typeof occurred !== "string" ||
     typeof recordedAt !== "string"
-  ) {
+  )
     return null;
-  }
   return {
     key,
     code,
@@ -247,58 +247,65 @@ function parsePortalStubWire(raw: unknown): PortalStubRecord | null {
   return null;
 }
 
-export async function readDeadLetters(
-  deadLetterPath: string,
-): Promise<RuleCheck<readonly DeadLetterEntry[]>> {
-  const loaded = await readArchiveJson(deadLetterPath, maxArchiveJsonBytes);
+async function readArchiveIndexList<T>(
+  indexPath: string,
+  label: string,
+  fieldName: string,
+  itemLabel: string,
+  parseItem: (raw: unknown) => T | null,
+): Promise<RuleCheck<readonly T[]>> {
+  const loaded = await readArchiveJson(indexPath, maxArchiveJsonBytes);
   if (loaded.kind === "missing") return { ok: true, value: [] };
   if (loaded.kind === "error") return { ok: false, reason: loaded.reason };
-  const rawEntries = readRuleRecord(loaded.value, "entries");
-  if (!Array.isArray(rawEntries)) {
+  if (readRuleRecord(loaded.value, "version") !== 1) {
     return {
       ok: false,
-      reason: `Archive dead-letter index at ${deadLetterPath} is malformed.`,
+      reason: `Archive ${label} index at ${indexPath} has missing or unsupported version.`,
     };
   }
-  const entries: DeadLetterEntry[] = [];
-  for (const rawEntry of rawEntries) {
-    const parsed = parseDeadLetterEntry(rawEntry);
+  const rawList = readRuleRecord(loaded.value, fieldName);
+  if (!Array.isArray(rawList)) {
+    return {
+      ok: false,
+      reason: `Archive ${label} index at ${indexPath} is malformed.`,
+    };
+  }
+  const items: T[] = [];
+  for (const rawItem of rawList) {
+    const parsed = parseItem(rawItem);
     if (parsed === null) {
       return {
         ok: false,
-        reason: `Archive dead-letter index at ${deadLetterPath} contains an invalid entry.`,
+        reason: `Archive ${label} index at ${indexPath} contains an invalid ${itemLabel}.`,
       };
     }
-    entries.push(parsed);
+    items.push(parsed);
   }
-  return { ok: true, value: entries };
+  return { ok: true, value: items };
+}
+
+export async function readDeadLetters(
+  deadLetterPath: string,
+): Promise<RuleCheck<readonly DeadLetterEntry[]>> {
+  return readArchiveIndexList(
+    deadLetterPath,
+    "dead-letter",
+    "entries",
+    "entry",
+    parseDeadLetterEntry,
+  );
 }
 
 export async function readPortalStubs(
   stubsPath: string,
 ): Promise<RuleCheck<readonly PortalStubRecord[]>> {
-  const loaded = await readArchiveJson(stubsPath, maxArchiveJsonBytes);
-  if (loaded.kind === "missing") return { ok: true, value: [] };
-  if (loaded.kind === "error") return { ok: false, reason: loaded.reason };
-  const rawStubs = readRuleRecord(loaded.value, "stubs");
-  if (!Array.isArray(rawStubs)) {
-    return {
-      ok: false,
-      reason: `Archive portal-stubs index at ${stubsPath} is malformed.`,
-    };
-  }
-  const stubs: PortalStubRecord[] = [];
-  for (const rawStub of rawStubs) {
-    const parsed = parsePortalStubWire(rawStub);
-    if (parsed === null) {
-      return {
-        ok: false,
-        reason: `Archive portal-stubs index at ${stubsPath} contains an invalid stub.`,
-      };
-    }
-    stubs.push(parsed);
-  }
-  return { ok: true, value: stubs };
+  return readArchiveIndexList(
+    stubsPath,
+    "portal-stubs",
+    "stubs",
+    "stub",
+    parsePortalStubWire,
+  );
 }
 
 export type DeadLetterArchiveInput = {
@@ -351,14 +358,12 @@ export async function writePortalStubs(options: {
   readonly existingStubs: readonly PortalStubRecord[];
   readonly incomingStubs: readonly PortalStubArchiveInput[];
 }): Promise<RuleCheck<{ readonly count: number; readonly wrote: boolean }>> {
-  const stubMap = new Map<string, PortalStubRecord>();
-  for (const stub of options.existingStubs) {
-    stubMap.set(stub.stubId, stub);
-  }
+  const stubMap = new Map<string, PortalStubRecord>(
+    options.existingStubs.map((stub) => [stub.stubId, stub]),
+  );
   for (const incoming of options.incomingStubs) {
     const record = buildPortalStubRecord(incoming);
-    const prior = stubMap.get(record.stubId);
-    if (prior !== undefined && prior.state.status === "resolved") continue;
+    if (stubMap.get(record.stubId)?.state.status === "resolved") continue;
     stubMap.set(record.stubId, record);
   }
   if (stubMap.size > 0 || options.incomingStubs.length > 0) {
@@ -370,6 +375,7 @@ export async function writePortalStubs(options: {
         version: 1,
         stubs: [...stubMap.values()],
       },
+      maxBytes: maxArchiveJsonBytes,
     });
     if (!written.ok) return written;
     return { ok: true, value: { count: stubMap.size, wrote: true } };
@@ -389,14 +395,11 @@ export async function writeDeadLetters(options: {
     readonly newDeadLetterCount: number;
   }>
 > {
-  const dlqMap = new Map<string, DeadLetterEntry>();
-  for (const entry of options.existingEntries) {
-    dlqMap.set(entry.key, entry);
-  }
+  const dlqMap = new Map<string, DeadLetterEntry>(
+    options.existingEntries.map((entry) => [entry.key, entry]),
+  );
   const hadBefore = new Set(dlqMap.keys());
-  for (const key of options.resolvedKeys) {
-    dlqMap.delete(key);
-  }
+  for (const key of options.resolvedKeys) dlqMap.delete(key);
   let newDeadLetterCount = 0;
   for (const incoming of options.deadLetters) {
     if (!hadBefore.has(incoming.key)) {
@@ -427,11 +430,58 @@ export async function writeDeadLetters(options: {
         version: 1,
         entries: [...dlqMap.values()],
       },
+      maxBytes: maxArchiveJsonBytes,
     });
     if (!written.ok) return written;
   }
   return {
     ok: true,
     value: { deadLetterCount: dlqMap.size, newDeadLetterCount },
+  };
+}
+
+export function parseAttachmentSnapshot(
+  raw: unknown,
+  mailMessageId: MailMessageId,
+  key: MailAttachmentKey,
+  snapshotPath: string,
+): RuleCheck<{
+  readonly fingerprint: ContentFingerprint;
+  readonly sizeBytes: number;
+  readonly contentType: string;
+  readonly name: string;
+}> {
+  const keyRaw = readRuleRecord(raw, "attachmentKey");
+  const keyOk =
+    readRuleRecord(keyRaw, "kind") === key.kind &&
+    (key.kind === "mime"
+      ? readRuleRecord(keyRaw, "partId") === key.partId
+      : readRuleRecord(keyRaw, "downloadUuid") === key.downloadUuid);
+  const fingerprint = ContentFingerprint.parse(
+    readRuleRecord(raw, "fingerprint"),
+  );
+  const sizeBytes = readRuleRecord(raw, "sizeBytes");
+  const contentType = readRuleRecord(raw, "contentType");
+  const name = readRuleRecord(raw, "name");
+  if (
+    readRuleRecord(raw, "version") !== 1 ||
+    readRuleRecord(raw, "kind") !== "mail-attachment" ||
+    readRuleRecord(raw, "mailMessageId") !== mailMessageId.value ||
+    !keyOk ||
+    !fingerprint.ok ||
+    typeof sizeBytes !== "number" ||
+    !Number.isSafeInteger(sizeBytes) ||
+    sizeBytes < 0 ||
+    typeof contentType !== "string" ||
+    typeof name !== "string"
+  ) {
+    return {
+      ok: false,
+      reason: `Archive attachment snapshot at ${snapshotPath} is corrupt or mismatched. Repair: inspect or remove the corrupt snapshot and rerun.`,
+    };
+  }
+  return {
+    ok: true,
+    value: { fingerprint: fingerprint.value, sizeBytes, contentType, name },
   };
 }

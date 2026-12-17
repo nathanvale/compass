@@ -9,6 +9,7 @@ import {
 } from "../src/feed-export.ts";
 import { MailMessageId } from "../src/mail-config.ts";
 import {
+  buildDeadLetterKey,
   buildMailAttachmentLocator,
   buildMailExportBatch,
   buildMailLocator,
@@ -100,5 +101,15 @@ describe("canonical Mail and Feed locators (independent crypto oracle)", () => {
     expect(buildAttachmentLocator(attachmentId)).toMatch(
       /^compass:attachment\/v1\.b[a-z2-7]+$/,
     );
+  });
+
+  test("rejects fallback-prefixed Message-IDs so they cannot collide with fallback dead-letter keys", () => {
+    expect(MailMessageId.parse("gog:42").ok).toBe(false);
+    expect(MailMessageId.parse("eml-folder:42").ok).toBe(false);
+    const fallbackKey = buildDeadLetterKey("gog", "42", null);
+    expect(fallbackKey).toBe("gog:42");
+    const validId = mustParse(MailMessageId.parse("<42@compass.email>"));
+    expect(buildDeadLetterKey("gog", "42", validId)).toBe("<42@compass.email>");
+    expect(buildDeadLetterKey("gog", "42", validId)).not.toBe(fallbackKey);
   });
 });

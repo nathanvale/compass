@@ -21,12 +21,12 @@ export type PortalDownloadStubInput = {
 
 function decodeHtmlEntities(input: string): string {
   return input
-    .replaceAll("&amp;", "&")
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&quot;", '"')
     .replaceAll("&#39;", "'")
-    .replaceAll("&nbsp;", " ");
+    .replaceAll("&nbsp;", " ")
+    .replaceAll("&amp;", "&");
 }
 
 function stripSingleWebAddress(rawAddress: string): string {
@@ -35,7 +35,8 @@ function stripSingleWebAddress(rawAddress: string): string {
     const parsed = new URL(decoded);
     const keysToDelete: string[] = [];
     for (const key of parsed.searchParams.keys()) {
-      if (secretQueryParamNames.has(key.toLowerCase())) {
+      const normalizedKey = key.toLowerCase().replace(/^(?:amp;)+/, "");
+      if (secretQueryParamNames.has(normalizedKey)) {
         keysToDelete.push(key);
       }
     }

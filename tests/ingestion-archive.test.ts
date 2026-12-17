@@ -20,6 +20,7 @@ import {
 } from "../src/mail-config.ts";
 import {
   buildMailAttachmentLocator,
+  buildMailAttachmentSnapshotId,
   buildMailLocator,
 } from "../src/mail-locator.ts";
 import { FeedItemId } from "../src/rules.ts";
@@ -178,7 +179,7 @@ describe("IngestionArchive (AC-06 and AC-07 foundation)", () => {
         {
           key: "gog:gmail-no-msgid-1",
           code: "MISSING_MESSAGE_ID",
-          reason: `Missing Message-ID ${emojiFlood} https://example-vic.compass.education/Communicate/News/AccessNewsItem.aspx?accessToken=${secretToken}&userId=555`,
+          reason: `Missing Message-ID https://example-vic.compass.education/Communicate/News/AccessNewsItem.aspx?accessToken=${secretToken}&userId=555 ${emojiFlood}`,
           sourceMessageId: mustParse(SourceMessageId.parse("gmail-no-msgid-1")),
           mailMessageId: null,
           from: "compass@compass.email",
@@ -198,8 +199,12 @@ describe("IngestionArchive (AC-06 and AC-07 foundation)", () => {
     const dlqPath = join(outDir, "dead-letter.json");
     expect(lstatSync(dlqPath).mode & 0o777).toBe(0o600);
     const rawDlq = readFileSync(dlqPath, "utf8");
+    expect(rawDlq).toContain(
+      "https://example-vic.compass.education/Communicate/News/AccessNewsItem.aspx",
+    );
     expect(rawDlq).not.toContain(secretToken);
     expect(rawDlq).not.toContain("accessToken");
+    expect(rawDlq).not.toContain("userId=555");
 
     const listed = await archive.listDeadLetters();
     expect(listed.ok, JSON.stringify(listed)).toBe(true);
@@ -335,7 +340,7 @@ describe("IngestionArchive (AC-06 and AC-07 foundation)", () => {
     expect(lstatSync(join(blobsDir, expectedSha)).ino).toBe(firstStat.ino);
   });
 
-  test("rejects negative sizeBytes in hasArchivedAttachment and deduplicates newDeadLetterCount within one batch", async () => {
+  test("refuses negative sizeBytes in storeMailBatch before writing snapshots, rejects corrupt snapshots in hasArchivedAttachment, and deduplicates newDeadLetterCount", async () => {
     const root = createTempFolder("compass-31-p2-archive-");
     const outDir = join(root, "archive");
     const archive = buildIngestionArchive({ outDir });
@@ -354,7 +359,7 @@ describe("IngestionArchive (AC-06 and AC-07 foundation)", () => {
     expect(staged.ok, JSON.stringify(staged)).toBe(true);
     if (!staged.ok) return;
 
-    const committed = await archive.storeMailBatch({
+    const refused = await archive.storeMailBatch({
       mailItems: [
         {
           mailMessageId,
@@ -376,6 +381,53 @@ describe("IngestionArchive (AC-06 and AC-07 foundation)", () => {
           ],
         },
       ],
+      portalStubs: [],
+      deadLetters: [],
+      resolvedKeys: [],
+      recordedAt: "2025-12-16T08:05:00.000Z",
+    });
+    expect(refused.ok, JSON.stringify(refused)).toBe(false);
+    if (!refused.ok) {
+      expect(refused.wroteAny).toBe(false);
+    }
+    expect(readdirSync(outDir)).not.toContain("snapshots");
+
+    const snapDir = join(outDir, "snapshots", "mail-attachment");
+    mkdirSync(snapDir, { recursive: true, mode: 0o700 });
+    const snapshotPath = join(
+      snapDir,
+      `${buildMailAttachmentSnapshotId(mailMessageId, key)}.json`,
+    );
+    const baseSnapshot = {
+      version: 1,
+      kind: "mail-attachment",
+      locator: buildMailAttachmentLocator(mailMessageId, key),
+      parentLocator: buildMailLocator(mailMessageId),
+      mailMessageId: mailMessageId.value,
+      attachmentKey: key,
+      name: "doc.pdf",
+      contentType: "application/pdf",
+      sizeBytes: payload.byteLength,
+      fingerprint: staged.value.fingerprint.value,
+      occurred: "2025-12-16T08:00:00.000Z",
+    };
+    const corruptCases = [
+      { ...baseSnapshot, sizeBytes: -5 },
+      { ...baseSnapshot, version: 2 },
+      { ...baseSnapshot, kind: "mail-item" },
+      { ...baseSnapshot, mailMessageId: "<other@me1-mail01.in.jdlf.com.au>" },
+      { ...baseSnapshot, attachmentKey: { kind: "mime", partId: "99" } },
+    ];
+    for (const badSnapshot of corruptCases) {
+      writeFileSync(snapshotPath, `${JSON.stringify(badSnapshot)}\n`, {
+        mode: 0o600,
+      });
+      const claim = await archive.hasArchivedAttachment(mailMessageId, key);
+      expect(claim.ok, JSON.stringify(badSnapshot)).toBe(false);
+    }
+
+    const dlqCommitted = await archive.storeMailBatch({
+      mailItems: [],
       portalStubs: [],
       deadLetters: [
         {
@@ -402,16 +454,10 @@ describe("IngestionArchive (AC-06 and AC-07 foundation)", () => {
       resolvedKeys: [],
       recordedAt: "2025-12-16T08:05:00.000Z",
     });
-    expect(committed.ok, JSON.stringify(committed)).toBe(true);
-    if (committed.ok) {
-      expect(committed.value.deadLetterCount).toBe(1);
-      expect(committed.value.newDeadLetterCount).toBe(1);
-    }
-
-    const claim = await archive.hasArchivedAttachment(mailMessageId, key);
-    expect(claim.ok, JSON.stringify(claim)).toBe(true);
-    if (claim.ok) {
-      expect(claim.value.archived).toBe(false);
+    expect(dlqCommitted.ok, JSON.stringify(dlqCommitted)).toBe(true);
+    if (dlqCommitted.ok) {
+      expect(dlqCommitted.value.deadLetterCount).toBe(1);
+      expect(dlqCommitted.value.newDeadLetterCount).toBe(1);
     }
   });
 });

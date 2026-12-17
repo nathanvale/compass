@@ -3,7 +3,8 @@ import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import {
   buildArchiveFolder,
-  checkArchivePath,
+  checkArchiveFolderPath,
+  checkArchivePathState,
   readArchiveFingerprint,
   readArchiveJson,
   storeArchivePayload,
@@ -18,6 +19,7 @@ import type {
 } from "./ingestion-archive-records.ts";
 import {
   maxArchiveJsonBytes,
+  parseAttachmentSnapshot,
   readDeadLetters,
   readPortalStubs,
   writeDeadLetters,
@@ -25,17 +27,16 @@ import {
 } from "./ingestion-archive-records.ts";
 import type {
   ByteLimit,
+  ContentFingerprint,
   MailAttachmentKey,
   MailMessageId,
 } from "./mail-config.ts";
-import { ContentFingerprint } from "./mail-config.ts";
 import {
   buildMailAttachmentSnapshotId,
   buildMailSnapshotId,
 } from "./mail-locator.ts";
 import { redactedMailText } from "./mail-policy.ts";
 import type { RuleCheck } from "./rules.ts";
-import { readRuleRecord } from "./rules.ts";
 
 export type { DeadLetterArchiveInput, DeadLetterEntry, PortalStubArchiveInput };
 
@@ -130,25 +131,83 @@ export type IngestionArchive = {
   >;
 };
 
+async function validateAttachmentBlobs(
+  outDir: string,
+  mailItems: readonly MailArchiveItemInput[],
+): Promise<RuleCheck<string | null>> {
+  const attachments = mailItems.flatMap((item) =>
+    item.attachments.map((attachment) => ({ item, attachment })),
+  );
+  for (const { item, attachment } of attachments) {
+    if (
+      !Number.isSafeInteger(attachment.sizeBytes) ||
+      attachment.sizeBytes < 0
+    ) {
+      return {
+        ok: false,
+        reason: `Attachment "${attachment.name}" on ${item.mailMessageId.value} has invalid sizeBytes (${String(attachment.sizeBytes)}).`,
+      };
+    }
+  }
+  if (attachments.length === 0) return { ok: true, value: null };
+  const blobsDirCheck = await checkArchiveFolderPath(outDir, [
+    "blobs",
+    "sha256",
+  ]);
+  if (blobsDirCheck.kind !== "ok") {
+    return {
+      ok: false,
+      reason:
+        blobsDirCheck.kind === "error"
+          ? blobsDirCheck.reason
+          : "Cannot write attachment snapshot before WORM CAS blob directory exists.",
+    };
+  }
+  for (const { attachment } of attachments) {
+    const blobPath = join(blobsDirCheck.path, attachment.fingerprint.value);
+    const blobState = await checkArchivePathState(blobPath);
+    if (blobState.kind !== "file") {
+      return {
+        ok: false,
+        reason:
+          blobState.kind === "error"
+            ? blobState.reason
+            : `Cannot write attachment snapshot before WORM CAS blob ${attachment.fingerprint.value} exists.`,
+      };
+    }
+  }
+  return { ok: true, value: blobsDirCheck.path };
+}
+
 async function writeAttachmentSnapshots(options: {
   readonly outDir: string;
   readonly item: MailArchiveItemInput;
-  readonly blobsDir: string;
+  readonly blobsDir: string | null;
 }): Promise<
   | { readonly ok: true; readonly value: readonly string[] }
-  | {
-      readonly ok: false;
-      readonly reason: string;
-      readonly wroteAny: boolean;
-    }
+  | { readonly ok: false; readonly reason: string; readonly wroteAny: boolean }
 > {
+  if (options.item.attachments.length === 0) return { ok: true, value: [] };
+  if (options.blobsDir === null) {
+    return {
+      ok: false,
+      reason:
+        "Cannot write attachment snapshot before WORM CAS blob directory exists.",
+      wroteAny: false,
+    };
+  }
   const paths: string[] = [];
   for (const attachment of options.item.attachments) {
-    const blobPath = join(options.blobsDir, attachment.fingerprint.value);
-    if (!(await checkArchivePath(blobPath))) {
+    const blobState = await checkArchivePathState(
+      join(options.blobsDir, attachment.fingerprint.value),
+    );
+    if (blobState.kind !== "file") {
       return {
         ok: false,
-        reason: `Cannot write attachment snapshot before WORM CAS blob ${attachment.fingerprint.value} exists.`,
+        reason:
+          blobState.kind === "error"
+            ? blobState.reason
+            : `Cannot write attachment snapshot before WORM CAS blob ${attachment.fingerprint.value} exists.`,
         wroteAny: paths.length > 0,
       };
     }
@@ -182,7 +241,7 @@ async function writeAttachmentSnapshots(options: {
 async function writeAllMailSnapshots(options: {
   readonly outDir: string;
   readonly mailItems: readonly MailArchiveItemInput[];
-  readonly blobsDir: string;
+  readonly blobsDir: string | null;
 }): Promise<
   | {
       readonly ok: true;
@@ -251,52 +310,55 @@ export function buildIngestionArchive(options: {
   readonly outDir: string;
 }): IngestionArchive {
   const { outDir } = options;
-  const blobsDir = join(outDir, "blobs", "sha256");
-  const attachmentSnapshotsDir = join(outDir, "snapshots", "mail-attachment");
   const stubsPath = join(outDir, "portal-stubs.json");
   const deadLetterPath = join(outDir, "dead-letter.json");
 
   return {
     hasArchivedAttachment: async (mailMessageId, key) => {
-      const snapshotId = buildMailAttachmentSnapshotId(mailMessageId, key);
-      const snapshotPath = join(attachmentSnapshotsDir, `${snapshotId}.json`);
-      const loaded = await readArchiveJson(snapshotPath, maxArchiveJsonBytes);
-      if (loaded.kind === "missing") {
-        return { ok: true, value: { archived: false } };
+      const snapshotDir = await checkArchiveFolderPath(outDir, [
+        "snapshots",
+        "mail-attachment",
+      ]);
+      if (snapshotDir.kind !== "ok") {
+        return snapshotDir.kind === "missing"
+          ? { ok: true, value: { archived: false } }
+          : { ok: false, reason: snapshotDir.reason };
       }
-      if (loaded.kind === "error") {
-        return { ok: false, reason: loaded.reason };
-      }
-      const fingerprintCheck = ContentFingerprint.parse(
-        readRuleRecord(loaded.value, "fingerprint"),
+      const snapshotPath = join(
+        snapshotDir.path,
+        `${buildMailAttachmentSnapshotId(mailMessageId, key)}.json`,
       );
-      const rawSize = readRuleRecord(loaded.value, "sizeBytes");
-      const rawContentType = readRuleRecord(loaded.value, "contentType");
-      const rawName = readRuleRecord(loaded.value, "name");
-      if (
-        !fingerprintCheck.ok ||
-        typeof rawSize !== "number" ||
-        !Number.isSafeInteger(rawSize) ||
-        rawSize < 0 ||
-        typeof rawContentType !== "string" ||
-        typeof rawName !== "string"
-      ) {
-        return { ok: true, value: { archived: false } };
+      const loaded = await readArchiveJson(snapshotPath, maxArchiveJsonBytes);
+      if (loaded.kind !== "found") {
+        return loaded.kind === "missing"
+          ? { ok: true, value: { archived: false } }
+          : { ok: false, reason: loaded.reason };
       }
-      const blobPath = join(blobsDir, fingerprintCheck.value.value);
-      if (!(await checkArchivePath(blobPath))) {
-        return { ok: true, value: { archived: false } };
+      const parsed = parseAttachmentSnapshot(
+        loaded.value,
+        mailMessageId,
+        key,
+        snapshotPath,
+      );
+      if (!parsed.ok) return parsed;
+      const blobsDirCheck = await checkArchiveFolderPath(outDir, [
+        "blobs",
+        "sha256",
+      ]);
+      if (blobsDirCheck.kind !== "ok") {
+        return blobsDirCheck.kind === "missing"
+          ? { ok: true, value: { archived: false } }
+          : { ok: false, reason: blobsDirCheck.reason };
       }
-      return {
-        ok: true,
-        value: {
-          archived: true,
-          fingerprint: fingerprintCheck.value,
-          sizeBytes: rawSize,
-          contentType: rawContentType,
-          name: rawName,
-        },
-      };
+      const blobState = await checkArchivePathState(
+        join(blobsDirCheck.path, parsed.value.fingerprint.value),
+      );
+      if (blobState.kind !== "file") {
+        return blobState.kind === "missing"
+          ? { ok: true, value: { archived: false } }
+          : { ok: false, reason: blobState.reason };
+      }
+      return { ok: true, value: { archived: true, ...parsed.value } };
     },
 
     stageAttachmentDownload: async (input) => {
@@ -358,29 +420,29 @@ export function buildIngestionArchive(options: {
     },
 
     storeMailBatch: async (input) => {
+      const failBeforeWrite = (reason: string): StoreMailBatchResult => ({
+        ok: false,
+        reason,
+        wroteAny: false,
+      });
       const rootReady = await buildArchiveFolder(outDir);
-      if (!rootReady.ok) {
-        return { ok: false, reason: rootReady.reason, wroteAny: false };
-      }
-
+      if (!rootReady.ok) return failBeforeWrite(rootReady.reason);
       const existingStubs = await readPortalStubs(stubsPath);
-      if (!existingStubs.ok) {
-        return { ok: false, reason: existingStubs.reason, wroteAny: false };
-      }
-
+      if (!existingStubs.ok) return failBeforeWrite(existingStubs.reason);
       const existingDeadLetters = await readDeadLetters(deadLetterPath);
       if (!existingDeadLetters.ok) {
-        return {
-          ok: false,
-          reason: existingDeadLetters.reason,
-          wroteAny: false,
-        };
+        return failBeforeWrite(existingDeadLetters.reason);
       }
+      const attachmentsReady = await validateAttachmentBlobs(
+        outDir,
+        input.mailItems,
+      );
+      if (!attachmentsReady.ok) return failBeforeWrite(attachmentsReady.reason);
 
       const snapshots = await writeAllMailSnapshots({
         outDir,
         mailItems: input.mailItems,
-        blobsDir,
+        blobsDir: attachmentsReady.value,
       });
       if (!snapshots.ok) return snapshots;
       const wroteSnapshots =

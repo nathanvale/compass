@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -9,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
 import type { MailSource } from "../src/mail-attachment.ts";
 import { ContentFingerprint } from "../src/mail-config.ts";
@@ -21,6 +21,7 @@ import {
   unusedMailPortalProbe,
   writeMailConfigOnly,
 } from "./support/mail-export-fixture.ts";
+import { boundedWait } from "./support/bounded-wait.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];
@@ -95,61 +96,164 @@ describe("compass mail export state validation, partial effects, and archive loc
     expect(existsSync(batchOut)).toBe(false);
   });
 
-  test("returns DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT with truthful completed=[archive.commit] and remaining=[batch.write] when --batch-out parent is 0500 on 0-blob export", async () => {
+  test("returns DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT with truthful completed=[archive.commit] and remaining=[batch.write] when --batch-out parent is blocked by a regular file on 0-blob export", async () => {
     const root = createTempFolder("compass-32-ro-batch-");
     const configDir = writeMailConfigOnly(root, defaultMailExportConfig);
     const outDir = join(root, "archive");
-    const roDir = join(root, "ro-parent");
-    mkdirSync(roDir, { recursive: true, mode: 0o700 });
-    chmodSync(roDir, 0o500);
-    const batchOut = join(roDir, "batch.json");
+    const blockingFilePath = join(root, "blocking-parent");
+    const batchOut = join(blockingFilePath, "batch.json");
 
-    try {
-      const fakeSource: MailSource = {
-        checkHealth: () =>
-          Promise.resolve({ ok: true, providerKind: "gog", detail: "ok" }),
-        readWindow: () =>
-          Promise.resolve({
-            ok: true,
-            messages: [makeHealthyMailMessage({ attachments: [] })],
-            failures: [],
-          }),
-        downloadAttachment: () => Promise.reject(new Error("unused")),
-      };
+    const fakeSource: MailSource = {
+      checkHealth: () =>
+        Promise.resolve({ ok: true, providerKind: "gog", detail: "ok" }),
+      readWindow: () => {
+        writeFileSync(blockingFilePath, "not-a-directory\n", { mode: 0o600 });
+        return Promise.resolve({
+          ok: true,
+          messages: [makeHealthyMailMessage({ attachments: [] })],
+          failures: [],
+        });
+      },
+      downloadAttachment: () => Promise.reject(new Error("unused")),
+    };
 
-      const cli = buildCli({
-        configFolder: { ok: true, value: configDir },
-        stateFolder: { ok: true, value: join(root, "state") },
-        probeSession: unusedMailPortalProbe,
-        gogExecutable: null,
-        mailSource: () => fakeSource,
-      });
+    const cli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state") },
+      probeSession: unusedMailPortalProbe,
+      gogExecutable: null,
+      mailSource: () => fakeSource,
+    });
 
-      const res = await runMailEnvelope(cli, [
-        "mail",
-        "export",
-        "--since",
-        "2025-12-08T00:00:00Z",
-        "--until",
-        "2025-12-16T00:00:00Z",
-        "--record",
-        "school-compass",
-        "--out-dir",
-        outDir,
-        "--batch-out",
-        batchOut,
-        "--json",
-      ]);
-      expect(res.exitCode, JSON.stringify(res.result)).toBe(3);
-      expect(res.result.causeCode).toBe("DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT");
-      expect(res.result.transactionState).toBe("partially-completed");
-      expect(res.result.effects.completed).toEqual(["archive.commit"]);
-      expect(res.result.effects.remaining).toEqual(["batch.write"]);
-      expect(res.result.effects.uncertain).toEqual([]);
-      expect(existsSync(batchOut)).toBe(false);
-    } finally {
-      chmodSync(roDir, 0o700);
+    const res = await runMailEnvelope(cli, [
+      "mail",
+      "export",
+      "--since",
+      "2025-12-08T00:00:00Z",
+      "--until",
+      "2025-12-16T00:00:00Z",
+      "--record",
+      "school-compass",
+      "--out-dir",
+      outDir,
+      "--batch-out",
+      batchOut,
+      "--json",
+    ]);
+    expect(res.exitCode, JSON.stringify(res.result)).toBe(3);
+    expect(res.result.causeCode).toBe("DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT");
+    expect(res.result.transactionState).toBe("partially-completed");
+    expect(res.result.effects.completed).toEqual(["archive.commit"]);
+    expect(res.result.effects.remaining).toEqual(["batch.write"]);
+    expect(res.result.effects.uncertain).toEqual([]);
+    expect(existsSync(batchOut)).toBe(false);
+  });
+
+  test("returns DOMAIN_COMPASS_PARTIAL_DOWNLOAD with unknown transactionState and Mail repair text when batch.write fails after commit", async () => {
+    const root = createTempFolder("compass-32-unknown-batch-");
+    const configDir = writeMailConfigOnly(root, defaultMailExportConfig);
+    const outDir = join(root, "archive");
+    const batchOut = join(root, "batch-dir-conflict");
+
+    const fakeSource: MailSource = {
+      checkHealth: () =>
+        Promise.resolve({ ok: true, providerKind: "gog", detail: "ok" }),
+      readWindow: () => {
+        mkdirSync(batchOut, { recursive: true, mode: 0o700 });
+        return Promise.resolve({
+          ok: true,
+          messages: [makeHealthyMailMessage({ attachments: [] })],
+          failures: [],
+        });
+      },
+      downloadAttachment: () => Promise.reject(new Error("unused")),
+    };
+
+    const cli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state") },
+      probeSession: unusedMailPortalProbe,
+      gogExecutable: null,
+      mailSource: () => fakeSource,
+    });
+
+    const res = await runMailEnvelope(cli, [
+      "mail",
+      "export",
+      "--since",
+      "2025-12-08T00:00:00Z",
+      "--until",
+      "2025-12-16T00:00:00Z",
+      "--record",
+      "school-compass",
+      "--out-dir",
+      outDir,
+      "--batch-out",
+      batchOut,
+      "--json",
+    ]);
+    expect(res.exitCode, JSON.stringify(res.result)).toBe(3);
+    expect(res.result.causeCode).toBe("DOMAIN_COMPASS_PARTIAL_DOWNLOAD");
+    expect(res.result.transactionState).toBe("unknown");
+    expect(res.result.repairAction).toContain(
+      "Claim Check skips downloads only",
+    );
+    expect(res.result.repairAction).toContain(
+      "uncommitted CAS blobs deduplicate",
+    );
+  });
+
+  test("mail dead-letter refuses nonexistent --out-dir and returns empty list for existing directory without dead-letter.json", async () => {
+    const root = createTempFolder("compass-32-dlq-outdir-");
+    const configDir = writeMailConfigOnly(root, defaultMailExportConfig);
+    const missingDir = join(root, "does-not-exist");
+    const existingDir = join(root, "empty-archive");
+    mkdirSync(existingDir, { recursive: true, mode: 0o700 });
+
+    const cli = buildCli({
+      configFolder: { ok: true, value: configDir },
+      stateFolder: { ok: true, value: join(root, "state") },
+      probeSession: unusedMailPortalProbe,
+      gogExecutable: null,
+    });
+
+    const missingRes = await runMailEnvelope(cli, [
+      "mail",
+      "dead-letter",
+      "--out-dir",
+      missingDir,
+      "--json",
+    ]);
+    expect(missingRes.exitCode, JSON.stringify(missingRes.result)).toBe(3);
+    expect(missingRes.result.causeCode).toBe("DOMAIN_COMPASS_PATH_REFUSED");
+    expect(missingRes.result.repairAction).toContain("--out-dir");
+
+    const missingHuman = await runInProcess(
+      cli.contract,
+      cli.setup,
+    )(["mail", "dead-letter", "--out-dir", missingDir]);
+    expect(missingHuman.kind).toBe("envelope");
+    if (missingHuman.kind === "envelope") {
+      expect(missingHuman.exitCode, JSON.stringify(missingHuman.envelope)).toBe(
+        3,
+      );
+      const serialized = JSON.stringify(missingHuman.envelope);
+      expect(serialized).toContain(missingDir);
+      expect(serialized).toContain("Repair:");
     }
+
+    const existingRes = await runMailEnvelope(cli, [
+      "mail",
+      "dead-letter",
+      "--out-dir",
+      existingDir,
+      "--json",
+    ]);
+    expect(existingRes.exitCode, JSON.stringify(existingRes.result)).toBe(0);
+    expect(existingRes.result.data).toEqual({
+      outDir: existingDir,
+      entries: [],
+    });
   });
 
   test("returns DOMAIN_COMPASS_HELD when another operation holds the shared ingestion-archive lock", async () => {
@@ -216,29 +320,48 @@ describe("compass mail export state validation, partial effects, and archive loc
       "--json",
     ]);
 
-    await entered.promise;
+    try {
+      const winner = await boundedWait<
+        | { readonly entered: true }
+        | { readonly entered: false; readonly result: unknown }
+      >(
+        [
+          entered.promise.then(() => ({ entered: true })),
+          firstRun.then((result) => ({ entered: false, result })),
+        ],
+        {
+          limitMilliseconds: 5_000,
+          what: "first mail export entering attachment download",
+        },
+      );
+      if (!winner.entered) {
+        throw new Error(
+          `firstRun exited before entering downloader: ${JSON.stringify(winner.result)}`,
+        );
+      }
 
-    const secondRes = await runMailEnvelope(cli, [
-      "mail",
-      "export",
-      "--since",
-      "2025-12-08T00:00:00Z",
-      "--until",
-      "2025-12-16T00:00:00Z",
-      "--record",
-      "school-compass",
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      batchOutB,
-      "--json",
-    ]);
-    expect(secondRes.exitCode, JSON.stringify(secondRes.result)).toBe(3);
-    expect(secondRes.result.causeCode).toBe("DOMAIN_COMPASS_HELD");
-    expect(existsSync(batchOutB)).toBe(false);
-
-    release.resolve();
-    const firstRes = await firstRun;
-    expect(firstRes.exitCode, JSON.stringify(firstRes.result)).toBe(0);
+      const secondRes = await runMailEnvelope(cli, [
+        "mail",
+        "export",
+        "--since",
+        "2025-12-08T00:00:00Z",
+        "--until",
+        "2025-12-16T00:00:00Z",
+        "--record",
+        "school-compass",
+        "--out-dir",
+        outDir,
+        "--batch-out",
+        batchOutB,
+        "--json",
+      ]);
+      expect(secondRes.exitCode, JSON.stringify(secondRes.result)).toBe(3);
+      expect(secondRes.result.causeCode).toBe("DOMAIN_COMPASS_HELD");
+      expect(existsSync(batchOutB)).toBe(false);
+    } finally {
+      release.resolve();
+      const firstRes = await firstRun;
+      expect(firstRes.exitCode, JSON.stringify(firstRes.result)).toBe(0);
+    }
   });
 });

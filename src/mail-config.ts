@@ -7,6 +7,7 @@ const whitespacePattern = /\s/;
 const nonNegativeIntegerPattern = /^(?:0|[1-9][0-9]*)$/;
 const domainLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const fingerprintPattern = /^[0-9a-f]{64}$/;
+const mailMessageIdPattern = /^<[^\s<>@]+@[^\s<>@]+>$/;
 const maxEpochMs = 8_640_000_000_000_000;
 
 const allowedTopLevelKeys = new Set([
@@ -228,12 +229,11 @@ export class MailMessageId extends BrandedText {
       return fail("Mail message ID must be a non-empty string.");
     const trimmed = raw.trim();
     if (
-      trimmed.length === 0 ||
       controlCharacterPattern.test(trimmed) ||
-      whitespacePattern.test(trimmed)
+      !mailMessageIdPattern.test(trimmed)
     )
       return fail(
-        "Mail message ID must be non-empty without whitespace or control characters.",
+        "Mail message ID must be a valid RFC 5322 angle-bracket <local@domain> identifier.",
       );
     return succeed(new MailMessageId(trimmed));
   };

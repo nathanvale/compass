@@ -143,20 +143,49 @@ export async function buildArchiveFolder(
   }
 }
 
-export async function checkArchivePath(targetPath: string): Promise<boolean> {
+export async function checkArchiveFolderPath(
+  outDir: string,
+  relativeSegments: readonly string[],
+): Promise<
+  | { readonly kind: "ok"; readonly path: string }
+  | { readonly kind: "missing" }
+  | { readonly kind: "error"; readonly reason: string }
+> {
   try {
-    const stat = await lstat(targetPath);
-    return !stat.isSymbolicLink() && stat.isFile();
-  } catch {
-    return false;
+    const rootStat = await lstat(outDir);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      return {
+        kind: "error",
+        reason: `Archive directory ${outDir} must be a real directory, not a symlink.`,
+      };
+    }
+    let current = await realpath(outDir);
+    for (const segment of relativeSegments) {
+      const nextPath = join(current, segment);
+      const stat = await lstat(nextPath);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        return {
+          kind: "error",
+          reason: `Archive directory ${nextPath} must be a real directory, not a symlink.`,
+        };
+      }
+      current = nextPath;
+    }
+    return { kind: "ok", path: current };
+  } catch (error) {
+    const code = readCauseCode(error);
+    if (code === "ENOENT") return { kind: "missing" };
+    return {
+      kind: "error",
+      reason: `Could not inspect archive directory ${outDir} (${code}).`,
+    };
   }
 }
 
-export async function readArchiveJson(
+export async function checkArchivePathState(
   targetPath: string,
-  maxBytes: number,
 ): Promise<
-  | { readonly kind: "found"; readonly value: unknown }
+  | { readonly kind: "file" }
   | { readonly kind: "missing" }
   | { readonly kind: "error"; readonly reason: string }
 > {
@@ -168,6 +197,7 @@ export async function readArchiveJson(
         reason: `Refusing non-regular or symlink archive path ${targetPath}.`,
       };
     }
+    return { kind: "file" };
   } catch (error) {
     const code = readCauseCode(error);
     if (code === "ENOENT") return { kind: "missing" };
@@ -176,6 +206,22 @@ export async function readArchiveJson(
       reason: `Could not inspect archive path ${targetPath} (${code}).`,
     };
   }
+}
+
+export async function checkArchivePath(targetPath: string): Promise<boolean> {
+  return (await checkArchivePathState(targetPath)).kind === "file";
+}
+
+export async function readArchiveJson(
+  targetPath: string,
+  maxBytes: number,
+): Promise<
+  | { readonly kind: "found"; readonly value: unknown }
+  | { readonly kind: "missing" }
+  | { readonly kind: "error"; readonly reason: string }
+> {
+  const inspected = await checkArchivePathState(targetPath);
+  if (inspected.kind !== "file") return inspected;
 
   let handle: Awaited<ReturnType<typeof open>> | null = null;
   try {
@@ -215,7 +261,17 @@ export async function writeArchiveJson(options: {
   readonly relativeSegments: readonly string[];
   readonly fileName: string;
   readonly payload: unknown;
+  readonly maxBytes?: number;
 }): Promise<RuleCheck<string>> {
+  const serialized = `${JSON.stringify(options.payload, null, 2)}\n`;
+  if (
+    options.maxBytes !== undefined &&
+    Buffer.byteLength(serialized, "utf8") > options.maxBytes
+  ) {
+    return fail(
+      `Archive JSON ${options.fileName} exceeds ${String(options.maxBytes)} bytes.`,
+    );
+  }
   const ready = await buildArchiveFolder(
     options.outDir,
     options.relativeSegments,
@@ -225,21 +281,9 @@ export async function writeArchiveJson(options: {
   const parent = ready.value;
   const targetPath = join(parent, options.fileName);
 
-  try {
-    const existing = await lstat(targetPath);
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      return fail(
-        `Refusing to overwrite symlink or non-regular path ${targetPath}.`,
-      );
-    }
-  } catch (error) {
-    const code = readCauseCode(error);
-    if (code !== "ENOENT") {
-      return fail(`Could not inspect ${targetPath} (${code}).`);
-    }
-  }
+  const existing = await checkArchivePathState(targetPath);
+  if (existing.kind === "error") return fail(existing.reason);
 
-  const serialized = `${JSON.stringify(options.payload, null, 2)}\n`;
   const tempPath = join(
     parent,
     `.${basename(targetPath)}.tmp-${String(process.pid)}-${randomUUID()}`,
@@ -368,6 +412,13 @@ async function linkArchivePayload(
       if (!safeExisting) {
         return fail(
           `Existing CAS blob path ${blobPath} is not a regular file.`,
+        );
+      }
+      try {
+        await syncDirectory(blobsDir);
+      } catch (syncError) {
+        return fail(
+          `Could not sync CAS directory ${blobsDir} (${readCauseCode(syncError)}). Repair: check archive directory permissions and disk health, then rerun.`,
         );
       }
       return succeed({ blobPath, written: false });

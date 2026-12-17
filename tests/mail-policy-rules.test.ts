@@ -8,7 +8,8 @@ import {
   SourceMessageId,
   readMailConfig,
 } from "../src/mail-config.ts";
-import { applyMailPolicy } from "../src/mail-policy.ts";
+import { applyMailPolicy, redactedMailText } from "../src/mail-policy.ts";
+import { applyMailWindowPolicy } from "../src/mail-window.ts";
 
 function mustParse<T>(
   result:
@@ -209,5 +210,88 @@ describe("applyMailPolicy DKIM and stub classification rules", () => {
     if (staffNotice.kind === "mail-item") {
       expect(staffNotice.bodyText).toContain("waterproof jackets");
     }
+  });
+
+  test("decodes &amp; last and redacts double-escaped secret query parameters", () => {
+    const mailConfig = buildConfig();
+    const result = applyMailPolicy({
+      message: buildMessage({
+        bodyText: "",
+        bodyHtml:
+          '<p>Escaped &amp;lt;tag&amp;gt; and <a href="https://h/p?a=1&amp;amp;accessToken=SECRET_DOUBLE_ESCAPED&amp;amp;userId=99">link</a></p>',
+      }),
+      mailConfig,
+    });
+    expect(result.kind, JSON.stringify(result)).toBe("mail-item");
+    if (result.kind === "mail-item") {
+      expect(result.bodyText).toContain("&lt;tag&gt;");
+      expect(result.bodyText).not.toContain("<tag>");
+      expect(result.bodyText).not.toContain("SECRET_DOUBLE_ESCAPED");
+    }
+    const stripped = redactedMailText(
+      "https://h/p?a=1&amp;amp;accessToken=SECRET_DOUBLE_ESCAPED",
+    );
+    expect(stripped).not.toContain("SECRET_DOUBLE_ESCAPED");
+    expect(stripped).not.toContain("accessToken");
+  });
+
+  test("drops multi-mailbox From headers while accepting quoted display names with commas", () => {
+    const mailConfig = buildConfig();
+    const multiMailbox = applyMailPolicy({
+      message: buildMessage({
+        from: "Evil <evil@x.com>, Office <office@school-a.vic.edu.au>",
+      }),
+      mailConfig,
+    });
+    expect(multiMailbox.kind, JSON.stringify(multiMailbox)).toBe("drop");
+
+    const quotedComma = applyMailPolicy({
+      message: buildMessage({
+        from: '"Doe, John" <office@school-a.vic.edu.au>',
+      }),
+      mailConfig,
+    });
+    expect(quotedComma.kind, JSON.stringify(quotedComma)).toBe("mail-item");
+    if (quotedComma.kind === "mail-item") {
+      expect(quotedComma.from.value).toBe("office@school-a.vic.edu.au");
+    }
+  });
+
+  test("deduplicates estimatedBatchCount across duplicate source messages sharing one MailMessageId", () => {
+    const mailConfig = buildConfig();
+    const sharedMessageId = mustParse(
+      MailMessageId.parse("<dup-window@me1-mail01.in.jdlf.com.au>"),
+    );
+    const sharedAttachment = {
+      sourceMessageId: mustParse(SourceMessageId.parse("src-1")),
+      key: { kind: "mime", partId: "2" } as const,
+      attachmentId: "att-1",
+      filename: "form.pdf",
+      contentType: "application/pdf",
+      sizeBytes: 128,
+    };
+    const msg1 = buildMessage({
+      sourceMessageId: mustParse(SourceMessageId.parse("src-1")),
+      mailMessageId: sharedMessageId,
+      attachments: [sharedAttachment],
+    });
+    const msg2 = buildMessage({
+      sourceMessageId: mustParse(SourceMessageId.parse("src-2")),
+      mailMessageId: sharedMessageId,
+      attachments: [
+        {
+          ...sharedAttachment,
+          sourceMessageId: mustParse(SourceMessageId.parse("src-2")),
+        },
+      ],
+    });
+    const windowResult = applyMailWindowPolicy({
+      messages: [msg1, msg2],
+      failures: [],
+      mailConfig,
+      fallbackOccurred: "2025-12-16T00:00:00.000Z",
+      maxAttachmentBytes: 50 * 1024 * 1024,
+    });
+    expect(windowResult.estimatedBatchCount).toBe(2);
   });
 });
