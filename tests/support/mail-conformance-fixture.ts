@@ -35,6 +35,54 @@ export function fingerprintBytes(bytes: Buffer): ContentFingerprint {
   );
 }
 
+export function makeArchiveTestPayload(
+  root: string,
+  name: string,
+  kind: "text" | "pdf",
+  bytes: Buffer,
+): CapturePayload {
+  const path = join(root, name);
+  writeFileSync(path, bytes);
+  return {
+    path,
+    extension: kind === "text" ? ".txt" : ".pdf",
+    contentType: kind === "text" ? "text/plain" : "application/pdf",
+    sizeBytes: bytes.byteLength,
+    fingerprint: fingerprintBytes(bytes),
+  };
+}
+
+export function writeRawCaptureSnapshot(
+  outDir: string,
+  bytes: Buffer,
+  title: string,
+  contentType: string,
+): string {
+  const blobsDir = join(outDir, "blobs", "sha256");
+  const captureDir = join(outDir, "snapshots", "capture");
+  mkdirSync(blobsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(captureDir, { recursive: true, mode: 0o700 });
+  const fp = fingerprintBytes(bytes);
+  const locator = buildCaptureLocator(fp);
+  writeFileSync(join(blobsDir, fp.value), bytes, { mode: 0o600 });
+  writeFileSync(
+    join(captureDir, `${fp.value}.json`),
+    JSON.stringify({
+      version: 1,
+      kind: "captured-item",
+      locator,
+      title,
+      occurred: "2026-12-10T12:00:00.000Z",
+      contentType,
+      sizeBytes: bytes.byteLength,
+      fingerprint: fp.value,
+      recordedAt: "2026-12-10T12:00:00.000Z",
+    }),
+    { mode: 0o600 },
+  );
+  return locator;
+}
+
 function writeCaptureFile(options: {
   readonly root: string;
   readonly fileName: string;

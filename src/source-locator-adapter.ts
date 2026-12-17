@@ -3,13 +3,11 @@ import type {
   OriginalOutcome,
   OriginalResolver,
 } from "agent-wiki-core/ingestion";
-import type { ArchivedAttachmentOutcome } from "./attachment-path.ts";
-import { readArchivedAttachment } from "./attachment-path.ts";
 import {
-  buildAttachmentLocator,
   feedIngestionDeclarations as compassIngestionDeclarations,
   parseSourceLocator,
 } from "./feed-export.ts";
+import { checkArchiveText } from "./ingestion-archive-blob.ts";
 import type { ArchiveReadOptions } from "./ingestion-archive-read.ts";
 import type { IngestionArchive } from "./ingestion-archive.ts";
 import { buildIngestionArchive } from "./ingestion-archive.ts";
@@ -17,12 +15,7 @@ import { parseMailCaptureLocator } from "./mail-locator.ts";
 import type { PortalAdapter } from "./portal-adapter.ts";
 import { readFeedItems } from "./portal-feed.ts";
 import type { FeedWindow } from "./portal-window.ts";
-import type {
-  AttachmentId,
-  FeedItemId,
-  PortalOrigin,
-  RedactedSession,
-} from "./rules.ts";
+import type { FeedItemId, PortalOrigin, RedactedSession } from "./rules.ts";
 
 export const feedIngestionDeclarations: IngestionDeclarations =
   compassIngestionDeclarations;
@@ -62,31 +55,23 @@ const unboundedFeedWindow: FeedWindow = {
   untilMs: null,
 };
 
-const loneSurrogatePattern =
-  /(?:^|[^\ud800-\udbff])[\udc00-\udfff]|[\ud800-\udbff](?:$|[^\udc00-\udfff])/;
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-const utf8Encoder = new TextEncoder();
-
-function verifiedUtf8Text(raw: string): string | null {
-  if (raw.length === 0 || loneSurrogatePattern.test(raw)) return null;
-  try {
-    return utf8Decoder.decode(utf8Encoder.encode(raw));
-  } catch {
-    return null;
-  }
-}
-
 function inspectLivePortalSetup(
   setup: SourceLocatorAdapterSetup,
 ): LiveSetupCheck {
-  const hasPortal = setup.portal !== undefined;
-  const hasOrigin = setup.origin !== undefined;
-  const hasSession = setup.session !== undefined;
-  if (!hasPortal && !hasOrigin && !hasSession) return { kind: "offline" };
+  if (
+    setup.portal === undefined &&
+    setup.origin === undefined &&
+    setup.session === undefined
+  ) {
+    return { kind: "offline" };
+  }
   if (
     setup.portal !== undefined &&
+    setup.portal !== null &&
     setup.origin !== undefined &&
-    setup.session !== undefined
+    setup.origin !== null &&
+    setup.session !== undefined &&
+    setup.session !== null
   ) {
     return {
       kind: "live",
@@ -110,24 +95,15 @@ function isValidMaxArchivedBytes(value: number | undefined): boolean {
   );
 }
 
-function mapArchivedOutcome(
-  outcome: ArchivedAttachmentOutcome,
-): OriginalOutcome {
-  switch (outcome.kind) {
-    case "found": {
-      const checked = verifiedUtf8Text(outcome.text);
-      return checked === null
-        ? { status: "unavailable" }
-        : { status: "found", text: checked };
-    }
-    case "not-found":
-      return { status: "not-found" };
-    case "unavailable":
-      return { status: "unavailable" };
-    default: {
-      const unhandled: never = outcome;
-      return unhandled;
-    }
+async function readArchiveOriginalSafely(
+  archive: IngestionArchive,
+  locator: string,
+  readOptions: ArchiveReadOptions,
+): Promise<OriginalOutcome> {
+  try {
+    return await archive.readOriginal(locator, readOptions);
+  } catch {
+    return { status: "unavailable" };
   }
 }
 
@@ -165,7 +141,7 @@ async function resolveLiveFeedItem(
         if (matched === undefined) return { status: "not-found" };
         const candidate =
           matched.bodyText.length > 0 ? matched.bodyText : matched.title;
-        const checked = verifiedUtf8Text(candidate);
+        const checked = checkArchiveText(candidate);
         return checked === null
           ? { status: "unavailable" }
           : { status: "found", text: checked };
@@ -185,32 +161,6 @@ async function resolveLiveFeedItem(
   }
 }
 
-async function resolveArchivedAttachmentLocator(
-  setup: SourceLocatorAdapterSetup,
-  attachmentId: AttachmentId,
-  locator: string,
-): Promise<OriginalOutcome> {
-  if (buildAttachmentLocator(attachmentId) !== locator) {
-    return { status: "not-found" };
-  }
-  try {
-    const archived = await readArchivedAttachment(
-      setup.outputFolder,
-      attachmentId,
-      {
-        ...(setup.maxArchivedBytes === undefined
-          ? {}
-          : { maxBytes: setup.maxArchivedBytes }),
-        ...(setup.signal === undefined ? {} : { signal: setup.signal }),
-      },
-    );
-    if (setup.signal?.aborted) return { status: "unavailable" };
-    return mapArchivedOutcome(archived);
-  } catch {
-    return { status: "unavailable" };
-  }
-}
-
 async function resolveMailOrCaptureOriginal(
   archive: IngestionArchive,
   locator: string,
@@ -225,7 +175,7 @@ async function resolveMailOrCaptureOriginal(
     case "mail":
     case "mail-attachment":
     case "capture":
-      return await archive.readOriginal(locator, readOptions);
+      return await readArchiveOriginalSafely(archive, locator, readOptions);
     default: {
       const unhandled: never = parsed;
       return unhandled;
@@ -241,7 +191,8 @@ async function resolveFeedOriginal(options: {
   readonly readOptions: ArchiveReadOptions;
   readonly signal: AbortSignal | undefined;
 }): Promise<OriginalOutcome> {
-  const offlineOutcome = await options.archive.readOriginal(
+  const offlineOutcome = await readArchiveOriginalSafely(
+    options.archive,
     options.locator,
     options.readOptions,
   );
@@ -296,11 +247,7 @@ export function sourceLocatorAdapter(
           signal: setup.signal,
         });
       case "attachment":
-        return await resolveArchivedAttachmentLocator(
-          setup,
-          parsedPortal.attachmentId,
-          locator,
-        );
+        return await readArchiveOriginalSafely(archive, locator, readOptions);
       case "invalid":
         return await resolveMailOrCaptureOriginal(
           archive,

@@ -428,12 +428,16 @@ describe("verify-cli real subprocess Mail, Capture, and offline OriginalResolver
     expect(checkBatch(captureBatch, feedIngestionDeclarations).ok).toBe(true);
     const captureLocators = readBatchLocators(captureBatch);
     expect(captureLocators).toHaveLength(1);
+    expect(captureLocators[0]?.startsWith("compass-capture:item/v1.")).toBe(
+      true,
+    );
 
     const beforeOfflineReadTree = snapshotArchiveTree(outDir);
     const offlineResolver = sourceLocatorAdapter({ outputFolder: outDir });
     const expectedDownloadHash = createHash("sha256")
       .update(downloadPdfBytes)
       .digest("hex");
+    const matchedAttachmentHashes = new Set<string>();
 
     await withReadOnlyArchive(outDir, async () => {
       for (const locator of [...mergedLocators, ...captureLocators]) {
@@ -449,13 +453,22 @@ describe("verify-cli real subprocess Mail, Capture, and offline OriginalResolver
           expect(outcome.text).toBe(standaloneText);
         } else if (locator.startsWith("compass:mail/attachment/v1.")) {
           expect(outcome.text).toContain("Archived Compass Mail Attachment");
-          const hasExpectedHash =
-            outcome.text.includes(`fingerprint: ${expectedMimeHash}`) ||
-            outcome.text.includes(`fingerprint: ${expectedDownloadHash}`);
-          expect(hasExpectedHash).toBe(true);
+          if (outcome.text.includes(`fingerprint: ${expectedMimeHash}`)) {
+            matchedAttachmentHashes.add(expectedMimeHash);
+          }
+          if (outcome.text.includes(`fingerprint: ${expectedDownloadHash}`)) {
+            matchedAttachmentHashes.add(expectedDownloadHash);
+          }
+        } else {
+          throw new Error(
+            `Unexpected locator prefix in smoke test: ${locator}`,
+          );
         }
       }
     });
+    expect(matchedAttachmentHashes).toEqual(
+      new Set([expectedMimeHash, expectedDownloadHash]),
+    );
 
     expect(snapshotArchiveTree(outDir)).toEqual(beforeOfflineReadTree);
   });

@@ -1,38 +1,26 @@
-import { createHash } from "node:crypto";
-import { constants as fsConstants } from "node:fs";
-import { open } from "node:fs/promises";
-import { join } from "node:path";
 import type { OriginalOutcome } from "agent-wiki-core/ingestion";
-import { captureContentTypes } from "./capture-payload.ts";
+import { readArchivedAttachment } from "./attachment-path.ts";
+import { captureContentTypes, maxCaptureBytes } from "./capture-payload.ts";
 import {
+  buildAttachmentLocator,
   buildFeedLocator,
   IsoTimestamp,
   parseSourceLocator,
 } from "./feed-export.ts";
-import { maxArchiveJsonBytes } from "./ingestion-archive-records.ts";
 import {
-  checkArchiveFolderPath,
-  checkArchivePathState,
-  readArchiveJson,
-} from "./ingestion-archive-store.ts";
+  checkArchiveFolderInput,
+  checkArchiveText,
+  formatSummaryOutcome,
+  readArchiveBlob,
+  readArchiveSnapshotEntry,
+  readCaptureBlobOutcome,
+} from "./ingestion-archive-blob.ts";
+import { maxArchiveJsonBytes } from "./ingestion-archive-records.ts";
 import { parseCaptureSnapshot } from "./ingestion-archive-window.ts";
 import { ContentFingerprint } from "./mail-config.ts";
 import { parseMailCaptureLocator } from "./mail-locator.ts";
-import type { FeedItemId } from "./rules.ts";
+import type { AttachmentId, FeedItemId } from "./rules.ts";
 import { readRuleRecord } from "./rules.ts";
-
-const noFollowFlag =
-  typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
-const nonBlockFlag =
-  typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0;
-const readOnlySafeFlags = fsConstants.O_RDONLY | noFollowFlag | nonBlockFlag;
-const maxCapturePayloadBytes = 25 * 1024 * 1024;
-const blobChunkSizeBytes = 64 * 1024;
-const controlCharacterPattern = /\p{Cc}/u;
-const loneSurrogatePattern =
-  /(?:^|[^\ud800-\udbff])[\udc00-\udfff]|[\ud800-\udbff](?:$|[^\udc00-\udfff])/;
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-const utf8Encoder = new TextEncoder();
 
 export type ArchiveReadOptions = {
   readonly signal?: AbortSignal;
@@ -40,36 +28,12 @@ export type ArchiveReadOptions = {
 };
 
 type ResolvedReadLimits = {
-  readonly jsonMaxBytes: number;
+  readonly rootDir: string;
+  readonly metadataJsonMaxBytes: number;
+  readonly mailJsonMaxBytes: number;
   readonly blobMaxBytes: number;
   readonly signal: AbortSignal | undefined;
 };
-
-type OpenHandle = Awaited<ReturnType<typeof open>>;
-
-type VerifiedBlobOutcome =
-  | { readonly ok: true; readonly text: string | null }
-  | { readonly ok: false };
-
-function checkUtf8Text(raw: string): string | null {
-  if (raw.length === 0 || loneSurrogatePattern.test(raw)) return null;
-  try {
-    return utf8Decoder.decode(utf8Encoder.encode(raw));
-  } catch {
-    return null;
-  }
-}
-
-function decodeVerifiedUtf8Bytes(bytes: Buffer): string | null {
-  try {
-    const decoded = utf8Decoder.decode(bytes);
-    return decoded.length === 0 || loneSurrogatePattern.test(decoded)
-      ? null
-      : decoded;
-  } catch {
-    return null;
-  }
-}
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
@@ -87,205 +51,75 @@ function resolveReadLimits(
   outDir: string,
   options?: ArchiveReadOptions,
 ): ResolvedReadLimits | null {
-  if (
-    outDir.length === 0 ||
-    controlCharacterPattern.test(outDir) ||
-    loneSurrogatePattern.test(outDir) ||
-    options?.signal?.aborted
-  ) {
-    return null;
-  }
+  if (options?.signal?.aborted) return null;
+  const rootDir = checkArchiveFolderInput(outDir);
+  if (rootDir === null) return null;
   const maxBytes = options?.maxArchivedBytes;
   if (maxBytes !== undefined && readSafeSize(maxBytes, 0) === null) return null;
+  const effectivePayloadCap =
+    maxBytes === undefined ? maxCaptureBytes : maxBytes;
   return {
-    jsonMaxBytes:
-      maxBytes === undefined
-        ? maxArchiveJsonBytes
-        : Math.min(maxArchiveJsonBytes, maxBytes),
-    blobMaxBytes: maxBytes === undefined ? maxCapturePayloadBytes : maxBytes,
+    rootDir,
+    metadataJsonMaxBytes: maxArchiveJsonBytes,
+    mailJsonMaxBytes: effectivePayloadCap,
+    blobMaxBytes: effectivePayloadCap,
     signal: options?.signal,
   };
 }
 
-function isTextCaptureType(contentType: string): boolean {
-  return contentType === "text/plain" || contentType === "text/markdown";
-}
-
-function formatSummaryOutcome(lines: readonly string[]): OriginalOutcome {
-  const checked = checkUtf8Text(lines.join("\n"));
-  return checked === null
-    ? { status: "unavailable" }
-    : { status: "found", text: checked };
-}
-
-async function resolveVerifiedBlobPath(
-  outDir: string,
-  fingerprint: ContentFingerprint,
-  signal: AbortSignal | undefined,
-): Promise<string | null> {
-  if (signal?.aborted) return null;
-  const blobsDir = await checkArchiveFolderPath(outDir, ["blobs", "sha256"]);
-  if (signal?.aborted || blobsDir.kind !== "ok") return null;
-  const blobPath = join(blobsDir.path, fingerprint.value);
-  const blobState = await checkArchivePathState(blobPath);
-  return !signal?.aborted && blobState.kind === "file" ? blobPath : null;
-}
-
-async function streamAndVerifyBlobHandle(
-  handle: OpenHandle,
-  fingerprint: ContentFingerprint,
-  expectedSizeBytes: number,
-  maxBytes: number,
-  collectUtf8: boolean,
-  signal: AbortSignal | undefined,
-): Promise<VerifiedBlobOutcome> {
-  const chunk = Buffer.alloc(
-    Math.min(blobChunkSizeBytes, Math.max(expectedSizeBytes, 1)),
-  );
-  const hash = createHash("sha256");
-  const collected: Buffer[] = [];
-  let totalBytes = 0;
-  while (true) {
-    if (signal?.aborted) return { ok: false };
-    const remaining = maxBytes - totalBytes + 1;
-    const { bytesRead } = await handle.read(
-      chunk,
-      0,
-      Math.min(chunk.length, remaining),
-      null,
-    );
-    if (bytesRead === 0) break;
-    totalBytes += bytesRead;
-    if (totalBytes > maxBytes || totalBytes > expectedSizeBytes) {
-      return { ok: false };
-    }
-    const slice = chunk.subarray(0, bytesRead);
-    hash.update(slice);
-    if (collectUtf8) collected.push(Buffer.from(slice));
-  }
-  const digestMatches =
-    !signal?.aborted &&
-    totalBytes === expectedSizeBytes &&
-    hash.digest("hex") === fingerprint.value;
-  if (!digestMatches) return { ok: false };
-  if (!collectUtf8) return { ok: true, text: null };
-  const decoded = decodeVerifiedUtf8Bytes(Buffer.concat(collected));
-  return decoded === null ? { ok: false } : { ok: true, text: decoded };
-}
-
-async function readVerifiedArchiveBlob(
-  outDir: string,
-  fingerprint: ContentFingerprint,
-  expectedSizeBytes: number,
-  collectUtf8: boolean,
-  limits: ResolvedReadLimits,
-): Promise<VerifiedBlobOutcome> {
-  if (expectedSizeBytes > limits.blobMaxBytes) return { ok: false };
-  const blobPath = await resolveVerifiedBlobPath(
-    outDir,
-    fingerprint,
-    limits.signal,
-  );
-  if (blobPath === null) return { ok: false };
-
-  let handle: OpenHandle | null = null;
-  try {
-    handle = await open(blobPath, readOnlySafeFlags);
-    const stat = await handle.stat();
-    const statOk =
-      !limits.signal?.aborted &&
-      stat.isFile() &&
-      stat.size <= limits.blobMaxBytes &&
-      stat.size === expectedSizeBytes;
-    if (!statOk) return { ok: false };
-    return await streamAndVerifyBlobHandle(
-      handle,
-      fingerprint,
-      expectedSizeBytes,
-      limits.blobMaxBytes,
-      collectUtf8,
-      limits.signal,
-    );
-  } catch {
-    return { ok: false };
-  } finally {
-    if (handle !== null) await handle.close().catch(() => undefined);
-  }
-}
-
-async function resolveCapturedBlobOutcome(
-  outDir: string,
-  meta: {
-    readonly locator: string;
-    readonly title: string;
-    readonly occurred: string;
-    readonly contentType: string;
-    readonly sizeBytes: number;
-    readonly fingerprint: ContentFingerprint;
-  },
+async function readAttachmentOriginal(
+  attachmentId: AttachmentId,
+  locator: string,
   limits: ResolvedReadLimits,
 ): Promise<OriginalOutcome> {
-  const collectUtf8 = isTextCaptureType(meta.contentType);
-  const verified = await readVerifiedArchiveBlob(
-    outDir,
-    meta.fingerprint,
-    meta.sizeBytes,
-    collectUtf8,
-    limits,
-  );
-  if (!verified.ok) return { status: "unavailable" };
-  if (collectUtf8 && verified.text !== null) {
-    return { status: "found", text: verified.text };
+  if (buildAttachmentLocator(attachmentId) !== locator) {
+    return { status: "not-found" };
   }
-  return formatSummaryOutcome([
-    "Captured Compass Item",
-    `locator: ${meta.locator}`,
-    `title: ${meta.title}`,
-    `occurred: ${meta.occurred}`,
-    `contentType: ${meta.contentType}`,
-    `sizeBytes: ${String(meta.sizeBytes)}`,
-    `fingerprint: ${meta.fingerprint.value}`,
-    `blobPath: blobs/sha256/${meta.fingerprint.value}`,
-  ]);
-}
-
-async function readSnapshotFile(
-  outDir: string,
-  relativeSegments: readonly string[],
-  fileName: string,
-  limits: ResolvedReadLimits,
-): Promise<
-  | { readonly kind: "found"; readonly path: string; readonly value: unknown }
-  | { readonly kind: "not-found" }
-  | { readonly kind: "unavailable" }
-> {
-  if (limits.signal?.aborted) return { kind: "unavailable" };
-  const folderCheck = await checkArchiveFolderPath(outDir, relativeSegments);
-  if (limits.signal?.aborted) return { kind: "unavailable" };
-  if (folderCheck.kind === "missing") return { kind: "not-found" };
-  if (folderCheck.kind === "error") return { kind: "unavailable" };
-  const snapshotPath = join(folderCheck.path, fileName);
-  const loaded = await readArchiveJson(snapshotPath, limits.jsonMaxBytes);
-  if (limits.signal?.aborted) return { kind: "unavailable" };
-  if (loaded.kind === "missing") return { kind: "not-found" };
-  if (loaded.kind === "error") return { kind: "unavailable" };
-  return { kind: "found", path: snapshotPath, value: loaded.value };
+  try {
+    const archived = await readArchivedAttachment(
+      limits.rootDir,
+      attachmentId,
+      {
+        maxBytes: limits.blobMaxBytes,
+        ...(limits.signal === undefined ? {} : { signal: limits.signal }),
+      },
+    );
+    if (limits.signal?.aborted) return { status: "unavailable" };
+    switch (archived.kind) {
+      case "found": {
+        const checked = checkArchiveText(archived.text);
+        return checked === null
+          ? { status: "unavailable" }
+          : { status: "found", text: checked };
+      }
+      case "not-found":
+        return { status: "not-found" };
+      case "unavailable":
+        return { status: "unavailable" };
+      default: {
+        const unhandled: never = archived;
+        return unhandled;
+      }
+    }
+  } catch {
+    return { status: "unavailable" };
+  }
 }
 
 async function readHydratedFeedOriginal(
-  outDir: string,
   feedItemId: FeedItemId,
   limits: ResolvedReadLimits,
 ): Promise<OriginalOutcome> {
-  const loaded = await readSnapshotFile(
-    outDir,
+  const loaded = await readArchiveSnapshotEntry(
+    limits.rootDir,
     ["snapshots", "feed"],
     `${String(feedItemId.value)}.json`,
-    limits,
+    limits.metadataJsonMaxBytes,
+    limits.signal,
   );
   if (loaded.kind !== "found") return { status: loaded.kind };
   const expectedLocator = buildFeedLocator(feedItemId);
-  const title = readNonEmptyString(readRuleRecord(loaded.value, "title"));
+  const title = readRuleRecord(loaded.value, "title");
   const occurredCheck = IsoTimestamp.parse(
     readRuleRecord(loaded.value, "occurred"),
   );
@@ -301,7 +135,7 @@ async function readHydratedFeedOriginal(
     readRuleRecord(loaded.value, "kind") !== "feed-item" ||
     readRuleRecord(loaded.value, "locator") !== expectedLocator ||
     readRuleRecord(loaded.value, "feedItemId") !== feedItemId.value ||
-    title === null ||
+    typeof title !== "string" ||
     !occurredCheck.ok ||
     contentType === null ||
     !captureContentTypes.has(contentType) ||
@@ -310,8 +144,8 @@ async function readHydratedFeedOriginal(
   ) {
     return { status: "unavailable" };
   }
-  return resolveCapturedBlobOutcome(
-    outDir,
+  return readCaptureBlobOutcome(
+    limits.rootDir,
     {
       locator: expectedLocator,
       title,
@@ -325,16 +159,16 @@ async function readHydratedFeedOriginal(
 }
 
 async function readMailItemOriginal(
-  outDir: string,
   snapshotId: string,
   expectedLocator: string,
   limits: ResolvedReadLimits,
 ): Promise<OriginalOutcome> {
-  const loaded = await readSnapshotFile(
-    outDir,
+  const loaded = await readArchiveSnapshotEntry(
+    limits.rootDir,
     ["snapshots", "mail"],
     `${snapshotId}.json`,
-    limits,
+    limits.mailJsonMaxBytes,
+    limits.signal,
   );
   if (loaded.kind !== "found") return { status: loaded.kind };
   const from = readRuleRecord(loaded.value, "from");
@@ -361,23 +195,27 @@ async function readMailItemOriginal(
   ].join("\n");
   const formatted =
     bodyText.trim().length > 0 ? `${headerLines}\n\n${bodyText}` : headerLines;
-  const checked = checkUtf8Text(formatted);
-  return checked === null
-    ? { status: "unavailable" }
-    : { status: "found", text: checked };
+  const checked = checkArchiveText(formatted);
+  if (
+    checked === null ||
+    Buffer.byteLength(checked, "utf8") > limits.blobMaxBytes
+  ) {
+    return { status: "unavailable" };
+  }
+  return { status: "found", text: checked };
 }
 
 async function readMailAttachmentOriginal(
-  outDir: string,
   snapshotId: string,
   expectedLocator: string,
   limits: ResolvedReadLimits,
 ): Promise<OriginalOutcome> {
-  const loaded = await readSnapshotFile(
-    outDir,
+  const loaded = await readArchiveSnapshotEntry(
+    limits.rootDir,
     ["snapshots", "mail-attachment"],
     `${snapshotId}.json`,
-    limits,
+    limits.metadataJsonMaxBytes,
+    limits.signal,
   );
   if (loaded.kind !== "found") return { status: loaded.kind };
   const parentLocator = readNonEmptyString(
@@ -403,8 +241,8 @@ async function readMailAttachmentOriginal(
   ) {
     return { status: "unavailable" };
   }
-  const verified = await readVerifiedArchiveBlob(
-    outDir,
+  const verified = await readArchiveBlob(
+    limits.rootDir,
     fingerprint.value,
     sizeBytes,
     false,
@@ -424,21 +262,21 @@ async function readMailAttachmentOriginal(
 }
 
 async function readCaptureOriginal(
-  outDir: string,
   fingerprint: ContentFingerprint,
   limits: ResolvedReadLimits,
 ): Promise<OriginalOutcome> {
-  const loaded = await readSnapshotFile(
-    outDir,
+  const loaded = await readArchiveSnapshotEntry(
+    limits.rootDir,
     ["snapshots", "capture"],
     `${fingerprint.value}.json`,
-    limits,
+    limits.metadataJsonMaxBytes,
+    limits.signal,
   );
   if (loaded.kind !== "found") return { status: loaded.kind };
   const parsed = parseCaptureSnapshot(loaded.value, loaded.path);
   if (!parsed.ok) return { status: "unavailable" };
-  return resolveCapturedBlobOutcome(
-    outDir,
+  return readCaptureBlobOutcome(
+    limits.rootDir,
     {
       locator: parsed.value.locator,
       title: parsed.value.title,
@@ -463,7 +301,10 @@ export async function readArchiveSnapshot(
     return { status: "version-unknown" };
   }
   if (parsedFeed.kind === "feed") {
-    return readHydratedFeedOriginal(outDir, parsedFeed.feedItemId, limits);
+    return readHydratedFeedOriginal(parsedFeed.feedItemId, limits);
+  }
+  if (parsedFeed.kind === "attachment") {
+    return readAttachmentOriginal(parsedFeed.attachmentId, locator, limits);
   }
   const parsedMailOrCapture = parseMailCaptureLocator(locator);
   switch (parsedMailOrCapture.kind) {
@@ -473,24 +314,18 @@ export async function readArchiveSnapshot(
       return { status: "not-found" };
     case "mail":
       return readMailItemOriginal(
-        outDir,
         parsedMailOrCapture.snapshotId,
         locator,
         limits,
       );
     case "mail-attachment":
       return readMailAttachmentOriginal(
-        outDir,
         parsedMailOrCapture.snapshotId,
         locator,
         limits,
       );
     case "capture":
-      return readCaptureOriginal(
-        outDir,
-        parsedMailOrCapture.fingerprint,
-        limits,
-      );
+      return readCaptureOriginal(parsedMailOrCapture.fingerprint, limits);
     default: {
       const unhandled: never = parsedMailOrCapture;
       return unhandled;

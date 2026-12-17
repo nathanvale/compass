@@ -16,7 +16,7 @@ const loneSurrogatePattern =
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const utf8Encoder = new TextEncoder();
 
-export type ArchivedAttachmentOutcome =
+type ArchivedAttachmentOutcome =
   | {
       readonly kind: "found";
       readonly feedItemId: number;
