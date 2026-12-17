@@ -4,10 +4,12 @@ import type { stateAddon } from "agent-cli-kernel/addons/state";
 import type { CliHelpGroup } from "./cli-help.ts";
 import { readPortalConfigFolder } from "./portal-config.ts";
 import {
+  buildPortalChallengeRule,
   formatPortalRefusalText,
   noActionRecord,
   noActionRequest,
   portalActionStep,
+  portalReadRefusal,
   portalRefusalMap,
   portalRefusalRecord,
   portalRefusalText,
@@ -186,6 +188,7 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         guidance: instructionGuidance(sessionExpiredImportRepairText),
         independentObservable: "compass.session.status:session-expired-import",
       }),
+      buildPortalChallengeRule(identity),
       station(portalRefusalMap, {
         commandIdentity: identity,
         causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
@@ -234,45 +237,15 @@ function buildStatusCommand(setup: SessionCommandsSetup) {
         session,
         context.signal,
       );
-      if (probe.kind === "expired") {
-        if (loaded.value.kind === "browser-cookie-only") {
-          return context.result(
-            {
-              commandIdentity: identity,
-              causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT",
-            },
-            portalRefusalRecord(
-              `Stored Session for ${loaded.value.portalOrigin.value} is expired.`,
-              sessionExpiredImportRepairText,
-            ),
-          );
-        }
-        return context.result(
-          {
-            commandIdentity: identity,
-            causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
-          },
-          portalRefusalRecord(
-            `Stored Session for ${loaded.value.portalOrigin.value} is expired.`,
-            sessionExpiredRefreshRepairText,
-          ),
+      if (probe.kind !== "valid") {
+        const refusal = portalReadRefusal(
+          probe,
+          loaded.value,
+          statusUnavailableRepairText,
         );
-      }
-      if (probe.kind === "unavailable") {
         return context.result(
-          {
-            commandIdentity: identity,
-            causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
-          },
-          {
-            message: formatPortalRefusalText(
-              probe.reason,
-              statusUnavailableRepairText,
-            ),
-            data: null,
-            effects: noActionRecord,
-            retryDelayMilliseconds: 2_000,
-          },
+          { commandIdentity: identity, causeCode: refusal.causeCode },
+          refusal.record,
         );
       }
       return context.result(

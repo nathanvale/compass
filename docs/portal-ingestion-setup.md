@@ -1,5 +1,8 @@
 # Portal Session Exchange and Batch Ingestion Verification Guide
 
+> [!NOTE]
+> **Cloudflare-challenged Portals:** This guide applies to non-challenged Compass Education Portals. If your school Portal returns `cf-mitigated: challenge`, `compass` refuses live Portal requests with `DOMAIN_COMPASS_PORTAL_CHALLENGED` and will not bypass anti-bot challenges; use read-only Mail ingestion with offline Capture fallback instead (see [ADR 0001](adr/0001-mail-ingestion.md)).
+
 Use this checklist on a real macOS APFS machine to verify the end-to-end Version 2 flow that CI cannot exercise: root-owned custody, APFS read-only ACLs, `/usr/bin/security -i` macOS Keychain writes, `credentials exec`, live Compass Portal DOM/MFA/CAPTCHA behavior, and `wiki-personal` ingestion.
 
 Replace every placeholder (`<owner>`, `<namespace>`, `<school-portal>`, `<portal-username>`, `<credential-rule>`, `<record-id>`, `<party-key>`, `<archive-dir>`, `<batch-json-path>`, `<cookie-file-path>`) with local values. Set `<namespace>` to a vendor domain you own (for example, `example.com`), or omit the `<namespace>/` segment to use the default `/usr/local/etc/compass/login.json` path. Never commit real school origins, personal names, or 1Password vault/item IDs to this repository.

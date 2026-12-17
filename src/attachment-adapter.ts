@@ -42,6 +42,7 @@ export type AttachmentDownloadOutcome =
       readonly outputPath: string;
     }
   | { readonly kind: "path-refused"; readonly reason: string }
+  | { readonly kind: "challenged" }
   | { readonly kind: "expired" }
   | { readonly kind: "unavailable"; readonly reason: string };
 

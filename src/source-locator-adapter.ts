@@ -100,6 +100,7 @@ async function resolveFeedItem(
           ? { status: "unavailable" }
           : { status: "found", text: checked };
       }
+      case "challenged":
       case "expired":
       case "truncated":
       case "unavailable":

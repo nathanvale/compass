@@ -7,10 +7,12 @@ import {
   readPortalConfigFolder,
 } from "./portal-config.ts";
 import {
+  buildPortalChallengeRule,
   formatPortalRefusalText,
   noActionRecord,
   noActionRequest,
   portalActionStep,
+  portalChallengeText,
   portalRefusalMap,
   portalRefusalRecord,
   portalRefusalText,
@@ -50,6 +52,7 @@ type RefreshPreparation =
       readonly causeCode:
         | "DOMAIN_COMPASS_CONFIG_MISSING"
         | "DOMAIN_COMPASS_CREDENTIALS_UNAVAILABLE"
+        | "DOMAIN_COMPASS_PORTAL_CHALLENGED"
         | "DOMAIN_COMPASS_SESSION_EXPIRED"
         | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
         | "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE";
@@ -134,28 +137,40 @@ async function prepareRefresh(
     credential.session,
     signal,
   );
-  if (probe.kind === "expired") {
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
-      message: `Refreshed Session for ${loaded.value.portalOrigin.value} was rejected by the Portal.`,
-      repairAction: refreshExpiredRepairText,
-    };
+  switch (probe.kind) {
+    case "challenged":
+      return {
+        ok: false,
+        causeCode: "DOMAIN_COMPASS_PORTAL_CHALLENGED",
+        message: `Portal ${loaded.value.portalOrigin.value} returned a Cloudflare anti-bot challenge.`,
+        repairAction: portalChallengeText,
+      };
+    case "expired":
+      return {
+        ok: false,
+        causeCode: "DOMAIN_COMPASS_SESSION_EXPIRED",
+        message: `Refreshed Session for ${loaded.value.portalOrigin.value} was rejected by the Portal.`,
+        repairAction: refreshExpiredRepairText,
+      };
+    case "unavailable":
+      return {
+        ok: false,
+        causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+        message: probe.reason,
+        repairAction: refreshUnavailableRepairText,
+      };
+    case "valid":
+      return {
+        ok: true,
+        origin: loaded.value.portalOrigin,
+        refreshMode: loaded.value.refreshMode,
+        session: credential.session,
+      };
+    default: {
+      const unhandled: never = probe;
+      return unhandled;
+    }
   }
-  if (probe.kind === "unavailable") {
-    return {
-      ok: false,
-      causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
-      message: probe.reason,
-      repairAction: refreshUnavailableRepairText,
-    };
-  }
-  return {
-    ok: true,
-    origin: loaded.value.portalOrigin,
-    refreshMode: loaded.value.refreshMode,
-    session: credential.session,
-  };
 }
 
 export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
@@ -229,6 +244,7 @@ export function buildSessionRefreshCommands(setup: SessionRefreshSetup) {
         },
         independentObservable: "compass.session.refresh:session-expired",
       }),
+      buildPortalChallengeRule(identity),
       station(portalRefusalMap, {
         commandIdentity: identity,
         causeCode: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",

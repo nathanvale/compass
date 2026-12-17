@@ -23,6 +23,9 @@ bun run check
 
 ## Configure your local Portal
 
+> [!NOTE]
+> Live Portal commands and `portal.json` apply to non-challenged Compass Education Portals. If your school Portal is protected by Cloudflare anti-bot mitigation (`cf-mitigated: challenge`), `compass` refuses live requests with `DOMAIN_COMPASS_PORTAL_CHALLENGED` rather than looping on valid cookies. See [ADR 0001](docs/adr/0001-mail-ingestion.md) for the Mail-primary and offline Capture direction.
+
 Create a private configuration directory outside this repository with mode `0700` and a `portal.json` file with mode `0600`. Use `$COMPASS_CONFIG_DIR` to point to a custom absolute folder, or use `$XDG_CONFIG_HOME/compass` (default `~/.config/compass`).
 
 ```sh

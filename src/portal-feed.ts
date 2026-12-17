@@ -46,6 +46,7 @@ type FeedReadOutcome =
       readonly items: readonly FeedItem[];
       readonly pagesFetched: number;
     }
+  | { readonly kind: "challenged" }
   | { readonly kind: "expired" }
   | { readonly kind: "truncated"; readonly pagesFetched: number }
   | { readonly kind: "unavailable"; readonly reason: string };
@@ -346,6 +347,7 @@ type PortalListOutcome =
       readonly items: readonly unknown[];
       readonly total: number | null;
     }
+  | { readonly kind: "challenged" }
   | { readonly kind: "expired" }
   | { readonly kind: "unavailable"; readonly reason: string };
 

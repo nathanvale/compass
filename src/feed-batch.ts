@@ -66,21 +66,32 @@ function mapFailureState(
   >,
   config: PortalConfig,
 ): { readonly cause: string; readonly reason: string } {
-  if (outcome.kind === "path-refused")
-    return { cause: "DOMAIN_COMPASS_PATH_REFUSED", reason: outcome.reason };
-  if (outcome.kind === "expired") {
-    return {
-      cause:
-        config.kind === "browser-cookie-only"
-          ? "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT"
-          : "DOMAIN_COMPASS_SESSION_EXPIRED",
-      reason: `Stored Session for ${config.portalOrigin.value} is expired.`,
-    };
+  switch (outcome.kind) {
+    case "path-refused":
+      return { cause: "DOMAIN_COMPASS_PATH_REFUSED", reason: outcome.reason };
+    case "challenged":
+      return {
+        cause: "DOMAIN_COMPASS_PORTAL_CHALLENGED",
+        reason: `Portal ${config.portalOrigin.value} returned a Cloudflare anti-bot challenge.`,
+      };
+    case "expired":
+      return {
+        cause:
+          config.kind === "browser-cookie-only"
+            ? "DOMAIN_COMPASS_SESSION_EXPIRED_IMPORT"
+            : "DOMAIN_COMPASS_SESSION_EXPIRED",
+        reason: `Stored Session for ${config.portalOrigin.value} is expired.`,
+      };
+    case "unavailable":
+      return {
+        cause: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
+        reason: outcome.reason,
+      };
+    default: {
+      const unhandled: never = outcome;
+      return unhandled;
+    }
   }
-  return {
-    cause: "TRANSIENT_COMPASS_PORTAL_UNAVAILABLE",
-    reason: outcome.reason,
-  };
 }
 
 export function checkFeedDownloadState(
