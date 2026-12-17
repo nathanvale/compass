@@ -24,7 +24,10 @@ import type {
 } from "./mail-attachment.ts";
 import { readCauseCode } from "./mail-attachment.ts";
 import type { ByteLimit } from "./mail-config.ts";
-import type { MailBatchExportItem } from "./mail-locator.ts";
+import type {
+  MailBatchExportItem,
+  ResolvedStubExportItem,
+} from "./mail-locator.ts";
 import {
   buildDeadLetterKey,
   buildMailAttachmentLocator,
@@ -34,7 +37,10 @@ import type { MailWindowItem, MailWindowPolicyResult } from "./mail-window.ts";
 
 type PreBlobAbort = {
   readonly kind: "pre-blob";
-  readonly causeCode: MailRefusalCode | "DOMAIN_COMPASS_STATE_UNAVAILABLE";
+  readonly causeCode:
+    | MailRefusalCode
+    | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
+    | "DOMAIN_COMPASS_WINDOW_TRUNCATED";
   readonly reason: string;
 };
 
@@ -85,7 +91,10 @@ async function recordWrittenBlobs(
 
 function buildAbort(
   writtenBlobPaths: readonly string[],
-  causeCode: MailRefusalCode | "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+  causeCode:
+    | MailRefusalCode
+    | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
+    | "DOMAIN_COMPASS_WINDOW_TRUNCATED",
   reason: string,
 ): ExportAbort {
   return writtenBlobPaths.length > 0
@@ -245,6 +254,7 @@ async function commitArchiveAndWriteBatch(options: {
   readonly archive: IngestionArchive;
   readonly classified: MailWindowPolicyResult;
   readonly portalStubs: readonly PortalStubArchiveInput[];
+  readonly resolvedStubs: readonly ResolvedStubExportItem[];
   readonly archivedItems: readonly MailArchiveItemInput[];
   readonly batchExportItems: readonly MailBatchExportItem[];
   readonly writtenBlobPaths: readonly string[];
@@ -258,6 +268,7 @@ async function commitArchiveAndWriteBatch(options: {
 }): Promise<void> {
   const batchCheck = buildMailExportBatch({
     items: options.batchExportItems,
+    resolvedStubs: options.resolvedStubs,
     window: options.window,
     subject: options.subject,
     maxItems: options.itemLimit,
@@ -269,7 +280,9 @@ async function commitArchiveAndWriteBatch(options: {
   if (!batchCheck.ok) {
     options.stateBox.abort = buildAbort(
       options.writtenBlobPaths,
-      "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      batchCheck.truncated
+        ? "DOMAIN_COMPASS_WINDOW_TRUNCATED"
+        : "DOMAIN_COMPASS_STATE_UNAVAILABLE",
       batchCheck.reason,
     );
     if (options.writtenBlobPaths.length > 0) {
@@ -357,6 +370,31 @@ export async function runMailExport(options: {
   readonly recordedAt: string;
   readonly stateBox: MailExportState;
 }): Promise<void> {
+  const resolvedStubsCheck = await options.archive.listResolvedStubsInWindow({
+    effectiveSinceMs: options.window.effectiveSince.epochMs,
+    untilMs: options.window.until.epochMs,
+  });
+  if (!resolvedStubsCheck.ok) {
+    options.stateBox.abort = {
+      kind: "pre-blob",
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      reason: resolvedStubsCheck.reason,
+    };
+    return;
+  }
+  const resolvedStubs = resolvedStubsCheck.value;
+  if (
+    options.classified.estimatedBatchCount + resolvedStubs.length >
+    options.itemLimit
+  ) {
+    options.stateBox.abort = {
+      kind: "pre-blob",
+      causeCode: "DOMAIN_COMPASS_WINDOW_TRUNCATED",
+      reason: `Mail export matched ${String(options.classified.estimatedBatchCount + resolvedStubs.length)} BatchV1 items including resolved Portal stubs, exceeding the limit of ${String(options.itemLimit)}.`,
+    };
+    return;
+  }
+
   const writtenBlobPaths: string[] = [];
   const archivedItems: MailArchiveItemInput[] = [];
   const batchExportItems: MailBatchExportItem[] = [];
@@ -418,6 +456,7 @@ export async function runMailExport(options: {
   await commitArchiveAndWriteBatch({
     ...options,
     portalStubs: committedPortalStubs,
+    resolvedStubs,
     archivedItems,
     batchExportItems,
     writtenBlobPaths,

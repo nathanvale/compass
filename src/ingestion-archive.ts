@@ -1,6 +1,34 @@
 import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
+import type {
+  StageCaptureInput,
+  StageCaptureResult,
+} from "./ingestion-archive-capture.ts";
+import { stageArchiveCapture } from "./ingestion-archive-capture.ts";
+import type {
+  BatchWriteCheck,
+  MailArchiveAttachmentInput,
+  MailArchiveItemInput,
+} from "./ingestion-archive-mail.ts";
+import {
+  parseAttachmentSnapshot,
+  checkAttachmentBlobs,
+  writeMailSnapshots,
+} from "./ingestion-archive-mail.ts";
+import type {
+  DeadLetterArchiveInput,
+  DeadLetterEntry,
+  PortalStubArchiveInput,
+  PortalStubEntry,
+} from "./ingestion-archive-records.ts";
+import {
+  maxArchiveJsonBytes,
+  readDeadLetters,
+  readPortalStubs,
+  writeDeadLetters,
+  writePortalStubs,
+} from "./ingestion-archive-records.ts";
 import {
   buildArchiveFolder,
   checkArchiveFolderPath,
@@ -9,56 +37,30 @@ import {
   readArchiveFingerprint,
   readArchiveJson,
   storeArchivePayload,
-  writeArchiveJson,
 } from "./ingestion-archive-store.ts";
-import type {
-  DeadLetterArchiveInput,
-  DeadLetterEntry,
-  MailAttachmentSnapshotRecord,
-  MailItemSnapshotRecord,
-  PortalStubArchiveInput,
-} from "./ingestion-archive-records.ts";
+import type { CaptureSnapshotRecord } from "./ingestion-archive-window.ts";
 import {
-  maxArchiveJsonBytes,
-  parseAttachmentSnapshot,
-  readDeadLetters,
-  readPortalStubs,
-  writeDeadLetters,
-  writePortalStubs,
-} from "./ingestion-archive-records.ts";
+  listArchiveStubs,
+  listArchiveCapturedItems,
+  listArchiveResolvedStubs,
+} from "./ingestion-archive-window.ts";
 import type {
   ByteLimit,
   ContentFingerprint,
   MailAttachmentKey,
   MailMessageId,
 } from "./mail-config.ts";
-import {
-  buildMailAttachmentSnapshotId,
-  buildMailSnapshotId,
-} from "./mail-locator.ts";
-import { redactedMailText } from "./mail-policy.ts";
+import type { ResolvedStubExportItem } from "./mail-locator.ts";
+import { buildMailAttachmentSnapshotId } from "./mail-locator.ts";
 import type { RuleCheck } from "./rules.ts";
 
-export type { DeadLetterArchiveInput, DeadLetterEntry, PortalStubArchiveInput };
-
-export type MailArchiveAttachmentInput = {
-  readonly key: MailAttachmentKey;
-  readonly locator: string;
-  readonly name: string;
-  readonly contentType: string;
-  readonly sizeBytes: number;
-  readonly fingerprint: ContentFingerprint;
-};
-
-export type MailArchiveItemInput = {
-  readonly mailMessageId: MailMessageId;
-  readonly locator: string;
-  readonly occurred: string;
-  readonly from: string;
-  readonly subject: string;
-  readonly bodyText: string;
-  readonly schoolId: string | null;
-  readonly attachments: readonly MailArchiveAttachmentInput[];
+export type {
+  DeadLetterArchiveInput,
+  DeadLetterEntry,
+  MailArchiveAttachmentInput,
+  MailArchiveItemInput,
+  PortalStubArchiveInput,
+  PortalStubEntry,
 };
 
 type ArchivedAttachmentClaim =
@@ -85,10 +87,6 @@ export type StoreMailBatchOutcome = {
   readonly deadLetterCount: number;
   readonly newDeadLetterCount: number;
 };
-
-type BatchWriteCheck<Value> =
-  | { readonly ok: true; readonly value: Value }
-  | { readonly ok: false; readonly reason: string; readonly wroteAny: boolean };
 
 type StoreMailBatchResult = BatchWriteCheck<StoreMailBatchOutcome>;
 
@@ -128,6 +126,20 @@ export type IngestionArchive = {
   readonly listDeadLetters: () => Promise<
     RuleCheck<readonly DeadLetterEntry[]>
   >;
+  readonly listStubs: (options: {
+    readonly filter: "open-only" | "all";
+  }) => Promise<RuleCheck<readonly PortalStubEntry[]>>;
+  readonly stageCapture: (
+    input: StageCaptureInput,
+  ) => Promise<StageCaptureResult>;
+  readonly listResolvedStubsInWindow: (window: {
+    readonly effectiveSinceMs: number;
+    readonly untilMs: number;
+  }) => Promise<RuleCheck<readonly ResolvedStubExportItem[]>>;
+  readonly listCapturedItemsInWindow: (window: {
+    readonly effectiveSinceMs: number;
+    readonly untilMs: number;
+  }) => Promise<RuleCheck<readonly CaptureSnapshotRecord[]>>;
 };
 
 const archiveFolders: readonly (readonly string[])[] = [
@@ -135,167 +147,6 @@ const archiveFolders: readonly (readonly string[])[] = [
   ["snapshots", "mail-attachment"],
   ["blobs", "sha256"],
 ];
-
-async function checkBlobPresent(
-  blobsDir: string,
-  fingerprint: ContentFingerprint,
-): Promise<RuleCheck<true>> {
-  const blobState = await checkArchivePathState(
-    join(blobsDir, fingerprint.value),
-  );
-  if (blobState.kind === "file") return { ok: true, value: true };
-  return {
-    ok: false,
-    reason:
-      blobState.kind === "error"
-        ? blobState.reason
-        : `Cannot write attachment snapshot before WORM CAS blob ${fingerprint.value} exists.`,
-  };
-}
-
-async function validateAttachmentBlobs(
-  outDir: string,
-  mailItems: readonly MailArchiveItemInput[],
-): Promise<RuleCheck<string | null>> {
-  const attachments = mailItems.flatMap((item) =>
-    item.attachments.map((attachment) => ({ item, attachment })),
-  );
-  for (const { item, attachment } of attachments) {
-    if (
-      !Number.isSafeInteger(attachment.sizeBytes) ||
-      attachment.sizeBytes < 0
-    ) {
-      return {
-        ok: false,
-        reason: `Attachment "${attachment.name}" on ${item.mailMessageId.value} has invalid sizeBytes (${String(attachment.sizeBytes)}).`,
-      };
-    }
-  }
-  if (attachments.length === 0) return { ok: true, value: null };
-  const blobsDirCheck = await checkArchiveFolderPath(outDir, [
-    "blobs",
-    "sha256",
-  ]);
-  if (blobsDirCheck.kind !== "ok") {
-    return {
-      ok: false,
-      reason:
-        blobsDirCheck.kind === "error"
-          ? blobsDirCheck.reason
-          : "Cannot write attachment snapshot before WORM CAS blob directory exists.",
-    };
-  }
-  for (const { attachment } of attachments) {
-    const present = await checkBlobPresent(
-      blobsDirCheck.path,
-      attachment.fingerprint,
-    );
-    if (!present.ok) return present;
-  }
-  return { ok: true, value: blobsDirCheck.path };
-}
-
-async function writeAttachmentSnapshots(options: {
-  readonly outDir: string;
-  readonly item: MailArchiveItemInput;
-  readonly blobsDir: string | null;
-}): Promise<BatchWriteCheck<readonly string[]>> {
-  if (options.item.attachments.length === 0) return { ok: true, value: [] };
-  if (options.blobsDir === null) {
-    return {
-      ok: false,
-      reason:
-        "Cannot write attachment snapshot before WORM CAS blob directory exists.",
-      wroteAny: false,
-    };
-  }
-  const paths: string[] = [];
-  for (const attachment of options.item.attachments) {
-    const present = await checkBlobPresent(
-      options.blobsDir,
-      attachment.fingerprint,
-    );
-    if (!present.ok) {
-      return { ok: false, reason: present.reason, wroteAny: paths.length > 0 };
-    }
-    const snapshot: MailAttachmentSnapshotRecord = {
-      version: 1,
-      kind: "mail-attachment",
-      locator: attachment.locator,
-      parentLocator: options.item.locator,
-      mailMessageId: options.item.mailMessageId.value,
-      attachmentKey: attachment.key,
-      name: redactedMailText(attachment.name),
-      contentType: attachment.contentType,
-      sizeBytes: attachment.sizeBytes,
-      fingerprint: attachment.fingerprint.value,
-      occurred: options.item.occurred,
-    };
-    const written = await writeArchiveJson({
-      outDir: options.outDir,
-      relativeSegments: ["snapshots", "mail-attachment"],
-      fileName: `${buildMailAttachmentSnapshotId(options.item.mailMessageId, attachment.key)}.json`,
-      payload: snapshot,
-    });
-    if (!written.ok) {
-      return { ok: false, reason: written.reason, wroteAny: paths.length > 0 };
-    }
-    paths.push(written.value);
-  }
-  return { ok: true, value: paths };
-}
-
-async function writeAllMailSnapshots(options: {
-  readonly outDir: string;
-  readonly mailItems: readonly MailArchiveItemInput[];
-  readonly blobsDir: string | null;
-}): Promise<
-  BatchWriteCheck<{
-    readonly mailSnapshotPaths: readonly string[];
-    readonly attachmentSnapshotPaths: readonly string[];
-  }>
-> {
-  const mailSnapshotPaths: string[] = [];
-  const attachmentSnapshotPaths: string[] = [];
-  for (const item of options.mailItems) {
-    const mailSnapshot: MailItemSnapshotRecord = {
-      version: 1,
-      kind: "mail-item",
-      locator: item.locator,
-      mailMessageId: item.mailMessageId.value,
-      occurred: item.occurred,
-      from: redactedMailText(item.from),
-      subject: redactedMailText(item.subject),
-      bodyText: redactedMailText(item.bodyText),
-      schoolId: item.schoolId,
-    };
-    const mailWritten = await writeArchiveJson({
-      outDir: options.outDir,
-      relativeSegments: ["snapshots", "mail"],
-      fileName: `${buildMailSnapshotId(item.mailMessageId)}.json`,
-      payload: mailSnapshot,
-    });
-    if (!mailWritten.ok) {
-      return {
-        ok: false,
-        reason: mailWritten.reason,
-        wroteAny:
-          mailSnapshotPaths.length > 0 || attachmentSnapshotPaths.length > 0,
-      };
-    }
-    mailSnapshotPaths.push(mailWritten.value);
-    const attWritten = await writeAttachmentSnapshots({
-      outDir: options.outDir,
-      item,
-      blobsDir: options.blobsDir,
-    });
-    if (!attWritten.ok) {
-      return { ok: false, reason: attWritten.reason, wroteAny: true };
-    }
-    attachmentSnapshotPaths.push(...attWritten.value);
-  }
-  return { ok: true, value: { mailSnapshotPaths, attachmentSnapshotPaths } };
-}
 
 export function buildIngestionArchive(options: {
   readonly outDir: string;
@@ -436,13 +287,13 @@ export function buildIngestionArchive(options: {
       if (!existingDeadLetters.ok) {
         return failBeforeWrite(existingDeadLetters.reason);
       }
-      const attachmentsReady = await validateAttachmentBlobs(
+      const attachmentsReady = await checkAttachmentBlobs(
         outDir,
         input.mailItems,
       );
       if (!attachmentsReady.ok) return failBeforeWrite(attachmentsReady.reason);
 
-      const snapshots = await writeAllMailSnapshots({
+      const snapshots = await writeMailSnapshots({
         outDir,
         mailItems: input.mailItems,
         blobsDir: attachmentsReady.value,
@@ -493,5 +344,11 @@ export function buildIngestionArchive(options: {
     },
 
     listDeadLetters: async () => readDeadLetters(deadLetterPath),
+    listStubs: async (filterOptions) => listArchiveStubs(outDir, filterOptions),
+    stageCapture: async (input) => stageArchiveCapture(outDir, input),
+    listResolvedStubsInWindow: async (window) =>
+      listArchiveResolvedStubs(outDir, window),
+    listCapturedItemsInWindow: async (window) =>
+      listArchiveCapturedItems(outDir, window),
   };
 }

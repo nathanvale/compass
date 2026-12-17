@@ -8,6 +8,7 @@ import { buildAlertCommands } from "./alert-commands.ts";
 import type { AttachmentAdapter } from "./attachment-adapter.ts";
 import { attachmentAdapter } from "./attachment-adapter.ts";
 import { buildAttachmentCommands } from "./attachment-commands.ts";
+import { buildCaptureCommands } from "./capture-commands.ts";
 import { buildFeedCommands } from "./feed-commands.ts";
 import { buildFeedDownloadCommand } from "./feed-download.ts";
 import { buildFeedExportCommand } from "./feed-export-command.ts";
@@ -183,11 +184,22 @@ export function buildCli(options: CliSetup) {
       ? {}
       : { maxBatchItems: options.maxBatchItems }),
   });
+  const [captureStubs, captureAdd, captureExport] = buildCaptureCommands({
+    stateFolder: options.stateFolder,
+    clock: options.clock ?? (() => Date.now()),
+    state,
+    ...(options.maxBatchItems === undefined
+      ? {}
+      : { maxBatchItems: options.maxBatchItems }),
+  });
   const allCommands = [
     status,
     mailStatus,
     mailExport,
     mailDeadLetter,
+    captureStubs,
+    captureAdd,
+    captureExport,
     sessionStatus,
     sessionImport,
     sessionRefresh,

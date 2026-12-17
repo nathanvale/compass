@@ -17,6 +17,11 @@ import type { RuleCheck } from "./rules.ts";
 
 const noFollowFlag =
   typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+const createExclusiveFlags =
+  fsConstants.O_CREAT |
+  fsConstants.O_EXCL |
+  fsConstants.O_WRONLY |
+  noFollowFlag;
 const ignorableDirSyncCodes = new Set(["EINVAL", "EBADF", "EISDIR"]);
 
 type OpenHandle = Awaited<ReturnType<typeof open>>;
@@ -33,25 +38,13 @@ function succeed<T>(value: T): RuleCheck<T> {
   return { ok: true, value };
 }
 
-export function limitArchiveText(input: string, maxCodeUnits: number): string {
-  if (input.length <= maxCodeUnits) return input;
-  let result = "";
-  for (const character of input) {
-    if (result.length + character.length > maxCodeUnits) break;
-    result += character;
-  }
-  return result;
-}
-
 async function syncDirectory(dirPath: string): Promise<void> {
   let handle: OpenHandle | null = null;
   try {
     handle = await open(dirPath, fsConstants.O_RDONLY | noFollowFlag);
     await handle.sync();
   } catch (error) {
-    if (ignorableDirSyncCodes.has(readCauseCode(error))) {
-      return;
-    }
+    if (ignorableDirSyncCodes.has(readCauseCode(error))) return;
     throw error;
   } finally {
     await closeQuietly(handle);
@@ -137,33 +130,23 @@ export async function checkArchiveFolderPath(
   | { readonly kind: "missing" }
   | { readonly kind: "error"; readonly reason: string }
 > {
+  const rootCheck = await inspectFolderEntry(outDir);
+  if (!rootCheck.ok) return { kind: "error", reason: rootCheck.reason };
+  if (rootCheck.value === "missing") return { kind: "missing" };
   try {
-    const rootStat = await lstat(outDir);
-    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
-      return {
-        kind: "error",
-        reason: `Archive directory ${outDir} must be a real directory, not a symlink.`,
-      };
-    }
     let current = await realpath(outDir);
     for (const segment of relativeSegments) {
       const nextPath = join(current, segment);
-      const stat = await lstat(nextPath);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
-        return {
-          kind: "error",
-          reason: `Archive directory ${nextPath} must be a real directory, not a symlink.`,
-        };
-      }
+      const nextCheck = await inspectFolderEntry(nextPath);
+      if (!nextCheck.ok) return { kind: "error", reason: nextCheck.reason };
+      if (nextCheck.value === "missing") return { kind: "missing" };
       current = nextPath;
     }
     return { kind: "ok", path: current };
   } catch (error) {
-    const code = readCauseCode(error);
-    if (code === "ENOENT") return { kind: "missing" };
     return {
       kind: "error",
-      reason: `Could not inspect archive directory ${outDir} (${code}).`,
+      reason: `Could not inspect archive directory ${outDir} (${readCauseCode(error)}).`,
     };
   }
 }
@@ -274,14 +257,7 @@ export async function writeArchiveJson(options: {
   );
   let handle: OpenHandle | null = null;
   try {
-    handle = await open(
-      tempPath,
-      fsConstants.O_CREAT |
-        fsConstants.O_EXCL |
-        fsConstants.O_WRONLY |
-        noFollowFlag,
-      0o600,
-    );
+    handle = await open(tempPath, createExclusiveFlags, 0o600);
     await handle.writeFile(serialized, "utf8");
     await handle.chmod(0o600);
     await handle.sync();
@@ -345,12 +321,36 @@ export async function readArchiveFingerprint(
   }
 }
 
+async function writeAllBytes(
+  targetHandle: OpenHandle,
+  buffer: Buffer,
+  bytesRead: number,
+  blobPath: string,
+): Promise<RuleCheck<true>> {
+  let offset = 0;
+  while (offset < bytesRead) {
+    const { bytesWritten } = await targetHandle.write(
+      buffer,
+      offset,
+      bytesRead - offset,
+    );
+    if (bytesWritten <= 0)
+      return fail(`Short write while staging WORM CAS blob ${blobPath}.`);
+    offset += bytesWritten;
+  }
+  return succeed(true);
+}
+
 async function copyHandleBytes(
   sourceHandle: OpenHandle,
   targetHandle: OpenHandle,
   blobPath: string,
+  expectedBytes: number,
+  fingerprint: ContentFingerprint,
 ): Promise<RuleCheck<true>> {
   const buffer = Buffer.alloc(64 * 1024);
+  const hash = createHash("sha256");
+  let totalBytes = 0;
   while (true) {
     const { bytesRead } = await sourceHandle.read(
       buffer,
@@ -358,20 +358,26 @@ async function copyHandleBytes(
       buffer.length,
       null,
     );
-    if (bytesRead === 0) return succeed(true);
-    let offset = 0;
-    while (offset < bytesRead) {
-      const { bytesWritten } = await targetHandle.write(
-        buffer,
-        offset,
-        bytesRead - offset,
+    if (bytesRead === 0) break;
+    totalBytes += bytesRead;
+    if (totalBytes > expectedBytes) {
+      return fail(
+        `Staged payload exceeded ${String(expectedBytes)} bytes for ${blobPath}.`,
       );
-      if (bytesWritten <= 0) {
-        return fail(`Short write while staging WORM CAS blob ${blobPath}.`);
-      }
-      offset += bytesWritten;
     }
+    hash.update(buffer.subarray(0, bytesRead));
+    const written = await writeAllBytes(
+      targetHandle,
+      buffer,
+      bytesRead,
+      blobPath,
+    );
+    if (!written.ok) return written;
   }
+  return totalBytes === expectedBytes &&
+    hash.digest("hex") === fingerprint.value
+    ? succeed(true)
+    : fail(`Staged payload changed before commit of ${blobPath}.`);
 }
 
 export async function checkArchivePayload(
@@ -456,19 +462,18 @@ export async function storeArchivePayload(options: {
   let sourceHandle: OpenHandle | null = null;
   let targetHandle: OpenHandle | null = null;
   try {
-    targetHandle = await open(
-      tempPath,
-      fsConstants.O_CREAT |
-        fsConstants.O_EXCL |
-        fsConstants.O_WRONLY |
-        noFollowFlag,
-      0o600,
-    );
+    targetHandle = await open(tempPath, createExclusiveFlags, 0o600);
     sourceHandle = await open(
       options.stagingPath,
       fsConstants.O_RDONLY | noFollowFlag,
     );
-    const copied = await copyHandleBytes(sourceHandle, targetHandle, blobPath);
+    const copied = await copyHandleBytes(
+      sourceHandle,
+      targetHandle,
+      blobPath,
+      options.expectedBytes,
+      options.fingerprint,
+    );
     if (!copied.ok) return copied;
     await targetHandle.chmod(0o600);
     await targetHandle.sync();

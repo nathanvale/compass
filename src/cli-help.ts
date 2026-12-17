@@ -7,6 +7,7 @@ import type {
 export type CliHelpGroup =
   | "Session"
   | "Mail"
+  | "Capture"
   | "Feed"
   | "Alerts"
   | "Attachments"
@@ -42,6 +43,19 @@ const curatedCommandSpecs: readonly CuratedCommandSpec[] = [
     route: ["mail", "status"],
     invocation: "mail status",
     summary: "Check local Mail config and read-only Mail source readiness.",
+  },
+  {
+    route: ["mail", "export"],
+    invocation:
+      "mail export --since <iso> --until <iso> --record <id> --out-dir <dir> --batch-out <path>",
+    summary:
+      "Export Mail items, Mail attachments, and resolved Portal stubs to BatchV1.",
+  },
+  {
+    route: ["capture", "stubs"],
+    invocation: "capture stubs --out-dir <dir>",
+    summary:
+      "List open Portal stubs in the local Ingestion archive awaiting Capture.",
   },
   {
     route: ["session", "status"],

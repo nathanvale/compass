@@ -6,11 +6,18 @@ import type {
 } from "agent-wiki-core/ingestion";
 import { opaqueCode } from "agent-wiki-core/ingestion";
 import type { ExportSubject, ExportWindow, StoreEpoch } from "./feed-export.ts";
-import { buildCompassBatch } from "./feed-export.ts";
-import type { MailAttachmentKey, MailMessageId } from "./mail-config.ts";
+import { buildCompassBatch, buildFeedLocator } from "./feed-export.ts";
+import type {
+  ContentFingerprint,
+  MailAttachmentKey,
+  MailMessageId,
+} from "./mail-config.ts";
+import type { FeedItemId } from "./rules.ts";
 
 const mailLocatorPrefix = "compass:mail/v1";
 const mailAttachmentLocatorPrefix = "compass:mail/attachment/v1";
+const captureLocatorPrefix = "compass-capture:item/v1";
+const feedLocatorPrefix = "compass:feed/v1.";
 const mailDomainSeparator = "compass:mail:v1\0";
 const mailAttachmentDomainSeparator = "compass:mail/attachment:v1\0";
 
@@ -20,6 +27,24 @@ export type MailBatchExportItem = {
   readonly mailMessageId: MailMessageId;
   readonly occurred: string;
   readonly attachmentKeys: readonly MailAttachmentKey[];
+};
+
+export type ResolvedStubExportItem =
+  | {
+      readonly kind: "news-stub";
+      readonly feedItemId: FeedItemId;
+      readonly occurred: string;
+    }
+  | {
+      readonly kind: "portal-download";
+      readonly mailMessageId: MailMessageId;
+      readonly downloadUuid: string;
+      readonly occurred: string;
+    };
+
+type CaptureBatchExportItem = {
+  readonly fingerprint: ContentFingerprint;
+  readonly occurred: string;
 };
 
 function formatQualifiedPartKey(key: MailAttachmentKey): string {
@@ -81,6 +106,16 @@ export function buildMailAttachmentLocator(
   return `${mailAttachmentLocatorPrefix}.${code}`;
 }
 
+export function buildCaptureLocator(fingerprint: ContentFingerprint): string {
+  const code = buildOpaqueHash(Buffer.from(fingerprint.value, "hex"));
+  return `${captureLocatorPrefix}.${code}`;
+}
+
+function buildCaptureItemId(fingerprint: ContentFingerprint): string {
+  const code = buildOpaqueHash(Buffer.from(fingerprint.value, "hex"));
+  return `capture-${code}`;
+}
+
 function buildMailBatchItemId(mailMessageId: MailMessageId): string {
   const code = buildOpaqueHash(
     digestMailIdentity(`${mailDomainSeparator}${mailMessageId.value}`),
@@ -136,27 +171,111 @@ function appendMailBatchItem(
   }
 }
 
-export function buildMailExportBatch(input: {
-  readonly items: readonly MailBatchExportItem[];
+function appendResolvedStubItem(
+  stub: ResolvedStubExportItem,
+  subjectFields: { readonly record: string } | { readonly party: string },
+  seenIds: Set<string>,
+  batchItems: IngestedItemV1[],
+): void {
+  if (stub.kind === "news-stub") {
+    const feedLocator = buildFeedLocator(stub.feedItemId);
+    const opaquePart = feedLocator.slice(feedLocatorPrefix.length);
+    const entryId = `feed-${opaquePart}`;
+    if (seenIds.has(entryId)) return;
+    seenIds.add(entryId);
+    batchItems.push({
+      id: entryId,
+      kind: "feed-item",
+      channel: "mail",
+      ...subjectFields,
+      locator: feedLocator,
+      occurred: stub.occurred,
+    });
+    return;
+  }
+  const key: MailAttachmentKey = {
+    kind: "portal-download",
+    downloadUuid: stub.downloadUuid.toLowerCase(),
+  };
+  const attachmentItemId = buildMailAttachmentBatchItemId(
+    stub.mailMessageId,
+    key,
+  );
+  if (seenIds.has(attachmentItemId)) return;
+  seenIds.add(attachmentItemId);
+  batchItems.push({
+    id: attachmentItemId,
+    kind: "mail-attachment",
+    channel: "mail",
+    ...subjectFields,
+    locator: buildMailAttachmentLocator(stub.mailMessageId, key),
+    occurred: stub.occurred,
+  });
+}
+
+function buildBatchSubjectFields(
+  subject: ExportSubject,
+): { readonly record: string } | { readonly party: string } {
+  return subject.kind === "record"
+    ? { record: subject.record }
+    : { party: subject.party };
+}
+
+function finalizeExportBatch(
+  source: "compass" | "compass-capture",
+  items: readonly IngestedItemV1[],
+  input: ExportBatchBaseInput,
+): ExportBatchResult {
+  const checked = buildCompassBatch({
+    source,
+    items,
+    window: input.window,
+    subject: input.subject,
+    ...(input.storeEpoch === undefined ? {} : { storeEpoch: input.storeEpoch }),
+    ...(input.declarations === undefined
+      ? {}
+      : { declarations: input.declarations }),
+  });
+  if (!checked.ok) {
+    return { ok: false, truncated: false, reason: checked.reason };
+  }
+  return { ok: true, value: checked.value };
+}
+
+type ExportBatchBaseInput = {
   readonly window: ExportWindow;
   readonly subject: ExportSubject;
   readonly storeEpoch?: StoreEpoch;
   readonly maxItems?: number;
   readonly declarations?: IngestionDeclarations;
-}):
+};
+
+type ExportBatchResult =
   | { readonly ok: true; readonly value: BatchV1 }
   | {
       readonly ok: false;
       readonly truncated: boolean;
       readonly reason: string;
-    } {
-  const limit = input.maxItems ?? maxMailBatchItems;
-  const subjectFields =
-    input.subject.kind === "record"
-      ? { record: input.subject.record }
-      : { party: input.subject.party };
+    };
+
+function createBatchAccumulator(input: ExportBatchBaseInput) {
   const batchItems: IngestedItemV1[] = [];
-  const seenIds = new Set<string>();
+  return {
+    limit: input.maxItems ?? maxMailBatchItems,
+    subjectFields: buildBatchSubjectFields(input.subject),
+    batchItems,
+    seenIds: new Set<string>(),
+  };
+}
+
+export function buildMailExportBatch(
+  input: ExportBatchBaseInput & {
+    readonly items: readonly MailBatchExportItem[];
+    readonly resolvedStubs?: readonly ResolvedStubExportItem[];
+  },
+): ExportBatchResult {
+  const { limit, subjectFields, batchItems, seenIds } =
+    createBatchAccumulator(input);
 
   for (const item of input.items) {
     appendMailBatchItem(item, subjectFields, seenIds, batchItems);
@@ -169,19 +288,50 @@ export function buildMailExportBatch(input: {
     }
   }
 
-  const checked = buildCompassBatch({
-    items: batchItems,
-    window: input.window,
-    subject: input.subject,
-    ...(input.storeEpoch === undefined ? {} : { storeEpoch: input.storeEpoch }),
-    ...(input.declarations === undefined
-      ? {}
-      : { declarations: input.declarations }),
-  });
-  if (!checked.ok) {
-    return { ok: false, truncated: false, reason: checked.reason };
+  for (const stub of input.resolvedStubs ?? []) {
+    appendResolvedStubItem(stub, subjectFields, seenIds, batchItems);
+    if (batchItems.length > limit) {
+      return {
+        ok: false,
+        truncated: true,
+        reason: `Mail export exceeded the maximum BatchV1 item limit (${String(limit)} items).`,
+      };
+    }
   }
-  return { ok: true, value: checked.value };
+
+  return finalizeExportBatch("compass", batchItems, input);
+}
+
+export function buildCaptureExportBatch(
+  input: ExportBatchBaseInput & {
+    readonly items: readonly CaptureBatchExportItem[];
+  },
+): ExportBatchResult {
+  const { limit, subjectFields, batchItems, seenIds } =
+    createBatchAccumulator(input);
+
+  for (const item of input.items) {
+    const itemId = buildCaptureItemId(item.fingerprint);
+    if (seenIds.has(itemId)) continue;
+    seenIds.add(itemId);
+    batchItems.push({
+      id: itemId,
+      kind: "captured-item",
+      channel: "capture",
+      ...subjectFields,
+      locator: buildCaptureLocator(item.fingerprint),
+      occurred: item.occurred,
+    });
+    if (batchItems.length > limit) {
+      return {
+        ok: false,
+        truncated: true,
+        reason: `Capture export exceeded the maximum BatchV1 item limit (${String(limit)} items).`,
+      };
+    }
+  }
+
+  return finalizeExportBatch("compass-capture", batchItems, input);
 }
 
 export function buildDeadLetterKey(

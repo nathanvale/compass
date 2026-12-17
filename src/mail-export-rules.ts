@@ -2,12 +2,12 @@ import type { commonCauses } from "agent-cli-kernel";
 import { station } from "agent-cli-kernel";
 import type { MailRefusalCode } from "./mail-attachment.ts";
 import {
+  buildArchiveStateRules,
   formatPortalRefusalText,
   noActionRecord,
   portalActionStep,
   portalRefusalMap,
   portalRefusalRecord,
-  portalRefusalText,
   portalRuleWords,
 } from "./portal-refusal.ts";
 
@@ -50,10 +50,18 @@ export const mailExportRepairs = {
 } as const;
 
 export function mailExportRefusalResponse(
-  causeCode: MailRefusalCode | "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+  causeCode:
+    | MailRefusalCode
+    | "DOMAIN_COMPASS_STATE_UNAVAILABLE"
+    | "DOMAIN_COMPASS_WINDOW_TRUNCATED",
   reason: string,
 ) {
   switch (causeCode) {
+    case "DOMAIN_COMPASS_WINDOW_TRUNCATED":
+      return {
+        causeCode,
+        record: portalRefusalRecord(reason, mailExportRepairs.windowTruncated),
+      };
     case "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE":
       return {
         causeCode,
@@ -198,54 +206,14 @@ export function buildMailExportRules() {
       unreachableRationale: null,
       independentObservable: `${identity}:transient-unavailable`,
     }),
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: "DOMAIN_COMPASS_HELD",
-      trigger:
-        "Another operation on this Ingestion archive is already running.",
-      repairAction: mailExportRepairs.held,
-      guidance: {
-        handoff: {
-          owner: "human",
-          reason: "Another operation on this Ingestion archive is running.",
-          inspect: [portalActionStep],
-        },
-      },
-      independentObservable: `${identity}:held`,
-    }),
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: "DOMAIN_COMPASS_UNRESOLVED",
-      trigger: "An earlier operation on this Ingestion archive did not finish.",
-      repairAction: portalRefusalText,
-      guidance: {
-        handoff: {
-          owner: "human",
-          reason:
-            "An earlier operation on this Ingestion archive did not finish.",
-          inspect: [portalActionStep],
-        },
-      },
-      independentObservable: `${identity}:unresolved`,
-    }),
-    station(portalRefusalMap, {
-      ...portalRuleWords,
-      commandIdentity: identity,
-      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-      trigger:
+    ...buildArchiveStateRules({
+      identity,
+      heldRepair: mailExportRepairs.held,
+      stateUnavailableTrigger:
         "The local state journal or Ingestion archive failed before any blob write.",
-      repairAction: mailExportRepairs.stateUnavailable,
-      guidance: {
-        handoff: {
-          owner: "human",
-          reason:
-            "The local state journal or Ingestion archive failed before any blob write.",
-          inspect: [portalActionStep],
-        },
-      },
-      independentObservable: `${identity}:state-unavailable`,
+      stateUnavailableReason:
+        "The local state journal or Ingestion archive failed before any blob write.",
+      stateUnavailableRepair: mailExportRepairs.stateUnavailable,
     }),
     station(portalRefusalMap, {
       ...portalRuleWords,

@@ -44,6 +44,8 @@ export const portalRefusalMap = {
   DOMAIN_COMPASS_WINDOW_INVALID: nextRefusalRow,
   DOMAIN_COMPASS_WINDOW_TRUNCATED: nextRefusalRow,
   DOMAIN_COMPASS_PATH_REFUSED: nextRefusalRow,
+  DOMAIN_COMPASS_CAPTURE_REFUSED: nextRefusalRow,
+  DOMAIN_COMPASS_CAPTURE_CONFLICT: handoffRefusalRow,
   DOMAIN_COMPASS_HELD: handoffRefusalRow,
   DOMAIN_COMPASS_UNRESOLVED: handoffRefusalRow,
   DOMAIN_COMPASS_STATE_UNAVAILABLE: handoffRefusalRow,
@@ -405,6 +407,65 @@ export function portalStateRequest(
     facts: { portalOrigin, outputTarget, ...facts },
     supersedeUnresolved: true,
   } as const;
+}
+
+export function buildArchiveStateRules<const Identity extends string>(options: {
+  readonly identity: Identity;
+  readonly heldRepair: string;
+  readonly stateUnavailableTrigger: string;
+  readonly stateUnavailableReason: string;
+  readonly stateUnavailableRepair: string;
+}) {
+  const { identity } = options;
+  return [
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_HELD",
+      trigger:
+        "Another operation on this Ingestion archive is already running.",
+      repairAction: options.heldRepair,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason: "Another operation on this Ingestion archive is running.",
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:held`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_UNRESOLVED",
+      trigger: "An earlier operation on this Ingestion archive did not finish.",
+      repairAction: portalRefusalText,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason:
+            "An earlier operation on this Ingestion archive did not finish.",
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:unresolved`,
+    }),
+    station(portalRefusalMap, {
+      ...portalRuleWords,
+      commandIdentity: identity,
+      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+      trigger: options.stateUnavailableTrigger,
+      repairAction: options.stateUnavailableRepair,
+      guidance: {
+        handoff: {
+          owner: "human",
+          reason: options.stateUnavailableReason,
+          inspect: [portalActionStep],
+        },
+      },
+      independentObservable: `${identity}:state-unavailable`,
+    }),
+  ] as const;
 }
 
 export function portalStateRefusal(

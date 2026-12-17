@@ -1,0 +1,228 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { IsoTimestamp } from "./feed-export.ts";
+import type { PortalStubEntry } from "./ingestion-archive-records.ts";
+import {
+  maxArchiveJsonBytes,
+  readPortalStubs,
+} from "./ingestion-archive-records.ts";
+import {
+  checkArchiveFolderPath,
+  readArchiveJson,
+} from "./ingestion-archive-store.ts";
+import { readCauseCode } from "./mail-attachment.ts";
+import { ContentFingerprint, MailMessageId } from "./mail-config.ts";
+import type { ResolvedStubExportItem } from "./mail-locator.ts";
+import { buildCaptureLocator } from "./mail-locator.ts";
+import type { RuleCheck } from "./rules.ts";
+import { FeedItemId, readRuleRecord } from "./rules.ts";
+
+export type CaptureSnapshotRecord = {
+  readonly version: 1;
+  readonly kind: "captured-item";
+  readonly locator: string;
+  readonly title: string;
+  readonly occurred: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  readonly fingerprint: string;
+  readonly recordedAt: string;
+};
+
+export function parseCaptureSnapshot(
+  raw: unknown,
+  snapshotPath: string,
+): RuleCheck<CaptureSnapshotRecord> {
+  const version = readRuleRecord(raw, "version");
+  const kind = readRuleRecord(raw, "kind");
+  const locator = readRuleRecord(raw, "locator");
+  const title = readRuleRecord(raw, "title");
+  const occurred = readRuleRecord(raw, "occurred");
+  const contentType = readRuleRecord(raw, "contentType");
+  const sizeBytes = readRuleRecord(raw, "sizeBytes");
+  const fingerprint = ContentFingerprint.parse(
+    readRuleRecord(raw, "fingerprint"),
+  );
+  const occurredCheck = IsoTimestamp.parse(occurred);
+  const recordedAt = readRuleRecord(raw, "recordedAt");
+  if (
+    version !== 1 ||
+    kind !== "captured-item" ||
+    typeof locator !== "string" ||
+    typeof title !== "string" ||
+    !occurredCheck.ok ||
+    typeof contentType !== "string" ||
+    typeof sizeBytes !== "number" ||
+    !Number.isSafeInteger(sizeBytes) ||
+    sizeBytes <= 0 ||
+    !fingerprint.ok ||
+    typeof recordedAt !== "string" ||
+    locator !== buildCaptureLocator(fingerprint.value)
+  ) {
+    return {
+      ok: false,
+      reason: `Archive capture snapshot at ${snapshotPath} is corrupt or unsupported. Repair: inspect or remove the corrupt snapshot and retry.`,
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      version: 1,
+      kind: "captured-item",
+      locator,
+      title,
+      occurred: occurredCheck.value.value,
+      contentType,
+      sizeBytes,
+      fingerprint: fingerprint.value.value,
+      recordedAt,
+    },
+  };
+}
+
+async function loadArchivePortalStubs(
+  outDir: string,
+): Promise<RuleCheck<readonly PortalStubEntry[]>> {
+  const rootCheck = await checkArchiveFolderPath(outDir, []);
+  if (rootCheck.kind === "missing") return { ok: true, value: [] };
+  if (rootCheck.kind === "error") {
+    return { ok: false, reason: rootCheck.reason };
+  }
+  return readPortalStubs(join(rootCheck.path, "portal-stubs.json"));
+}
+
+function convertResolvedStub(
+  stub: PortalStubEntry,
+  window: { readonly effectiveSinceMs: number; readonly untilMs: number },
+): RuleCheck<ResolvedStubExportItem | null> {
+  if (stub.state.status !== "resolved") return { ok: true, value: null };
+  const occurred = IsoTimestamp.parse(stub.occurred);
+  if (!occurred.ok) {
+    return {
+      ok: false,
+      reason: `Resolved Portal stub "${stub.stubId}" has invalid occurred timestamp: ${occurred.reason}`,
+    };
+  }
+  if (
+    occurred.value.epochMs < window.effectiveSinceMs ||
+    occurred.value.epochMs >= window.untilMs
+  ) {
+    return { ok: true, value: null };
+  }
+  if (stub.kind === "news-stub") {
+    const feedId = FeedItemId.parse(stub.feedItemId);
+    if (!feedId.ok) {
+      return {
+        ok: false,
+        reason: `Resolved Portal stub "${stub.stubId}" has invalid feedItemId: ${feedId.reason}`,
+      };
+    }
+    return {
+      ok: true,
+      value: {
+        kind: "news-stub",
+        feedItemId: feedId.value,
+        occurred: occurred.value.value,
+      },
+    };
+  }
+  const mailMessageId = MailMessageId.parse(stub.mailMessageId);
+  if (!mailMessageId.ok) {
+    return {
+      ok: false,
+      reason: `Resolved Portal stub "${stub.stubId}" has invalid mailMessageId: ${mailMessageId.reason}`,
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      kind: "portal-download",
+      mailMessageId: mailMessageId.value,
+      downloadUuid: stub.downloadUuid.toLowerCase(),
+      occurred: occurred.value.value,
+    },
+  };
+}
+
+export async function listArchiveStubs(
+  outDir: string,
+  options: { readonly filter: "open-only" | "all" },
+): Promise<RuleCheck<readonly PortalStubEntry[]>> {
+  const loaded = await loadArchivePortalStubs(outDir);
+  if (!loaded.ok || options.filter === "all") return loaded;
+  return {
+    ok: true,
+    value: loaded.value.filter((stub) => stub.state.status === "open"),
+  };
+}
+
+export async function listArchiveResolvedStubs(
+  outDir: string,
+  window: { readonly effectiveSinceMs: number; readonly untilMs: number },
+): Promise<RuleCheck<readonly ResolvedStubExportItem[]>> {
+  const loaded = await loadArchivePortalStubs(outDir);
+  if (!loaded.ok) return loaded;
+  const items: ResolvedStubExportItem[] = [];
+  for (const stub of loaded.value) {
+    const converted = convertResolvedStub(stub, window);
+    if (!converted.ok) return converted;
+    if (converted.value !== null) items.push(converted.value);
+  }
+  return { ok: true, value: items };
+}
+
+async function readOneCaptureSnapshot(
+  entryPath: string,
+  window: { readonly effectiveSinceMs: number; readonly untilMs: number },
+): Promise<RuleCheck<CaptureSnapshotRecord | null>> {
+  const loaded = await readArchiveJson(entryPath, maxArchiveJsonBytes);
+  if (loaded.kind === "missing") return { ok: true, value: null };
+  if (loaded.kind === "error") return { ok: false, reason: loaded.reason };
+  const parsed = parseCaptureSnapshot(loaded.value, entryPath);
+  if (!parsed.ok) return parsed;
+  const occurred = IsoTimestamp.parse(parsed.value.occurred);
+  if (!occurred.ok) {
+    return {
+      ok: false,
+      reason: `Archive capture snapshot at ${entryPath} has invalid occurred timestamp.`,
+    };
+  }
+  const inWindow =
+    occurred.value.epochMs >= window.effectiveSinceMs &&
+    occurred.value.epochMs < window.untilMs;
+  return { ok: true, value: inWindow ? parsed.value : null };
+}
+
+export async function listArchiveCapturedItems(
+  outDir: string,
+  window: { readonly effectiveSinceMs: number; readonly untilMs: number },
+): Promise<RuleCheck<readonly CaptureSnapshotRecord[]>> {
+  const captureDir = await checkArchiveFolderPath(outDir, [
+    "snapshots",
+    "capture",
+  ]);
+  if (captureDir.kind === "missing") return { ok: true, value: [] };
+  if (captureDir.kind === "error") {
+    return { ok: false, reason: captureDir.reason };
+  }
+  let names: string[];
+  try {
+    names = (await readdir(captureDir.path)).sort();
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `Could not read capture snapshots directory ${captureDir.path} (${readCauseCode(error)}).`,
+    };
+  }
+  const items: CaptureSnapshotRecord[] = [];
+  for (const name of names) {
+    if (name.startsWith(".") || !name.endsWith(".json")) continue;
+    const item = await readOneCaptureSnapshot(
+      join(captureDir.path, name),
+      window,
+    );
+    if (!item.ok) return item;
+    if (item.value !== null) items.push(item.value);
+  }
+  return { ok: true, value: items };
+}
