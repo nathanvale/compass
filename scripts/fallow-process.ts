@@ -21,15 +21,16 @@ type ProcessResult = {
 };
 
 type Milliseconds = number & { readonly __brand: "Milliseconds" };
+const maxMilliseconds = 2_147_483_647;
 
 function isMilliseconds(value: number): value is Milliseconds {
-  return Number.isSafeInteger(value) && value > 0;
+  return Number.isSafeInteger(value) && value > 0 && value <= maxMilliseconds;
 }
 
 function milliseconds(value: number): Milliseconds {
   if (!isMilliseconds(value))
     throw new RangeError(
-      `Expected positive integer milliseconds, got ${value}`,
+      `Expected positive integer milliseconds up to ${maxMilliseconds}, got ${value}`,
     );
   return value;
 }
@@ -38,8 +39,7 @@ function milliseconds(value: number): Milliseconds {
 const fallowTimeoutMilliseconds = milliseconds(60_000);
 const fallowGraceMilliseconds = milliseconds(2_000);
 const fallowTimeoutEnv = "FALLOW_GATE_TIMEOUT_MS";
-const maxOutputBytes = 16 * 1024 * 1024;
-const groupGone = new Set<unknown>(["ESRCH", "EPERM"]);
+const defaultMaxOutputBytes = 16 * 1024 * 1024;
 
 type TerminationSignal = "SIGHUP" | "SIGINT" | "SIGTERM";
 const terminationSignals: readonly TerminationSignal[] = [
@@ -58,6 +58,14 @@ type StopReason =
   | { readonly kind: "timeout" }
   | { readonly kind: "signal"; readonly signal: TerminationSignal };
 
+type FallowProcessOptions = {
+  readonly maxOutputBytes?: number;
+  readonly killProcess?: (
+    pid: number,
+    signal: "SIGTERM" | "SIGKILL" | 0,
+  ) => void;
+};
+
 function parseFallowLimit(
   env: Env,
   makeFailure: (reason: string, repair: string) => Error,
@@ -67,36 +75,172 @@ function parseFallowLimit(
   const parsed = Number(raw);
   if (!isMilliseconds(parsed))
     throw makeFailure(
-      `${fallowTimeoutEnv} must be a positive integer in milliseconds, got "${raw}".`,
-      `set ${fallowTimeoutEnv} to a positive integer or unset it, then run the check again.`,
+      `${fallowTimeoutEnv} must be a positive integer in milliseconds up to ${maxMilliseconds}, got "${raw}".`,
+      `set ${fallowTimeoutEnv} to a positive integer up to ${maxMilliseconds} or unset it, then run the check again.`,
     );
   return parsed;
 }
 
-function signalProcessGroup(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
+function errorCodeOf(error: unknown): unknown {
+  return Reflect.get(Object(error), "code");
+}
+
+function errorMessageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isProcessAlive(
+  pid: number,
+  killProcess: (pid: number, signal: "SIGTERM" | "SIGKILL" | 0) => void,
+): boolean {
   try {
-    process.kill(-pid, signal);
+    killProcess(pid, 0);
+    return true;
   } catch (error) {
-    if (!groupGone.has(Reflect.get(Object(error), "code"))) throw error;
+    return errorCodeOf(error) !== "ESRCH";
   }
 }
 
-function collectOutput(stream: ReadableStream<Uint8Array>) {
+function signalProcessGroup(
+  pid: number,
+  signal: "SIGTERM" | "SIGKILL",
+  killProcess: (pid: number, signal: "SIGTERM" | "SIGKILL" | 0) => void,
+  leaderExited: () => boolean,
+): string | undefined {
+  try {
+    killProcess(-pid, signal);
+    return undefined;
+  } catch (error) {
+    const code = errorCodeOf(error);
+    if (code === "ESRCH") return undefined;
+    if (
+      code === "EPERM" &&
+      (leaderExited() || !isProcessAlive(pid, killProcess))
+    )
+      return undefined;
+    return `could not send ${signal} to fallow audit process group ${pid}: ${errorMessageOf(error)}.`;
+  }
+}
+
+type CollectedOutput = {
+  readonly closed: Promise<void>;
+  readonly cancel: () => Promise<void>;
+  readonly isTruncated: () => boolean;
+  readonly readError: () => unknown;
+  readonly text: () => string;
+};
+
+function collectOutput(
+  stream: ReadableStream<Uint8Array>,
+  maxOutputBytes: number,
+): CollectedOutput {
   const chunks: Uint8Array[] = [];
-  let bytes = 0;
+  let kept = 0;
+  let truncated = false;
+  let cancelled = false;
+  let streamError: unknown;
+  const reader = stream.getReader();
   const closed = (async () => {
-    for await (const chunk of stream) {
-      if (bytes < maxOutputBytes) {
-        const room = maxOutputBytes - bytes;
-        chunks.push(chunk.byteLength <= room ? chunk : chunk.subarray(0, room));
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const room = maxOutputBytes - kept;
+        if (value.byteLength > room) truncated = true;
+        if (room > 0) {
+          const part =
+            value.byteLength <= room ? value : value.subarray(0, room);
+          chunks.push(part);
+          kept += part.byteLength;
+        }
       }
-      bytes += chunk.byteLength;
+    } catch (error) {
+      if (!cancelled) streamError = error;
+    } finally {
+      reader.releaseLock();
     }
-  })().catch(() => {});
+  })();
   return {
     closed,
+    cancel: async () => {
+      cancelled = true;
+      try {
+        await reader.cancel();
+      } catch {
+        return;
+      }
+      await closed;
+    },
+    isTruncated: () => truncated,
+    readError: () => streamError,
     text: () => new TextDecoder().decode(Buffer.concat(chunks)),
   };
+}
+
+async function handleStopReason(input: {
+  readonly reason: Exclude<StopReason, { readonly kind: "none" }>;
+  readonly limitMs: Milliseconds;
+  readonly signalKill: () => void;
+  readonly getKillFailure: () => string | undefined;
+  readonly out: CollectedOutput;
+  readonly err: CollectedOutput;
+  readonly makeFailure: (reason: string, repair: string) => Error;
+}): Promise<ProcessResult> {
+  if (input.getKillFailure() === undefined) input.signalKill();
+  await Promise.all([input.out.cancel(), input.err.cancel()]);
+  const killFailure = input.getKillFailure();
+  if (killFailure !== undefined)
+    throw input.makeFailure(
+      killFailure,
+      "stop the lingering fallow audit process by hand, then run the check again.",
+    );
+  if (input.reason.kind === "timeout")
+    throw input.makeFailure(
+      `fallow audit did not finish within ${input.limitMs} ms.`,
+      "run fallow audit by hand to see where it waits, then run the check again.",
+    );
+  return {
+    stdout: "",
+    stderr: "",
+    code: signalExitCodes[input.reason.signal],
+  };
+}
+
+function finalizeFallowOutput(input: {
+  readonly exitCode: number;
+  readonly signalCode: NodeJS.Signals | number | null;
+  readonly out: CollectedOutput;
+  readonly err: CollectedOutput;
+  readonly maxOutputBytes: number;
+  readonly makeFailure: (reason: string, repair: string) => Error;
+}): ProcessResult {
+  const { exitCode, signalCode, out, err, maxOutputBytes, makeFailure } = input;
+  if (signalCode !== null)
+    throw makeFailure(
+      `fallow audit stopped on signal ${signalCode}.`,
+      "run fallow audit by hand, then run the check again.",
+    );
+  const streamErrors = [
+    ["standard output", out.readError()],
+    ["standard error", err.readError()],
+  ] as const;
+  for (const [label, error] of streamErrors)
+    if (error !== undefined)
+      throw makeFailure(
+        `could not read fallow audit ${label}: ${errorMessageOf(error)}.`,
+        "run fallow audit by hand, then run the check again.",
+      );
+  const truncatedStream = out.isTruncated()
+    ? "standard output"
+    : err.isTruncated()
+      ? "standard error"
+      : undefined;
+  if (truncatedStream !== undefined)
+    throw makeFailure(
+      `fallow audit ${truncatedStream} passed ${maxOutputBytes} bytes and was cut.`,
+      "run fallow audit by hand for the whole report, then run the check again.",
+    );
+  return { stdout: out.text(), stderr: err.text(), code: exitCode };
 }
 
 export async function runFallowProcess(
@@ -105,19 +249,42 @@ export async function runFallowProcess(
   args: readonly string[],
   env: Env,
   makeFailure: (reason: string, repair: string) => Error,
+  options: FallowProcessOptions = {},
 ): Promise<ProcessResult> {
   const limitMs = parseFallowLimit(env, makeFailure);
+  const maxOutputBytes = options.maxOutputBytes ?? defaultMaxOutputBytes;
+  const killProcess =
+    options.killProcess ??
+    ((pid: number, signal: "SIGTERM" | "SIGKILL" | 0) => {
+      process.kill(pid, signal);
+    });
   const graceMs = Math.min(fallowGraceMilliseconds, limitMs);
   const stopState: { current: StopReason } = { current: { kind: "none" } };
   let groupLeader: number | undefined;
+  let leaderExited = () => false;
+  let killFailure: string | undefined;
   let escalation: ReturnType<typeof setTimeout> | undefined;
   let limitTimer: ReturnType<typeof setTimeout> | undefined;
   let markStopped = () => {};
   const stopRequested = new Promise<void>((resolveStop) => {
     markStopped = resolveStop;
   });
+  let markKillFailed = () => {};
+  const killFailed = new Promise<void>((resolveKillFailed) => {
+    markKillFailed = resolveKillFailed;
+  });
   function signalFallow(signal: "SIGTERM" | "SIGKILL"): void {
-    if (groupLeader !== undefined) signalProcessGroup(groupLeader, signal);
+    if (groupLeader === undefined) return;
+    const failureMessage = signalProcessGroup(
+      groupLeader,
+      signal,
+      killProcess,
+      leaderExited,
+    );
+    if (failureMessage !== undefined && killFailure === undefined) {
+      killFailure = failureMessage;
+      markKillFailed();
+    }
   }
   function stopChildGroup(
     reason: Exclude<StopReason, { readonly kind: "none" }>,
@@ -143,42 +310,34 @@ export async function runFallowProcess(
       detached: true,
     });
     groupLeader = child.pid;
+    leaderExited = () => child.exitCode !== null || child.signalCode !== null;
     limitTimer = setTimeout(() => stopChildGroup({ kind: "timeout" }), limitMs);
-    const out = collectOutput(child.stdout);
-    const err = collectOutput(child.stderr);
+    const out = collectOutput(child.stdout, maxOutputBytes);
+    const err = collectOutput(child.stderr, maxOutputBytes);
     await Promise.race([
       Promise.all([out.closed, err.closed, child.exited]),
-      stopRequested.then(() => child.exited),
+      stopRequested.then(() => Promise.race([child.exited, killFailed])),
     ]);
     const reason = stopState.current;
-    switch (reason.kind) {
-      case "timeout":
-        signalProcessGroup(child.pid, "SIGKILL");
-        throw makeFailure(
-          `fallow audit did not finish within ${limitMs} ms.`,
-          "run fallow audit by hand to see where it waits, then run the check again.",
-        );
-      case "signal":
-        signalProcessGroup(child.pid, "SIGKILL");
-        return {
-          stdout: "",
-          stderr: "",
-          code: signalExitCodes[reason.signal],
-        };
-      case "none":
-        break;
-      default: {
-        const unhandled: never = reason;
-        throw new Error(`Unexpected stop reason: ${String(unhandled)}`);
-      }
-    }
+    if (reason.kind !== "none")
+      return await handleStopReason({
+        reason,
+        limitMs,
+        signalKill: () => signalFallow("SIGKILL"),
+        getKillFailure: () => killFailure,
+        out,
+        err,
+        makeFailure,
+      });
     const exitCode = await child.exited;
-    if (child.signalCode !== null)
-      throw makeFailure(
-        `fallow audit stopped on signal ${child.signalCode}.`,
-        "run fallow audit by hand, then run the check again.",
-      );
-    return { stdout: out.text(), stderr: err.text(), code: exitCode };
+    return finalizeFallowOutput({
+      exitCode,
+      signalCode: child.signalCode,
+      out,
+      err,
+      maxOutputBytes,
+      makeFailure,
+    });
   } finally {
     clearTimeout(limitTimer);
     clearTimeout(escalation);

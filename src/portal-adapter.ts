@@ -50,11 +50,29 @@ type BoundedReadResult =
 function abortReason(
   timeoutSignal: AbortSignal,
   callerSignal: AbortSignal,
+  error?: unknown,
 ): string {
-  if (timeoutSignal.aborted) return "Portal request timed out.";
+  if (
+    timeoutSignal.aborted ||
+    (error instanceof Error && error.name === "TimeoutError")
+  ) {
+    return "Portal request timed out.";
+  }
   if (callerSignal.aborted)
     return "Portal request was cancelled before completion.";
   return "Portal could not be reached.";
+}
+
+function decodeUtf8Chunks(chunks: readonly Uint8Array[]): BoundedReadResult {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(
+      Buffer.concat(chunks),
+    );
+    return { ok: true, text };
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return { ok: false, reason: "Portal response contained invalid UTF-8." };
+  }
 }
 
 async function readBoundedText(
@@ -70,12 +88,12 @@ async function readBoundedText(
   let totalBytes = 0;
   let finished = false;
   const onAbort = (): void => {
-    void reader.cancel().catch(() => undefined);
+    void reader.cancel().catch((_error: unknown) => undefined);
   };
   combinedSignal.addEventListener("abort", onAbort, { once: true });
   try {
     if (combinedSignal.aborted) {
-      await reader.cancel().catch(() => undefined);
+      await reader.cancel().catch((_error: unknown) => undefined);
       return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
     }
     while (true) {
@@ -89,7 +107,7 @@ async function readBoundedText(
       }
       const chunk: unknown = step.value;
       if (!(chunk instanceof Uint8Array)) {
-        await reader.cancel().catch(() => undefined);
+        await reader.cancel().catch((_error: unknown) => undefined);
         finished = true;
         return {
           ok: false,
@@ -98,7 +116,7 @@ async function readBoundedText(
       }
       totalBytes += chunk.byteLength;
       if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => undefined);
+        await reader.cancel().catch((_error: unknown) => undefined);
         finished = true;
         return {
           ok: false,
@@ -110,18 +128,11 @@ async function readBoundedText(
     if (combinedSignal.aborted) {
       return { ok: false, reason: abortReason(timeoutSignal, callerSignal) };
     }
-    try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(
-        Buffer.concat(chunks),
-      );
-      return { ok: true, text };
-    } catch {
-      return { ok: false, reason: "Portal response contained invalid UTF-8." };
-    }
+    return decodeUtf8Chunks(chunks);
   } finally {
     combinedSignal.removeEventListener("abort", onAbort);
     if (!finished) {
-      await reader.cancel().catch(() => undefined);
+      await reader.cancel().catch((_error: unknown) => undefined);
     }
     reader.releaseLock();
   }
@@ -142,15 +153,15 @@ export async function checkPortalState(
   session: RedactedSession,
 ): Promise<PortalStateCheck> {
   if (isChallengedResponse(response)) {
-    await response.body?.cancel().catch(() => undefined);
+    await response.body?.cancel().catch((_error: unknown) => undefined);
     return { ok: false, outcome: { kind: "challenged" } };
   }
   if (isExpiredStatus(response.status)) {
-    await response.body?.cancel().catch(() => undefined);
+    await response.body?.cancel().catch((_error: unknown) => undefined);
     return { ok: false, outcome: { kind: "expired" } };
   }
   if (response.status < 200 || response.status >= 300) {
-    await response.body?.cancel().catch(() => undefined);
+    await response.body?.cancel().catch((_error: unknown) => undefined);
     return {
       ok: false,
       outcome: {
@@ -217,7 +228,8 @@ export function portalAdapter(setup: PortalAdapterSetup): PortalAdapter {
         try {
           const parsed: unknown = JSON.parse(read.text);
           return { kind: "ok", body: parsed };
-        } catch {
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
           return {
             kind: "unavailable",
             reason: redactedSessionText(
@@ -226,15 +238,13 @@ export function portalAdapter(setup: PortalAdapterSetup): PortalAdapter {
             ),
           };
         }
-      } catch {
-        const message = timeoutController.signal.aborted
-          ? "Portal request timed out."
-          : request.signal.aborted
-            ? "Portal request was cancelled before completion."
-            : "Portal could not be reached.";
+      } catch (error) {
         return {
           kind: "unavailable",
-          reason: redactedSessionText(message, request.session),
+          reason: redactedSessionText(
+            abortReason(timeoutController.signal, request.signal, error),
+            request.session,
+          ),
         };
       } finally {
         clearTimeout(timer);

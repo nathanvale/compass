@@ -1,2 +1,18 @@
 #!/bin/sh
+set -u
+
+if [ "${1:-0}" = 1 ]; then
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_SHALLOW_FILE GIT_PREFIX GIT_SUPER_PREFIX GIT_QUARANTINE_PATH
+  GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 GIT_TERMINAL_PROMPT=0 \
+    git diff --cached --quiet HEAD -- bun.lock 2>/dev/null
+  case $? in
+    0) exit 0 ;;
+    1) exec "$(dirname "$0")/post-checkout" "" "" 1 post-merge ;;
+    *)
+      echo "post-merge: could not compare staged bun.lock against HEAD after squash merge, so dependencies were not installed. Repair: run bun install --frozen-lockfile in $PWD." >&2
+      exit 0
+      ;;
+  esac
+fi
+
 exec "$(dirname "$0")/post-checkout" ORIG_HEAD HEAD 1 post-merge

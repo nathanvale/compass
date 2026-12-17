@@ -1,4 +1,5 @@
-const globMeta = /[*?[\]{}]/;
+const globMeta = /(?:[*?[\]{}]|[+@?!]\()/;
+const allowedWorkspacesKeys = new Set(["packages", "catalog", "catalogs"]);
 
 type CompiledGlob = {
   readonly glob: Bun.Glob;
@@ -137,9 +138,19 @@ function readWorkspacesValue(
     throw new Error(
       'package.json: workspaces must be an array or an object with a "packages" array. Repair: write workspaces as ["packages/*"] or { "packages": ["packages/*"] }.',
     );
-  const packages = new Map<string, unknown>(Object.entries(workspaces)).get(
-    "packages",
-  );
+  const entries = Object.entries(workspaces);
+  if (entries.length === 0)
+    throw new Error(
+      'package.json: workspaces object must not be empty. Repair: remove workspaces or write workspaces as ["packages/*"] or { "packages": ["packages/*"] }.',
+    );
+  const unexpected = entries
+    .map(([key]) => key)
+    .filter((key) => !allowedWorkspacesKeys.has(key));
+  if (unexpected.length > 0)
+    throw new Error(
+      `package.json: workspaces has unexpected key(s) ${unexpected.map((key) => JSON.stringify(key)).join(", ")}. Repair: keep only "packages", "catalog", or "catalogs" in workspaces.`,
+    );
+  const packages = new Map<string, unknown>(entries).get("packages");
   return packages === undefined
     ? undefined
     : readPatternList(packages, "workspaces.packages");
@@ -148,7 +159,7 @@ function readWorkspacesValue(
 function workspacePatterns(
   rootManifest: unknown,
 ): readonly string[] | undefined {
-  if (rootManifest === undefined || rootManifest === null) return undefined;
+  if (rootManifest === undefined) return undefined;
   if (!isPlainObject(rootManifest))
     throw new Error(
       "package.json must be a JSON object. Repair: write the root manifest as a JSON object.",

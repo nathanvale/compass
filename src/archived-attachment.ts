@@ -160,7 +160,8 @@ async function hashRegularFile(
           reason: `Could not read archived Attachment ${candidatePath}. Repair: check file permissions and ensure ${candidatePath} is a readable regular file.`,
         };
   } finally {
-    if (handle !== null) await handle.close().catch(() => undefined);
+    if (handle !== null)
+      await handle.close().catch((_error: unknown) => undefined);
   }
 }
 
@@ -197,7 +198,8 @@ function formatArchivedAttachmentSummary(input: {
   }
   try {
     return { ok: true, value: utf8Decoder.decode(encoded) };
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return {
       ok: false,
       reason:

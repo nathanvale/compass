@@ -17,7 +17,7 @@ _Avoid_: Site, tenant, host
 
 **Portal challenge**:
 An anti-bot challenge returned by a **Portal**'s edge protection that blocks automated requests regardless of **Session** validity; see also **Portal**, **Session**, **Mail source**, and **Capture**.
-_Avoid_: Bot wall, CAPTCHA error, expired session
+_Avoid_: Bot wall, CAPTCHA error; expired session (when describing a Portal challenge)
 
 **School**:
 An individual educational institution configured as a tenant scope for Compass **Portal** or **Mail** ingestion; see also **Portal**, **Mail config**, and **Mail item**.
@@ -29,7 +29,7 @@ _Avoid_: Base URL, site URL
 
 **Session**:
 An active Compass Education login cookie kept in local secret storage for one **Portal**; see also **Refresh mode** and **Redacted session**.
-_Avoid_: Token, auth, login state
+_Avoid_: auth, login state; Token (for a Portal session cookie)
 
 **Redacted session**:
 A safe wrapper around a **Session** cookie whose public representation always hides the underlying secret; see also **Session**.
@@ -57,11 +57,11 @@ _Avoid_: Headless mode, auto-login
 
 **Feed**:
 The chronological stream of notices on a **Portal**, made up of **Feed items**.
-_Avoid_: Newsfeed, timeline, stream
+_Avoid_: Newsfeed, timeline; stream (for a Portal feed)
 
 **Feed item**:
 A school or class notice published on a **Portal** **Feed**, which may carry **Attachments**; see also **Source locator**.
-_Avoid_: Post, news item, notice
+_Avoid_: Post, news item; notice (for a Portal feed item)
 
 **Window**:
 A half-open time span (`since` inclusive, `until` exclusive) over which **Feed items**, **Mail items**, or **Captured items** are queried or exported; see also **ISO timestamp** and **Ingestion batch**.
@@ -73,7 +73,7 @@ _Avoid_: Warning, banner, notification
 
 **Attachment**:
 A downloadable document or image on a **Portal** linked to a **Feed item**, distinct from local files on disk and from a **Mail attachment**; identified by its attachment ID and **Download path**; see also **Source locator**, **Archived attachment**, and **Mail attachment**.
-_Avoid_: File, asset, media
+_Avoid_: asset, media; File (for a Portal attachment)
 
 **Archived attachment**:
 A local copy of a **Portal** **Attachment** saved on disk in the **Ingestion archive** and read offline without network calls; see also **Attachment**, **Ingestion archive**, and **Source locator**.
@@ -85,7 +85,7 @@ _Avoid_: File path, URL, endpoint
 
 **Source locator**:
 A versioned, lasting identifier for one **Feed item**, **Attachment**, **Mail item**, **Mail attachment**, or **Captured item**, built from its stable source identity or **Content fingerprint** rather than a list position or local path; see also **Feed item**, **Attachment**, **Mail item**, **Mail attachment**, **Captured item**, and **Content fingerprint**.
-_Avoid_: Link, URL, pointer
+_Avoid_: URL; Link, pointer (for a Source locator)
 
 **Ingestion batch**:
 A closed batch payload exported for a **Window** and target record or party, carrying **Feed item**, **Attachment**, **Mail item**, **Mail attachment**, or **Captured item** entries with **Source locators**; see also **Window**, **Lookback days**, **Store epoch**, and **Ingestion archive**.
@@ -154,3 +154,15 @@ _Avoid_: Checksum, file hash, digest
 ## Words that need a qualifier
 
 _Qualify_: Item, Pending
+
+<!-- BEGIN:agent-repo-template-glossary -->
+
+## Template words
+
+Bootstrap wrote these words, and the Template upgrade rewrites them; a check refuses a hand edit inside this Marked block. Write this repository's own words above it.
+
+**ADR**:
+An architecture decision record under `docs/adr/` capturing a hard-to-reverse
+design decision and its trade-offs.
+
+<!-- END:agent-repo-template-glossary -->

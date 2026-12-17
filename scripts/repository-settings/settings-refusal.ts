@@ -10,6 +10,7 @@ export type SettingsRefusalKind =
   | "candidate-ruleset"
   | "unreadable-field"
   | "merge-method-conflict"
+  | "unmanaged-rules"
   | "readback-mismatch"
   | "rule-suites-forbidden"
   | "invalid-definition"
@@ -166,5 +167,18 @@ export function candidateRulesetRefusal(
     "candidate-ruleset",
     `No ruleset named ${wanted} on ${repoLabel(slug)}, but ${named} ${verb} the same target and conditions; repo-settings will not adopt it or create a second ruleset beside it.`,
     repair,
+  );
+}
+
+export function unknownRulesetRulesRefusal(
+  slug: RepositoryTarget,
+  ruleTypes: readonly string[],
+  applyCommand: string,
+): SettingsRefusal {
+  const listed = ruleTypes.map((type) => JSON.stringify(type)).join(", ");
+  return refusal(
+    "unmanaged-rules",
+    `Live ruleset on ${repoLabel(slug)} has unmanaged rule type(s) (${listed}) that apply would remove; no settings were changed.`,
+    `preserve them in GitHub or rerun ${applyCommand} --allow-remove-unmanaged-rules to acknowledge removing them.`,
   );
 }

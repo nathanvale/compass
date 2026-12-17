@@ -1,21 +1,22 @@
-import {
-  closeSync,
-  existsSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-} from "node:fs";
 import { join } from "node:path";
 import {
   compareVersions,
+  LOCK_COMMAND,
   type MiseVersion,
   type MiseVersionResult,
 } from "./mise-adapter.ts";
 import {
   toolchainFinding,
   type ToolchainFinding,
+  unreadableFileFinding,
 } from "./toolchain-diagnostics.ts";
+import {
+  isFolder,
+  loadBoundedFiles,
+  readBoundedUtf8,
+} from "./toolchain-files.ts";
+
+export { readBoundedUtf8 };
 
 export function judgeMiseVersion(
   version: MiseVersionResult,
@@ -64,6 +65,7 @@ export function judgeMiseVersion(
 export type WorkflowFile = {
   readonly file: string;
   readonly content: string;
+  readonly readError?: string | undefined;
 };
 
 type WorkflowStep = Record<string, unknown>;
@@ -95,9 +97,8 @@ function extractSteps(container: unknown): readonly WorkflowStep[] {
 
 function workflowJobs(
   file: string,
-  document: unknown,
+  document: Record<string, unknown>,
 ): readonly (readonly [string, readonly WorkflowStep[]])[] {
-  if (!isRecord(document)) return [];
   if (file.startsWith(".github/actions/"))
     return [["composite action", extractSteps(document.runs)]];
   if (!isRecord(document.jobs)) return [];
@@ -152,7 +153,7 @@ function isValidD15Followup(
     nextIf.includes("failure()") &&
     nextIf.includes(`steps.${id}.outcome == 'failure'`) &&
     nextRun.includes("D15") &&
-    nextRun.includes("Renovate did not refresh the lock")
+    nextRun.includes(LOCK_COMMAND)
   );
 }
 
@@ -203,12 +204,49 @@ function judgeStep(
   return { findings, isMise };
 }
 
-function parseWorkflowYaml(content: string): unknown {
+type ParsedWorkflowYaml =
+  | { readonly ok: true; readonly document: Record<string, unknown> }
+  | { readonly ok: false; readonly reason: string };
+
+function firstErrorLine(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.split(/\r?\n/)[0]?.trim() ?? message;
+}
+
+function parseWorkflowYaml(content: string): ParsedWorkflowYaml {
+  let parsed: unknown;
   try {
-    return Bun.YAML.parse(content);
-  } catch {
-    return undefined;
+    parsed = Bun.YAML.parse(content);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `is not valid YAML (${firstErrorLine(error)})`,
+    };
   }
+  if (!isRecord(parsed))
+    return { ok: false, reason: "root value must be a YAML mapping" };
+  return { ok: true, document: parsed };
+}
+
+function checkWorkflowDocument(
+  file: string,
+  document: Record<string, unknown>,
+  minVersion: MiseVersion,
+): {
+  readonly findings: readonly ToolchainFinding[];
+  readonly miseSteps: number;
+} {
+  const findings: ToolchainFinding[] = [];
+  let miseSteps = 0;
+  for (const [jobName, steps] of workflowJobs(file, document)) {
+    for (const [index, step] of steps.entries()) {
+      const where = `${file} job ${jobName} step ${stepLabel(step, index)}`;
+      const checked = judgeStep(where, step, steps[index + 1], minVersion);
+      if (checked.isMise) miseSteps += 1;
+      findings.push(...checked.findings);
+    }
+  }
+  return { findings, miseSteps };
 }
 
 export function checkWorkflowFiles(
@@ -217,21 +255,24 @@ export function checkWorkflowFiles(
 ): readonly ToolchainFinding[] {
   if (workflows.length === 0) return [];
   const findings: ToolchainFinding[] = [];
+  let validWorkflowCount = 0;
   let miseStepCount = 0;
-  for (const { file, content } of workflows) {
-    for (const [jobName, steps] of workflowJobs(
-      file,
-      parseWorkflowYaml(content),
-    )) {
-      for (const [index, step] of steps.entries()) {
-        const where = `${file} job ${jobName} step ${stepLabel(step, index)}`;
-        const checked = judgeStep(where, step, steps[index + 1], minVersion);
-        if (checked.isMise) miseStepCount += 1;
-        findings.push(...checked.findings);
-      }
+  for (const { file, content, readError } of workflows) {
+    if (readError !== undefined) {
+      findings.push(unreadableFileFinding("D27", file, readError));
+      continue;
     }
+    const parsed = parseWorkflowYaml(content);
+    if (!parsed.ok) {
+      findings.push(toolchainFinding("D27", `${file} ${parsed.reason}.`));
+      continue;
+    }
+    validWorkflowCount += 1;
+    const checked = checkWorkflowDocument(file, parsed.document, minVersion);
+    miseStepCount += checked.miseSteps;
+    findings.push(...checked.findings);
   }
-  if (miseStepCount === 0)
+  if (validWorkflowCount > 0 && miseStepCount === 0)
     findings.push(
       toolchainFinding(
         "D12",
@@ -244,25 +285,15 @@ export function checkWorkflowFiles(
 export async function loadWorkflowFiles(
   root: string,
 ): Promise<readonly WorkflowFile[]> {
-  const patterns = [
-    ".github/workflows/*.{yml,yaml}",
-    ".github/actions/**/action.{yml,yaml}",
-  ];
-  const loaded: WorkflowFile[] = [];
-  for (const pattern of patterns) {
-    const files = await Array.fromAsync(
-      new Bun.Glob(pattern).scan({ cwd: root, dot: true }),
-    );
-    for (const file of files.toSorted())
-      loaded.push({ file, content: readFileSync(join(root, file), "utf8") });
-  }
-  return loaded;
+  return await loadBoundedFiles(
+    root,
+    [".github/workflows/*.{yml,yaml}", ".github/actions/**/action.{yml,yaml}"],
+    MAX_DRIFT_FILE_BYTES,
+    { dot: true },
+  );
 }
 
-export type BunfigFile = {
-  readonly file: string;
-  readonly content: string;
-};
+export type BunfigFile = WorkflowFile;
 
 const BUNFIG_PATTERNS = [
   "bunfig.toml",
@@ -273,18 +304,9 @@ const BUNFIG_PATTERNS = [
 export async function loadBunfigFiles(
   root: string,
 ): Promise<readonly BunfigFile[]> {
-  if (!existsSync(root)) return [];
-  const loaded: BunfigFile[] = [];
-  for (const pattern of BUNFIG_PATTERNS) {
-    const files = await Array.fromAsync(
-      new Bun.Glob(pattern).scan({ cwd: root }),
-    );
-    for (const file of files
-      .filter((path) => !path.split("/").includes("node_modules"))
-      .toSorted())
-      loaded.push({ file, content: readFileSync(join(root, file), "utf8") });
-  }
-  return loaded;
+  return await loadBoundedFiles(root, BUNFIG_PATTERNS, MAX_DRIFT_FILE_BYTES, {
+    skipNodeModules: true,
+  });
 }
 
 function bunfigEnvCause(content: string): string | undefined {
@@ -303,6 +325,8 @@ export function checkBunfigFiles(
   files: readonly BunfigFile[],
 ): readonly ToolchainFinding[] {
   return files.flatMap((bunfig) => {
+    if (bunfig.readError !== undefined)
+      return [unreadableFileFinding("D26", bunfig.file, bunfig.readError)];
     const cause = bunfigEnvCause(bunfig.content);
     return cause === undefined
       ? []
@@ -341,12 +365,12 @@ const DRIFT_PATTERNS: readonly string[] = [
 ] as const;
 
 const BUN_VERSION_PATTERNS: readonly RegExp[] = [
-  /\bbun@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi,
-  /\boven\/bun:(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi,
+  /\bbun@v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi,
+  /\boven\/bun:v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi,
   /\bbun\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi,
-  /\bbun-version["']?\s*[:=]\s*["']?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi,
-  /\bMISE_BUN_VERSION\s*=\s*["']?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g,
-  /^\s*bun\s*=\s*["'](\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["']/gm,
+  /\bbun-version["']?\s*[:=]\s*["']?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/gi,
+  /\bMISE_BUN_VERSION\s*=\s*["']?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g,
+  /^\s*bun\s*=\s*["']v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)["']/gm,
 ];
 
 type BunVersionMatch = {
@@ -372,51 +396,6 @@ function findBunVersionLines(content: string): readonly BunVersionMatch[] {
   return matches;
 }
 
-function closeFdQuietly(fd: number | undefined): void {
-  if (fd === undefined) return;
-  try {
-    closeSync(fd);
-  } catch {
-    // Platform: POSIX closeSync errors on an already-failed descriptor cannot be recovered.
-  }
-}
-
-function readFdBytes(fd: number, size: number): Uint8Array {
-  const buffer = Buffer.alloc(size);
-  let offset = 0;
-  while (offset < size) {
-    const read = readSync(fd, buffer, offset, size - offset, offset);
-    if (read === 0) break;
-    offset += read;
-  }
-  return buffer.subarray(0, offset);
-}
-
-function readBoundedUtf8(
-  fullPath: string,
-  maxBytes: number,
-):
-  | { readonly kind: "text"; readonly content: string }
-  | { readonly kind: "binary" }
-  | { readonly kind: "too-large"; readonly size: number }
-  | { readonly kind: "unreadable"; readonly reason: string } {
-  let fd: number | undefined;
-  try {
-    const stats = lstatSync(fullPath);
-    if (!stats.isFile()) return { kind: "binary" };
-    if (stats.size > maxBytes) return { kind: "too-large", size: stats.size };
-    fd = openSync(fullPath, "r");
-    const view = readFdBytes(fd, stats.size);
-    if (view.includes(0)) return { kind: "binary" };
-    return { kind: "text", content: new TextDecoder("utf-8").decode(view) };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { kind: "unreadable", reason: message.split(/\r?\n/)[0] ?? message };
-  } finally {
-    closeFdQuietly(fd);
-  }
-}
-
 export type BunVersionDriftOptions = {
   readonly root: string;
   readonly allowedFixtures?: readonly string[] | undefined;
@@ -424,7 +403,6 @@ export type BunVersionDriftOptions = {
 };
 
 async function collectScanFiles(root: string): Promise<readonly string[]> {
-  if (!existsSync(root)) return [];
   const files = new Set<string>();
   for (const pattern of DRIFT_PATTERNS) {
     for await (const file of new Bun.Glob(pattern).scan({
@@ -440,9 +418,45 @@ async function collectScanFiles(root: string): Promise<readonly string[]> {
   return [...files].toSorted();
 }
 
+function judgeDriftFile(
+  root: string,
+  file: string,
+  maxBytes: number,
+): readonly ToolchainFinding[] {
+  const read = readBoundedUtf8(join(root, file), maxBytes);
+  if (read.kind === "binary" || read.kind === "directory") return [];
+  if (read.kind === "too-large")
+    return [
+      toolchainFinding(
+        "D11",
+        `${file} (${String(read.size)} bytes) exceeds the ${String(maxBytes)}-byte drift scan limit.`,
+      ),
+    ];
+  if (read.kind === "unreadable")
+    return [
+      toolchainFinding(
+        "D11",
+        `${file} could not be read during Bun version scan (${read.reason}).`,
+      ),
+    ];
+  return findBunVersionLines(read.content).map((hit) =>
+    toolchainFinding(
+      "D11",
+      `${file}:${String(hit.line)} names Bun ${hit.version} outside mise.toml, mise.lock, the Support floor, and the fixture allowlist.`,
+    ),
+  );
+}
+
 export async function checkBunVersionDrift(
   options: BunVersionDriftOptions,
 ): Promise<readonly ToolchainFinding[]> {
+  if (!isFolder(options.root))
+    return [
+      toolchainFinding(
+        "D11",
+        `drift scan root ${options.root} does not exist or is not a directory.`,
+      ),
+    ];
   const maxBytes = options.maxFileBytes ?? MAX_DRIFT_FILE_BYTES;
   const allowed = new Set<string>([
     ...EXEMPT_DRIFT_FILES,
@@ -451,31 +465,8 @@ export async function checkBunVersionDrift(
   ]);
   const findings: ToolchainFinding[] = [];
   for (const file of await collectScanFiles(options.root)) {
-    if (allowed.has(file)) continue;
-    const read = readBoundedUtf8(join(options.root, file), maxBytes);
-    if (read.kind === "binary") continue;
-    if (read.kind === "too-large")
-      findings.push(
-        toolchainFinding(
-          "D11",
-          `${file} (${String(read.size)} bytes) exceeds the ${String(maxBytes)}-byte drift scan limit.`,
-        ),
-      );
-    else if (read.kind === "unreadable")
-      findings.push(
-        toolchainFinding(
-          "D11",
-          `${file} could not be read during Bun version scan (${read.reason}).`,
-        ),
-      );
-    else
-      for (const hit of findBunVersionLines(read.content))
-        findings.push(
-          toolchainFinding(
-            "D11",
-            `${file}:${String(hit.line)} names Bun ${hit.version} outside mise.toml, mise.lock, the Support floor, and the fixture allowlist.`,
-          ),
-        );
+    if (!allowed.has(file))
+      findings.push(...judgeDriftFile(options.root, file, maxBytes));
   }
   return findings;
 }

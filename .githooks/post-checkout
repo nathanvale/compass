@@ -9,6 +9,8 @@ warn() {
   exit 0
 }
 
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_SHALLOW_FILE GIT_PREFIX GIT_SUPER_PREFIX GIT_QUARANTINE_PATH
+
 case $from in
   *[!0]*)
     [ "${3:-0}" = 1 ] || exit 0
@@ -21,8 +23,6 @@ case $from in
     esac
     ;;
 esac
-
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR
 
 bun=
 if command -v mise >/dev/null 2>&1; then

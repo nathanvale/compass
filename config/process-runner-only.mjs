@@ -1,7 +1,9 @@
 import { withRuleDocs } from "./rule-docs.mjs";
 import {
+  bare,
   bareParent,
   importedName,
+  knownString,
   origin,
   scopeEntry,
 } from "./value-origin.mjs";
@@ -74,21 +76,78 @@ const calledArguments = (node) => {
     : [];
 };
 
-const keyName = (property) => property.key.name ?? property.key.value;
+const isConstDeclarator = (def) =>
+  def?.type === "Variable" && def.parent?.kind === "const";
 
-const isTrueLiteral = (node) => node.type === "Literal" && node.value === true;
+const constDeclarator = (context, identifier, seen) => {
+  const def = scopeEntry(context, identifier)?.defs[0];
+  if (!isConstDeclarator(def) || def.node.id !== def.name) return undefined;
+  return seen.has(def.node) ? undefined : def.node;
+};
 
-const isDetachedProperty = (property) =>
-  property.type === "Property" &&
-  !property.computed &&
-  keyName(property) === "detached" &&
-  isTrueLiteral(property.value);
+const traceConst = (context, identifier, seen, evaluate) => {
+  const declarator = constDeclarator(context, identifier, seen);
+  if (!declarator) return undefined;
+  seen.add(declarator);
+  const value = evaluate(context, declarator.init, seen);
+  seen.delete(declarator);
+  return value;
+};
 
-const isDetachedCall = (node) =>
+const booleanEvaluators = {
+  Literal: (_context, node) =>
+    typeof node.value === "boolean" ? node.value : undefined,
+  Identifier: (context, node, seen) =>
+    traceConst(context, node, seen, booleanValue),
+};
+
+const booleanValue = (context, node, seen = new Set()) => {
+  const inner = bare(node);
+  return inner
+    ? booleanEvaluators[inner.type]?.(context, inner, seen)
+    : undefined;
+};
+
+const propertyKey = (context, property) =>
+  property.computed
+    ? knownString(context, property.key)
+    : (property.key.name ?? property.key.value);
+
+const spreadDetached = (context, argument, current, seen) => {
+  const spread = detachedFromObject(context, argument, seen);
+  return spread === undefined ? current : spread;
+};
+
+const applyDetachedProperty = (context, property, current, seen) => {
+  if (property.type === "SpreadElement")
+    return spreadDetached(context, property.argument, current, seen);
+  if (property.type !== "Property") return current;
+  return propertyKey(context, property) === "detached"
+    ? booleanValue(context, property.value)
+    : current;
+};
+
+const objectDetachedEvaluators = {
+  Identifier: (context, node, seen) =>
+    traceConst(context, node, seen, detachedFromObject),
+  ObjectExpression: (context, node, seen) =>
+    node.properties.reduce(
+      (current, property) =>
+        applyDetachedProperty(context, property, current, seen),
+      undefined,
+    ),
+};
+
+const detachedFromObject = (context, node, seen = new Set()) => {
+  const inner = bare(node);
+  return inner
+    ? objectDetachedEvaluators[inner.type]?.(context, inner, seen)
+    : undefined;
+};
+
+const isDetachedCall = (context, node) =>
   calledArguments(node).some(
-    (argument) =>
-      argument.type === "ObjectExpression" &&
-      argument.properties.some(isDetachedProperty),
+    (argument) => detachedFromObject(context, argument) === true,
   );
 
 const isInTypeQuery = (node) => {
@@ -145,8 +204,8 @@ function collectBoundIdentifiers(pattern, list = []) {
 const spawnRefusals = {
   every: (context, node) =>
     !(isDirectCallSite(context, node) || isAliasedDeclaratorInit(node)),
-  detached: (_context, node, what) =>
-    spawnLabels.has(what) && isDetachedCall(node),
+  detached: (context, node, what) =>
+    spawnLabels.has(what) && isDetachedCall(context, node),
   none: () => false,
 };
 

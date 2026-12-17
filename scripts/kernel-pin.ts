@@ -248,10 +248,24 @@ export function resolveKernelPin(
   packageFields: ReadonlyMap<string, unknown>,
 ): ResolvedKernelPin {
   const dependenciesField = readRecordField(packageFields, "dependencies");
-  const value =
-    dependenciesField.status === "present"
-      ? dependenciesField.entries.get(KERNEL_PACKAGE_NAME)
-      : undefined;
+  let value: unknown;
+  switch (dependenciesField.status) {
+    case "malformed":
+      return {
+        status: "malformed",
+        location: "dependencies",
+        value: dependenciesField.value,
+      };
+    case "absent":
+      return { status: "missing", source: { kind: "dependency" } };
+    case "present":
+      value = dependenciesField.entries.get(KERNEL_PACKAGE_NAME);
+      break;
+    default: {
+      const unhandled: never = dependenciesField;
+      return unhandled;
+    }
+  }
   if (value === undefined) {
     return { status: "missing", source: { kind: "dependency" } };
   }
@@ -312,10 +326,7 @@ export function kernelPinRefusalText(
   switch (refusal.status) {
     case "missing":
       return {
-        cause:
-          refusal.source.kind === "dependency"
-            ? `${PACKAGE_FILE} has no dependencies.${KERNEL_PACKAGE_NAME} Pin`
-            : `${PACKAGE_FILE} ${entryName(refusal.source)} is missing`,
+        cause: `${PACKAGE_FILE} ${entryName(refusal.source)} is missing`,
         repair: `add "${KERNEL_PACKAGE_NAME}" pinned to ${FULL_COMMIT} in ${placeName(refusal.source)}`,
       };
     case "invalid":

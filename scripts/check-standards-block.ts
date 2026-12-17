@@ -51,6 +51,12 @@ export const agentDocBlocks = [
   },
 ] as const satisfies readonly RecordedBlock[];
 
+export const glossaryBlock = {
+  file: "GLOSSARY.md",
+  block: "agent-repo-template-glossary",
+  field: "glossaryBlockSha256",
+} as const satisfies RecordedBlock;
+
 const recordedBlocks: readonly RecordedBlock[] = [
   {
     file: "CODING_STANDARDS.md",
@@ -83,6 +89,7 @@ const recordedBlocks: readonly RecordedBlock[] = [
     field: "pullRequestsBlockSha256",
   },
   ...agentDocBlocks,
+  glossaryBlock,
 ];
 
 function recordedSha256(root: string, field: string): string {
@@ -152,7 +159,7 @@ if (import.meta.main)
     {
       check: "check:standards-block",
       repair:
-        "run it from a repository that holds package.json, .template.json, CODING_STANDARDS.md, AGENTS.md and the docs/agents/ pages it checks; restore a missing or unreadable one from the Template upgrade, then run bun run check:standards-block again.",
+        "run it from a repository that holds package.json, .template.json, CODING_STANDARDS.md, AGENTS.md, GLOSSARY.md and the docs/agents/ pages it checks; restore a missing or unreadable one from the Template upgrade, then run bun run check:standards-block again.",
       exitCode: 2,
     },
     () => {

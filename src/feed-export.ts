@@ -312,7 +312,8 @@ export function parseSourceLocator(locator: string): DecodedCompassLocator {
   let text: string;
   try {
     text = utf8Decoder.decode(decoded.bytes);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
     return {
       kind: "invalid",
       reason: "Locator opaque payload is not valid UTF-8.",

@@ -262,7 +262,7 @@ export function buildIngestionArchive(options: {
           },
         };
       } finally {
-        await unlink(stagingPath).catch(() => undefined);
+        await unlink(stagingPath).catch((_error: unknown) => undefined);
       }
     },
 

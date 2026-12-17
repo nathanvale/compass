@@ -25,7 +25,7 @@ const bunBuiltInReaders = [
   "strip-json-comments",
 ];
 const bunBuiltInReaderMessage =
-  "Use Bun's built-in reader: Bun.YAML, Bun.TOML or Bun.JSONC.";
+  "Use Bun's built-in reader: Bun.YAML, Bun.TOML or Bun.JSONC. Repair: remove this third-party parser import and use Bun.YAML, Bun.TOML or Bun.JSONC.";
 
 const repository = {
   rules: {
@@ -92,6 +92,10 @@ export default tseslint.config(
       "no-console": "error",
       "repository/no-locale-compare": "error",
       "repository/no-in-operator": "error",
+      "@typescript-eslint/consistent-type-assertions": [
+        "error",
+        { assertionStyle: "never" },
+      ],
     },
   },
   {
@@ -125,7 +129,7 @@ export default tseslint.config(
           selector:
             "CallExpression[callee.object.name='process'][callee.property.name='exit']",
           message:
-            "Set process.exitCode and let the run end; process.exit can cut a write to a pipe short.",
+            "process.exit can cut a write to a pipe short. Repair: set process.exitCode and let the run end.",
         },
       ],
       "repository/no-locale-compare": "error",
@@ -136,6 +140,13 @@ export default tseslint.config(
     files: ["**/*.{ts,mts,cts,mjs}"],
     plugins: { repository },
     rules: {
+      "preserve-caught-error": [
+        "error",
+        {
+          requireCatchParameter: true,
+          errorClassNames: [{ name: "CliError", argumentPosition: 6 }],
+        },
+      ],
       "repository/no-comments": "error",
       "repository/no-host-path-literal": "error",
     },
@@ -201,6 +212,11 @@ export default tseslint.config(
     ignores: signalEntries.map(({ path }) => path),
     plugins: { repository },
     rules: { "repository/entry-names-repair": "error" },
+  },
+  {
+    files: ["src/**/*.ts", "scripts/**/*.ts"],
+    plugins: { repository },
+    rules: { "repository/no-swallowed-catch": "error" },
   },
   {
     files: [

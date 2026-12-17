@@ -130,14 +130,9 @@ export function testFilePlaces(areas: readonly TestArea[]): string[] {
   ]);
 }
 
-export function readRepository(root: string): Repository {
-  const path = join(root, file);
-  if (!existsSync(path))
-    throw new Error(
-      `${file} is missing at ${root}. Each repository that runs these gates describes itself there. Repair: start from the template's ${file}, and set its web address and test areas.`,
-    );
+export function parseRepository(text: string): Repository {
   const description = fields(
-    JSON.parse(readFileSync(path, "utf8")),
+    JSON.parse(text),
     "the file",
     ["web", "checkCommitsSince", "testAreas"],
     [citableOrigins, recordedOrigin],
@@ -162,4 +157,13 @@ export function readRepository(root: string): Repository {
       ),
     ],
   };
+}
+
+export function readRepository(root: string): Repository {
+  const path = join(root, file);
+  if (!existsSync(path))
+    throw new Error(
+      `${file} is missing at ${root}. Each repository that runs these gates describes itself there. Repair: start from the template's ${file}, and set its web address and test areas.`,
+    );
+  return parseRepository(readFileSync(path, "utf8"));
 }

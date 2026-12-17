@@ -270,7 +270,8 @@ export function readProgramMailMessage(
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return {
       ok: false,
       reason:

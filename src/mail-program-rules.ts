@@ -43,7 +43,8 @@ export function buildMailProgramEnvironment(
 export const readProgramJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
-  } catch {
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return undefined;
   }
 };

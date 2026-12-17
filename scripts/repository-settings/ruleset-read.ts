@@ -5,6 +5,7 @@ import type {
 } from "./github-seam.ts";
 import { checkLiveRuleset, rulesetRecord } from "./ruleset-record.ts";
 import {
+  compareText,
   isPlainRecord,
   ownField,
   readText,
@@ -67,16 +68,33 @@ const isPlanLimitError = (
   );
 };
 
+function sameSortedStrings(
+  actual: unknown,
+  wanted: readonly string[],
+): boolean {
+  if (!Array.isArray(actual)) return false;
+  const sortedWanted = [...wanted].sort(compareText);
+  return (
+    actual.length === sortedWanted.length &&
+    sortedWanted.every((value, index) => actual[index] === value)
+  );
+}
+
 function sameTargetAndConditions(
   candidate: Record<string, unknown>,
   definition: SettingsDefinition,
 ): boolean {
   const norm = rulesetRecord(candidate);
-  const inc = ownField(ownField(norm["conditions"], "ref_name"), "include");
+  const refName = ownField(norm["conditions"], "ref_name");
+  const inc = ownField(refName, "include");
+  const exc = ownField(refName, "exclude");
   return (
     norm["target"] === definition.ruleset.target &&
     Array.isArray(inc) &&
-    definition.ruleset.conditions.ref_name.include.every((x) => inc.includes(x))
+    definition.ruleset.conditions.ref_name.include.every((x) =>
+      inc.includes(x),
+    ) &&
+    sameSortedStrings(exc, definition.ruleset.conditions.ref_name.exclude)
   );
 }
 
@@ -125,20 +143,25 @@ function rulesetsListError(
   );
 }
 
+type ListedRulesetSummary = RulesetSummary & {
+  readonly sourceType?: string;
+};
+
+const knownRulesetTargets = new Set(["branch", "tag", "push"]);
+
 async function findCandidateRulesets(
   seam: SettingsSeam,
   slug: RepositoryTarget,
   base: string,
-  repoRulesets: readonly unknown[],
+  repoRulesets: readonly ListedRulesetSummary[],
   definition: SettingsDefinition,
 ): Promise<
   | { readonly ok: true; readonly candidates: readonly RulesetSummary[] }
   | SettingsRefusal
 > {
-  const candidates: { id: number; name: string }[] = [];
+  const candidates: RulesetSummary[] = [];
   for (const summary of repoRulesets) {
-    const id = Number(ownField(summary, "id"));
-    const name = readText(ownField(summary, "name"));
+    const { id, name } = summary;
     const detail = await seam.request(
       "GET",
       `${base}/rulesets/${String(id)}?includes_parents=false`,
@@ -151,30 +174,44 @@ async function findCandidateRulesets(
       );
     if (!isPlainRecord(detail.body))
       return unreadableFieldsRefusal(slug, [`rulesets.${String(id)}`]);
+    const target = ownField(detail.body, "target");
+    if (typeof target !== "string" || !knownRulesetTargets.has(target))
+      return unreadableFieldsRefusal(slug, [`rulesets.${String(id)}.target`]);
+    if (target !== definition.ruleset.target) continue;
+    const unreadable = checkLiveRuleset(detail.body);
+    if (unreadable.length > 0) return unreadableFieldsRefusal(slug, unreadable);
     if (sameTargetAndConditions({ ...detail.body }, definition))
       candidates.push({ id, name });
   }
   return { ok: true, candidates };
 }
 
-const isValidRulesetSummary = (entry: unknown): boolean =>
-  isPlainRecord(entry) &&
-  typeof ownField(entry, "id") === "number" &&
-  Number.isSafeInteger(ownField(entry, "id")) &&
-  typeof ownField(entry, "name") === "string" &&
-  (ownField(entry, "source_type") === undefined ||
-    typeof ownField(entry, "source_type") === "string");
+function parseRulesetSummary(entry: unknown): ListedRulesetSummary | undefined {
+  if (!isPlainRecord(entry)) return undefined;
+  const id = ownField(entry, "id");
+  const name = ownField(entry, "name");
+  const sourceType = ownField(entry, "source_type");
+  if (
+    typeof id !== "number" ||
+    !Number.isSafeInteger(id) ||
+    id <= 0 ||
+    typeof name !== "string" ||
+    (sourceType !== undefined && typeof sourceType !== "string")
+  )
+    return undefined;
+  return sourceType === undefined ? { id, name } : { id, name, sourceType };
+}
 
 async function readAllRulesetSummaries(
   seam: SettingsSeam,
   slug: RepositoryTarget,
   isPrivate: boolean,
 ): Promise<
-  | { readonly ok: true; readonly summaries: readonly unknown[] }
+  | { readonly ok: true; readonly summaries: readonly ListedRulesetSummary[] }
   | SettingsRefusal
 > {
   const base = repoBase(slug);
-  const allSummaries: unknown[] = [];
+  const allSummaries: ListedRulesetSummary[] = [];
   for (let page = 1; page <= maxRulesetPages; page += 1) {
     const response = await seam.request(
       "GET",
@@ -185,9 +222,12 @@ async function readAllRulesetSummaries(
     if (!Array.isArray(response.body))
       return unreadableFieldsRefusal(slug, ["rulesets"]);
     const entries = Array.from<unknown>(response.body);
-    if (entries.some((entry) => !isValidRulesetSummary(entry)))
-      return unreadableFieldsRefusal(slug, ["rulesets"]);
-    allSummaries.push(...entries);
+    for (const entry of entries) {
+      const parsed = parseRulesetSummary(entry);
+      if (parsed === undefined)
+        return unreadableFieldsRefusal(slug, ["rulesets"]);
+      allSummaries.push(parsed);
+    }
     if (entries.length < rulesetsPerPage)
       return { ok: true, summaries: allSummaries };
   }
@@ -204,28 +244,25 @@ export async function readRulesetByName(
   const listed = await readAllRulesetSummaries(seam, slug, isPrivate);
   if (!listed.ok) return listed;
 
-  const repoRulesets = listed.summaries.filter((entry) => {
-    const sourceType = ownField(entry, "source_type");
-    return sourceType === undefined || sourceType === "Repository";
-  });
+  const repoRulesets = listed.summaries.filter(
+    (entry) =>
+      entry.sourceType === undefined || entry.sourceType === "Repository",
+  );
   const matched = repoRulesets.filter(
-    (entry) => ownField(entry, "name") === definition.ruleset.name,
+    (entry) => entry.name === definition.ruleset.name,
   );
   if (matched.length > 1) {
     const repo = repoLabel(slug);
-    const ids = matched.map((e) => String(ownField(e, "id"))).join(", ");
+    const ids = matched.map((entry) => String(entry.id)).join(", ");
     return refusal(
       "duplicate-ruleset",
       `Found ${String(matched.length)} rulesets named ${JSON.stringify(definition.ruleset.name)} on ${repo} (ids: ${ids}).`,
       `remove or rename the duplicate rulesets (${ids}) on ${repo}, then rerun bun run repo-settings.`,
     );
   }
-  if (matched.length === 1)
-    return await readSingleRulesetDetail(
-      seam,
-      slug,
-      Number(ownField(matched[0], "id")),
-    );
+  const singleMatch = matched[0];
+  if (matched.length === 1 && singleMatch !== undefined)
+    return await readSingleRulesetDetail(seam, slug, singleMatch.id);
   const candidates = await findCandidateRulesets(
     seam,
     slug,

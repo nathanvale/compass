@@ -112,7 +112,8 @@ async function readBoundedRegularFile(
       reason: `Could not read ${filePath} (${code}). Repair: check file permissions and retry.`,
     };
   } finally {
-    if (handle !== undefined) await handle.close().catch(() => undefined);
+    if (handle !== undefined)
+      await handle.close().catch((_error: unknown) => undefined);
   }
 }
 
@@ -217,7 +218,8 @@ async function resolveFolderAttachmentPath(
   let filename: string;
   try {
     filename = decodeURIComponent(sourceMessageId.slice(emlPrefix.length));
-  } catch {
+  } catch (error) {
+    if (!(error instanceof URIError)) throw error;
     return {
       ok: false,
       reason:

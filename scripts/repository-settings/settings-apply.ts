@@ -152,12 +152,18 @@ export async function applySettingsPlan(
           definition.repository.squash_merge_commit_message,
         has_wiki: definition.repository.has_wiki,
         has_projects: definition.repository.has_projects,
-        security_and_analysis: {
-          secret_scanning: { status: definition.repository.secret_scanning },
-          secret_scanning_push_protection: {
-            status: definition.repository.secret_scanning_push_protection,
-          },
-        },
+        ...(plan.securityAnalysisAvailable
+          ? {
+              security_and_analysis: {
+                secret_scanning: {
+                  status: definition.repository.secret_scanning,
+                },
+                secret_scanning_push_protection: {
+                  status: definition.repository.secret_scanning_push_protection,
+                },
+              },
+            }
+          : {}),
       },
     ],
     [

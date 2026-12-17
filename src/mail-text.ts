@@ -116,7 +116,9 @@ export function readMailTextPart(
   if (label !== undefined) {
     try {
       return new TextDecoder(label).decode(bytes);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof RangeError) && !(error instanceof TypeError))
+        throw error;
       return new TextDecoder("utf-8").decode(bytes);
     }
   }
@@ -213,7 +215,9 @@ function flushDecodedRun(
 ): string {
   try {
     return new TextDecoder(label).decode(Buffer.concat(chunks));
-  } catch {
+  } catch (error) {
+    if (!(error instanceof RangeError) && !(error instanceof TypeError))
+      throw error;
     return rawParts.join("");
   }
 }

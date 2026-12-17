@@ -19,10 +19,10 @@ const literalKey = (node) =>
     : node?.type === "TemplateLiteral" && node.expressions.length === 0
       ? node.quasis[0]?.value.cooked
       : undefined;
-export const propertyName = (node, context, depth = 0) =>
+export const propertyName = (node, context, state) =>
   node.computed
     ? context
-      ? knownString(context, node.property, depth)
+      ? knownString(context, node.property, state)
       : literalKey(node.property)
     : node.property.name;
 export const scopeEntry = (context, node) => {
@@ -74,27 +74,63 @@ const isOwnedProperty = (parent, node) =>
 const nextPatternParent = (node) => {
   const parent = node.parent;
   if (parent?.type === "ObjectPattern") return parent;
+  if (parent?.type === "VariableDeclarator" && parent.id === node)
+    return parent;
   return parent?.type === "AssignmentPattern" && parent.left === node
     ? parent
     : undefined;
 };
-const stepPattern = (current, keys, context) => {
-  if (!isOwnedProperty(current.parent, current))
-    return { next: nextPatternParent(current), failed: false };
-  const key = patternPropertyKey(current.parent, context);
+const stepProperty = (parent, steps, context) => {
+  const key = patternPropertyKey(parent, context);
   if (key === undefined) return { next: undefined, failed: true };
-  keys.push(key);
-  return { next: current.parent.parent, failed: false };
+  steps.push({ kind: "property", key });
+  return { next: parent.parent, failed: false };
+};
+const stepArrayElement = (parent, current, steps) => {
+  const index = parent.elements.indexOf(current);
+  if (index === -1) return { next: undefined, failed: true };
+  steps.push({ kind: "index", index });
+  return { next: parent, failed: false };
+};
+const stepRestElement = (parent) =>
+  parent.parent?.type === "ObjectPattern"
+    ? { next: parent.parent, failed: false }
+    : { next: undefined, failed: true };
+const stepPattern = (current, steps, context) => {
+  const parent = current.parent;
+  if (isOwnedProperty(parent, current))
+    return stepProperty(parent, steps, context);
+  if (parent?.type === "ArrayPattern")
+    return stepArrayElement(parent, current, steps);
+  if (parent?.type === "RestElement" && parent.argument === current)
+    return stepRestElement(parent);
+  return { next: nextPatternParent(current), failed: false };
 };
 const patternKeys = (declarator, identifier, context) => {
-  const keys = [];
+  const steps = [];
   let current = identifier;
   while (current && current !== declarator) {
-    const step = stepPattern(current, keys, context);
+    const step = stepPattern(current, steps, context);
     if (step.failed) return undefined;
     current = step.next;
   }
-  return keys.length > 0 ? keys.reverse() : undefined;
+  return current === declarator ? steps.reverse() : undefined;
+};
+const resolvePatternInit = (init, steps, next) => {
+  let node = bare(init);
+  let index = 0;
+  while (index < steps.length && steps[index].kind === "index") {
+    if (node?.type !== "ArrayExpression") return undefined;
+    const element = node.elements[steps[index].index];
+    if (!element || element.type === "SpreadElement") return undefined;
+    node = bare(element);
+    index += 1;
+  }
+  if (steps.slice(index).some((step) => step.kind !== "property"))
+    return undefined;
+  return steps
+    .slice(index)
+    .reduce((acc, step) => memberOf(acc, step.key), next(node));
 };
 const definitionTracers = {
   ImportBinding: (def) => {
@@ -109,9 +145,9 @@ const definitionTracers = {
   Variable: (def, node, next, context) => {
     const { id, init } = def.node;
     if (id === def.name) return next(init) ?? { name: node.name };
-    const keys = patternKeys(def.node, def.name, context);
-    if (!keys) return { name: node.name };
-    return keys.reduce(memberOf, next(init));
+    const steps = patternKeys(def.node, def.name, context);
+    if (!steps) return { name: node.name };
+    return resolvePatternInit(init, steps, next) ?? { name: node.name };
   },
 };
 const traceIdentifier = (node, next, context) => {
@@ -131,12 +167,17 @@ const tracers = {
       ? memberOf(next(node.object), name)
       : undefined;
   },
-  CallExpression: (node, _next, context) =>
-    node.callee.type === "Identifier" &&
-    node.callee.name === "require" &&
-    !scopeEntry(context, node.callee)?.defs.length
-      ? moduleObject(context, node.arguments[0])
-      : undefined,
+  CallExpression: (node, next, context) => {
+    const callee = next(node.callee);
+    if (
+      (callee?.module === "global" || callee?.module === "module") &&
+      callee.name === "require"
+    )
+      return moduleObject(context, node.arguments[0]);
+    if (callee?.module === "module" && callee.name === "createRequire")
+      return { module: "module", name: "require" };
+    return undefined;
+  },
   ImportExpression: (node, _next, context) =>
     moduleObject(context, node.source),
   AwaitExpression: (node, next) => next(node.argument),
@@ -153,12 +194,13 @@ export const origin = (context, node, depth = 0) => {
       )
     : undefined;
 };
-const staticTemplate = (context, node, depth) => {
+const createBudget = () => ({ seen: new Set(), steps: 0 });
+const staticTemplate = (context, node, state) => {
   const head = node.quasis[0]?.value.cooked;
   if (typeof head !== "string") return undefined;
   let out = head;
   for (let index = 0; index < node.expressions.length; index++) {
-    const part = knownString(context, node.expressions[index], depth + 1);
+    const part = knownString(context, node.expressions[index], state);
     const tail = node.quasis[index + 1]?.value.cooked;
     if (part === undefined || typeof tail !== "string") return undefined;
     out += part + tail;
@@ -166,46 +208,52 @@ const staticTemplate = (context, node, depth) => {
   return out;
 };
 const comma = { type: "Literal", value: "," };
-const foldAll = (context, nodes, depth) => {
-  const parts = nodes.map((node) => knownString(context, node, depth));
+const foldAll = (context, nodes, state) => {
+  const parts = nodes.map((node) => knownString(context, node, state));
   return parts.includes(undefined) ? undefined : parts;
 };
 const staticFolders = {
   Literal: (_context, node) =>
     typeof node.value === "string" ? node.value : undefined,
   TemplateLiteral: staticTemplate,
-  BinaryExpression: (context, node, depth) => {
+  BinaryExpression: (context, node, state) => {
     if (node.operator !== "+") return undefined;
-    const left = knownString(context, node.left, depth + 1);
-    const right = knownString(context, node.right, depth + 1);
+    const left = knownString(context, node.left, state);
+    const right = knownString(context, node.right, state);
     return left !== undefined && right !== undefined ? left + right : undefined;
   },
-  CallExpression: (context, { callee, arguments: args }, depth) => {
+  CallExpression: (context, { callee, arguments: args }, state) => {
     if (
       callee.type !== "MemberExpression" ||
       callee.object.type !== "ArrayExpression" ||
-      propertyName(callee, context, depth + 1) !== "join"
+      propertyName(callee, context, state) !== "join"
     )
       return undefined;
     const parts = foldAll(
       context,
       [...args, comma, ...callee.object.elements],
-      depth + 1,
+      state,
     );
     return parts?.slice(args.length + 1).join(parts[0]);
   },
-  Identifier: (context, node, depth) => {
+  Identifier: (context, node, state) => {
     const def = scopeEntry(context, node)?.defs[0];
-    return def?.type === "Variable" &&
-      def.parent?.kind === "const" &&
-      def.node.id === def.name
-      ? knownString(context, def.node.init, depth + 1)
-      : undefined;
+    if (
+      def?.type !== "Variable" ||
+      def.parent?.kind !== "const" ||
+      def.node.id !== def.name ||
+      state.seen.has(def.node)
+    )
+      return undefined;
+    state.seen.add(def.node);
+    const value = knownString(context, def.node.init, state);
+    state.seen.delete(def.node);
+    return value;
   },
 };
-export const knownString = (context, node, depth = 0) => {
+export const knownString = (context, node, state = createBudget()) => {
   const inner = bare(node);
-  return inner && depth < 8
-    ? staticFolders[inner.type]?.(context, inner, depth)
-    : undefined;
+  if (!inner || state.steps >= 256) return undefined;
+  state.steps += 1;
+  return staticFolders[inner.type]?.(context, inner, state);
 };
