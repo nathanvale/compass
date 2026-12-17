@@ -2,6 +2,11 @@ import type { MailAttachmentTarget, MailMessage } from "./mail-attachment.ts";
 import { checkMailAttachment } from "./mail-attachment.ts";
 import type { SourceMessageId } from "./mail-config.ts";
 import { EpochMs, MailMessageId } from "./mail-config.ts";
+import {
+  readMailBodyBytes,
+  readMailSubject,
+  readMailTextPart,
+} from "./mail-text.ts";
 
 export type MailHeaderEntry = { readonly name: string; readonly value: string };
 
@@ -22,152 +27,18 @@ export const readMailHeader = (
   return headers.find((header) => header.name.toLowerCase() === lower)?.value;
 };
 
-type TextDecoderLabel = NonNullable<
-  ConstructorParameters<typeof TextDecoder>[0]
->;
-
-const charsetLabelMap: ReadonlyMap<string, TextDecoderLabel> = new Map<
-  string,
-  TextDecoderLabel
->([
-  ["utf-8", "utf-8"],
-  ["utf8", "utf-8"],
-  ["unicode-1-1-utf-8", "utf-8"],
-  ["us-ascii", "utf-8"],
-  ["ascii", "utf-8"],
-  ["iso-8859-1", "iso-8859-1"],
-  ["iso8859-1", "iso-8859-1"],
-  ["iso_8859-1", "iso-8859-1"],
-  ["latin1", "iso-8859-1"],
-  ["l1", "iso-8859-1"],
-  ["windows-1252", "windows-1252"],
-  ["cp1252", "windows-1252"],
-  ["x-cp1252", "windows-1252"],
-  ["windows-1250", "windows-1250"],
-  ["cp1250", "windows-1250"],
-  ["windows-1251", "windows-1251"],
-  ["cp1251", "windows-1251"],
-  ["windows-1253", "windows-1253"],
-  ["windows-1254", "windows-1254"],
-  ["windows-1255", "windows-1255"],
-  ["windows-1256", "windows-1256"],
-  ["windows-1257", "windows-1257"],
-  ["windows-1258", "windows-1258"],
-  ["iso-8859-2", "iso-8859-2"],
-  ["iso-8859-3", "iso-8859-3"],
-  ["iso-8859-4", "iso-8859-4"],
-  ["iso-8859-5", "iso-8859-5"],
-  ["iso-8859-6", "iso-8859-6"],
-  ["iso-8859-7", "iso-8859-7"],
-  ["iso-8859-8", "iso-8859-8"],
-  ["iso-8859-10", "iso-8859-10"],
-  ["iso-8859-13", "iso-8859-13"],
-  ["iso-8859-14", "iso-8859-14"],
-  ["iso-8859-15", "iso-8859-15"],
-  ["iso-8859-16", "iso-8859-16"],
-  ["utf-16le", "utf-16le"],
-  ["utf-16be", "utf-16be"],
-  ["koi8-r", "koi8-r"],
-  ["koi8-u", "koi8-u"],
-  ["macintosh", "macintosh"],
-  ["shift_jis", "shift_jis"],
-  ["euc-jp", "euc-jp"],
-  ["iso-2022-jp", "iso-2022-jp"],
-  ["gbk", "gbk"],
-  ["gb18030", "gb18030"],
-  ["big5", "big5"],
-  ["euc-kr", "euc-kr"],
-]);
-
-function resolveCharsetLabel(
-  charset: string | undefined,
-): TextDecoderLabel | undefined {
-  if (charset === undefined) return undefined;
-  const normalized = charset
-    .trim()
-    .replace(/^["']|["']$/g, "")
-    .toLowerCase();
-  return charsetLabelMap.get(normalized);
-}
-
-function decodeBytesWithCharset(
-  bytes: Buffer,
-  charset: string | undefined,
-): string {
-  const label = resolveCharsetLabel(charset);
-  if (label !== undefined) {
-    try {
-      return new TextDecoder(label).decode(bytes);
-    } catch {
-      return new TextDecoder("utf-8").decode(bytes);
-    }
-  }
-  return new TextDecoder("utf-8").decode(bytes);
-}
-
-function decodeHexEscapedBytes(
-  input: string,
-  underscoreAsSpace: boolean,
-): Buffer {
-  const bytes: number[] = [];
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    if (underscoreAsSpace && ch === "_") {
-      bytes.push(0x20);
-      continue;
-    }
-    if (ch === "=" && i + 2 < input.length) {
-      const hex = input.slice(i + 1, i + 3);
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        bytes.push(Number.parseInt(hex, 16));
-        i += 2;
-        continue;
-      }
-    }
-    bytes.push(input.charCodeAt(i) & 0xff);
-  }
-  return Buffer.from(bytes);
-}
-
-function decodeSingleEncodedWord(
-  fullMatch: string,
-  rawCharset: string,
-  encoding: string,
-  payload: string,
-): string {
-  const label = resolveCharsetLabel(rawCharset.split("*")[0]);
-  if (label === undefined) return fullMatch;
-  let bytes: Buffer;
-  if (encoding.toUpperCase() === "B") {
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) return fullMatch;
-    bytes = Buffer.from(payload, "base64");
-  } else {
-    bytes = decodeHexEscapedBytes(payload, true);
-  }
-  try {
-    return new TextDecoder(label).decode(bytes);
-  } catch {
-    return fullMatch;
-  }
-}
-
-export function readMailSubject(raw: string): string {
-  if (!raw.includes("=?")) return raw;
-  const collapsed = raw.replace(
-    /(=\?[^\s?]+\?[bBqQ]\?[^\s?]*\?=)[ \t\r\n]+(?==\?[^\s?]+\?[bBqQ]\?[^\s?]*\?=)/g,
-    "$1",
-  );
-  return collapsed.replace(
-    /=\?([^\s?]+)\?([bBqQ])\?([^\s?]*)\?=/g,
-    (fullMatch: string, charset: string, encoding: string, payload: string) =>
-      decodeSingleEncodedWord(fullMatch, charset, encoding, payload),
-  );
-}
+export { readMailSubject, readMailTextPart };
 
 function splitHeaderAndBody(rawLatin1: string): {
   readonly headerBlock: string;
   readonly bodyLatin1: string;
 } {
+  if (rawLatin1.startsWith("\r\n")) {
+    return { headerBlock: "", bodyLatin1: rawLatin1.slice(2) };
+  }
+  if (rawLatin1.startsWith("\n")) {
+    return { headerBlock: "", bodyLatin1: rawLatin1.slice(1) };
+  }
   const crlfSplit = rawLatin1.indexOf("\r\n\r\n");
   const lfSplit = rawLatin1.indexOf("\n\n");
   if (crlfSplit !== -1 && (lfSplit === -1 || crlfSplit < lfSplit))
@@ -223,20 +94,16 @@ function extractHeaderParam(
   return match?.[1] ?? match?.[2];
 }
 
-function decodeTransferBody(
-  bodyLatin1: string,
-  encoding: string | undefined,
-): Buffer {
-  const lower = (encoding ?? "7bit").trim().toLowerCase();
-  if (lower === "base64")
-    return Buffer.from(bodyLatin1.replace(/\s+/g, ""), "base64");
-  if (lower === "quoted-printable")
-    return decodeHexEscapedBytes(bodyLatin1.replace(/=\r?\n/g, ""), false);
-  return Buffer.from(bodyLatin1, "latin1");
-}
-
 const escapeRegExp = (value: string): string =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+function stripBoundaryEol(segment: string, boundaryEol: "\r\n" | "\n"): string {
+  if (boundaryEol === "\r\n" && segment.endsWith("\r\n")) {
+    return segment.slice(0, -2);
+  }
+  if (segment.endsWith("\n")) return segment.slice(0, -1);
+  return segment;
+}
 
 function splitMultipartBody(
   bodyLatin1: string,
@@ -244,21 +111,26 @@ function splitMultipartBody(
 ): readonly string[] | null {
   if (boundary.length === 0) return null;
   const pattern = new RegExp(
-    `^--${escapeRegExp(boundary)}(--)?[ \\t]*\\r?(?:\\n|$)`,
-    "gm",
+    `--${escapeRegExp(boundary)}(--)?[ \\t]*(\\r\\n|\\n|$)`,
+    "g",
   );
   const parts: string[] = [];
   let partStart: number | null = null;
+  let boundaryEol: "\r\n" | "\n" = "\r\n";
   let closed = false;
   for (const match of bodyLatin1.matchAll(pattern)) {
     const matchIndex = match.index;
+    if (matchIndex > 0 && bodyLatin1[matchIndex - 1] !== "\n") continue;
     if (partStart !== null) {
-      parts.push(bodyLatin1.slice(partStart, matchIndex).replace(/\r?\n$/, ""));
+      parts.push(
+        stripBoundaryEol(bodyLatin1.slice(partStart, matchIndex), boundaryEol),
+      );
     }
     if (match[1] === "--") {
       closed = true;
       break;
     }
+    boundaryEol = match[2] === "\n" ? "\n" : "\r\n";
     partStart = matchIndex + match[0].length;
   }
   if (!closed || parts.length === 0) return null;
@@ -275,17 +147,18 @@ function collectEmlLeafPart(options: {
   readonly textChunks: string[];
   readonly htmlChunks: string[];
   readonly leafParts: ParsedEmlPart[];
-}): void {
+}): boolean {
   const disposition = readMailHeader(options.headers, "Content-Disposition");
   const contentId = readMailHeader(options.headers, "Content-ID");
   const filename =
     extractHeaderParam(disposition, "filename") ??
     extractHeaderParam(options.contentTypeRaw, "name") ??
     "";
-  const decodedBytes = decodeTransferBody(
+  const decodedBytes = readMailBodyBytes(
     options.bodyLatin1,
     readMailHeader(options.headers, "Content-Transfer-Encoding"),
   );
+  if (decodedBytes === null) return false;
   if (
     checkMailAttachment({
       disposition,
@@ -301,13 +174,17 @@ function collectEmlLeafPart(options: {
       filename: filename || `part-${options.partId || "0"}`,
       decodedBytes,
     });
-    return;
+    return true;
   }
-  const charset = extractHeaderParam(options.contentTypeRaw, "charset");
   if (options.mimeType === "text/plain")
-    options.textChunks.push(decodeBytesWithCharset(decodedBytes, charset));
+    options.textChunks.push(
+      readMailTextPart(decodedBytes, options.contentTypeRaw),
+    );
   else if (options.mimeType === "text/html")
-    options.htmlChunks.push(decodeBytesWithCharset(decodedBytes, charset));
+    options.htmlChunks.push(
+      readMailTextPart(decodedBytes, options.contentTypeRaw),
+    );
+  return true;
 }
 
 type MimeWalkOptions = {
@@ -365,7 +242,7 @@ function parseMimeTree(options: MimeWalkOptions): boolean {
       options.inRelated || mimeType === "multipart/related",
     );
   }
-  collectEmlLeafPart({
+  return collectEmlLeafPart({
     headers,
     contentTypeRaw,
     mimeType: mimeType.startsWith("multipart/") ? "text/plain" : mimeType,
@@ -376,7 +253,6 @@ function parseMimeTree(options: MimeWalkOptions): boolean {
     htmlChunks: options.htmlChunks,
     leafParts: options.leafParts,
   });
-  return true;
 }
 
 export function readFolderMailMessage(options: {

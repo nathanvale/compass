@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type {
   ProgramRequest,
@@ -15,6 +22,7 @@ import {
   SourceMessageId,
 } from "../src/mail-config.ts";
 import { buildProgramMailSource } from "../src/mail-program-source.ts";
+import { readProgramMailMessage } from "../src/mail-message.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];
@@ -306,6 +314,8 @@ describe("buildProgramMailSource exit-code and argument rules", () => {
     const realOut = join(root, "real-out");
     const linkOut = join(root, "link-out");
     mkdirSync(realOut, { recursive: true });
+    const existingDoc = join(realOut, "doc.pdf");
+    writeFileSync(existingDoc, "ORIGINAL_UNTOUCHED");
     symlinkSync(realOut, linkOut);
     const stub = makeStub((request) => {
       const targetOut = request.args[request.args.indexOf("--out") + 1] ?? "";
@@ -335,9 +345,48 @@ describe("buildProgramMailSource exit-code and argument rules", () => {
       signal: new AbortController().signal,
     });
     expect(res.ok).toBe(false);
+    expect(stub.requests).toHaveLength(0);
     if (!res.ok) {
       expect(res.causeCode).toBe("DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE");
       expect(res.reason).toContain("ELOOP");
+    }
+    expect(readFileSync(existingDoc, "utf8")).toBe("ORIGINAL_UNTOUCHED");
+    expect(readdirSync(realOut)).toEqual(["doc.pdf"]);
+  });
+
+  test("rejects dash-prefixed and control-char attachmentId as GOG_PARSE_FAILED", () => {
+    const msgId = mustParse(SourceMessageId.parse("msg_rules"));
+    for (const badId of ["-ANGjdJ8_bad", "att\nctrl"]) {
+      const parsed = readProgramMailMessage(
+        msgId,
+        JSON.stringify({
+          message: {
+            id: "msg_rules",
+            internalDate: String(windowStart.value + 1_000),
+            labelIds: ["INBOX"],
+            payload: {
+              mimeType: "multipart/mixed",
+              headers: [],
+              parts: [
+                {
+                  partId: "1",
+                  mimeType: "application/pdf",
+                  filename: "doc.pdf",
+                  headers: [
+                    {
+                      name: "Content-Disposition",
+                      value: 'attachment; filename="doc.pdf"',
+                    },
+                  ],
+                  body: { attachmentId: badId, size: 10 },
+                },
+              ],
+            },
+          },
+        }),
+      );
+      expect(parsed.ok, badId).toBe(false);
+      if (!parsed.ok) expect(parsed.reason, badId).toContain("attachmentId");
     }
   });
 });

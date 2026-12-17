@@ -3,7 +3,13 @@ import { checkMailAttachment } from "./mail-attachment.ts";
 import type { SourceMessageId } from "./mail-config.ts";
 import { EpochMs, MailMessageId } from "./mail-config.ts";
 import type { MailHeaderEntry } from "./mail-folder-message.ts";
-import { readMailHeader, readMailSubject } from "./mail-folder-message.ts";
+import {
+  readMailHeader,
+  readMailSubject,
+  readMailTextPart,
+} from "./mail-folder-message.ts";
+import { checkProgramArg } from "./mail-program-rules.ts";
+import { readMailDataBytes } from "./mail-text.ts";
 import { readRuleRecord } from "./rules.ts";
 
 const maxMimeDepth = 32;
@@ -32,6 +38,11 @@ const readSafeSize = (record: unknown): number => {
     : 0;
 };
 
+type CollectAttachmentOutcome =
+  | { readonly status: "handled" }
+  | { readonly status: "not-attachment" }
+  | { readonly status: "invalid"; readonly reason: string };
+
 function collectGogPartAttachment(options: {
   readonly part: unknown;
   readonly body: unknown;
@@ -40,7 +51,7 @@ function collectGogPartAttachment(options: {
   readonly sourceMessageId: SourceMessageId;
   readonly inRelated: boolean;
   readonly attachments: MailAttachmentTarget[];
-}): boolean {
+}): CollectAttachmentOutcome {
   const filename = readStringField(options.part, "filename");
   const partId = readStringField(options.part, "partId");
   const isAttachment = checkMailAttachment({
@@ -51,37 +62,80 @@ function collectGogPartAttachment(options: {
     inRelated: options.inRelated,
   });
   const attachmentId = readStringField(options.body, "attachmentId");
-  if (attachmentId.length > 0 && !attachmentId.startsWith("-")) {
-    if (isAttachment) {
-      options.attachments.push({
-        sourceMessageId: options.sourceMessageId,
-        key: { kind: "mime", partId: partId || attachmentId },
-        payload: { kind: "remote", attachmentId },
-        filename: filename || partId || attachmentId,
-        contentType: options.mimeType || "application/octet-stream",
-        sizeBytes: readSafeSize(options.body),
-      });
+  if (attachmentId.length > 0) {
+    if (!isAttachment) return { status: "handled" };
+    if (!checkProgramArg(attachmentId)) {
+      return {
+        status: "invalid",
+        reason: "gog gmail get contains unsafe attachmentId.",
+      };
     }
-    return true;
+    options.attachments.push({
+      sourceMessageId: options.sourceMessageId,
+      key: { kind: "mime", partId: partId || attachmentId },
+      payload: { kind: "remote", attachmentId },
+      filename: filename || partId || attachmentId,
+      contentType: options.mimeType || "application/octet-stream",
+      sizeBytes: readSafeSize(options.body),
+    });
+    return { status: "handled" };
   }
   const bodyData = readStringField(options.body, "data");
   if (bodyData.length > 0 && isAttachment) {
-    const reportedSize = readSafeSize(options.body);
-    const sizeBytes =
-      reportedSize > 0
-        ? reportedSize
-        : Buffer.from(bodyData, "base64url").byteLength;
+    const decoded = readMailDataBytes(bodyData);
+    if (decoded === null) {
+      return {
+        status: "invalid",
+        reason: "gog gmail get contains invalid base64url attachment data.",
+      };
+    }
     options.attachments.push({
       sourceMessageId: options.sourceMessageId,
-      key: { kind: "mime", partId: partId || filename || "inline" },
+      key: {
+        kind: "mime",
+        partId:
+          partId || filename || `inline-${String(options.attachments.length)}`,
+      },
       payload: { kind: "inline", encodedData: bodyData },
       filename: filename || partId || "attachment",
       contentType: options.mimeType || "application/octet-stream",
-      sizeBytes,
+      sizeBytes: decoded.byteLength,
     });
-    return true;
+    return { status: "handled" };
   }
-  return false;
+  return { status: "not-attachment" };
+}
+
+type WalkPartsOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string };
+
+function collectGogTextPart(options: {
+  readonly mimeLower: string;
+  readonly body: unknown;
+  readonly headers: readonly MailHeaderEntry[];
+  readonly textChunks: string[];
+  readonly htmlChunks: string[];
+}): WalkPartsOutcome {
+  if (options.mimeLower !== "text/plain" && options.mimeLower !== "text/html") {
+    return { ok: true };
+  }
+  const rawData = readStringField(options.body, "data");
+  if (rawData.length === 0) return { ok: true };
+  const decodedBytes = readMailDataBytes(rawData);
+  if (decodedBytes === null) {
+    return {
+      ok: false,
+      reason: "gog gmail get contains invalid base64url body data.",
+    };
+  }
+  const decoded = readMailTextPart(
+    decodedBytes,
+    readMailHeader(options.headers, "Content-Type"),
+  );
+  if (options.mimeLower === "text/plain") options.textChunks.push(decoded);
+  else options.htmlChunks.push(decoded);
+  return { ok: true };
 }
 
 function walkGogParts(options: {
@@ -92,13 +146,15 @@ function walkGogParts(options: {
   readonly textChunks: string[];
   readonly htmlChunks: string[];
   readonly attachments: MailAttachmentTarget[];
-}): boolean {
-  if (options.depth > maxMimeDepth) return false;
+}): WalkPartsOutcome {
+  if (options.depth > maxMimeDepth) {
+    return { ok: false, reason: "gog gmail get MIME nesting exceeded depth." };
+  }
   const mimeType = readStringField(options.part, "mimeType");
   const mimeLower = mimeType.toLowerCase();
   const headers = readHeadersList(readRuleRecord(options.part, "headers"));
   const body = readRuleRecord(options.part, "body");
-  const wasAttachment = collectGogPartAttachment({
+  const outcome = collectGogPartAttachment({
     part: options.part,
     body,
     headers,
@@ -107,31 +163,33 @@ function walkGogParts(options: {
     inRelated: options.inRelated,
     attachments: options.attachments,
   });
-  if (!wasAttachment) {
-    const rawData = readStringField(body, "data");
-    if (
-      rawData.length > 0 &&
-      (mimeLower === "text/plain" || mimeLower === "text/html")
-    ) {
-      const decoded = Buffer.from(rawData, "base64url").toString("utf8");
-      if (mimeLower === "text/plain") options.textChunks.push(decoded);
-      else options.htmlChunks.push(decoded);
-    }
+  if (outcome.status === "invalid") {
+    return { ok: false, reason: outcome.reason };
+  }
+  if (outcome.status === "not-attachment") {
+    const textOutcome = collectGogTextPart({
+      mimeLower,
+      body,
+      headers,
+      textChunks: options.textChunks,
+      htmlChunks: options.htmlChunks,
+    });
+    if (!textOutcome.ok) return textOutcome;
   }
   const children = readRuleRecord(options.part, "parts");
-  if (!Array.isArray(children)) return true;
+  if (!Array.isArray(children)) return { ok: true };
   const childInRelated =
     options.inRelated || mimeLower.startsWith("multipart/related");
   for (const child of children) {
-    const childOk = walkGogParts({
+    const childOutcome = walkGogParts({
       ...options,
       part: child,
       inRelated: childInRelated,
       depth: options.depth + 1,
     });
-    if (!childOk) return false;
+    if (!childOutcome.ok) return childOutcome;
   }
-  return true;
+  return { ok: true };
 }
 
 const readStringArray = (raw: unknown): readonly string[] =>
@@ -171,9 +229,8 @@ export function readProgramMailMessage(
   const textChunks: string[] = [];
   const htmlChunks: string[] = [];
   const attachments: MailAttachmentTarget[] = [];
-  if (
-    payload !== undefined &&
-    !walkGogParts({
+  if (payload !== undefined) {
+    const walked = walkGogParts({
       part: payload,
       sourceMessageId,
       inRelated: false,
@@ -181,9 +238,9 @@ export function readProgramMailMessage(
       textChunks,
       htmlChunks,
       attachments,
-    })
-  )
-    return { ok: false, reason: "gog gmail get MIME nesting exceeded depth." };
+    });
+    if (!walked.ok) return walked;
+  }
   const fallbackBody = readStringField(parsed, "body");
   const rawSubject =
     readMailHeader(headers, "Subject") ??

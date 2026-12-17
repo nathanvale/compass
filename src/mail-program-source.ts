@@ -17,6 +17,7 @@ import {
 } from "./mail-attachment.ts";
 import type { MailAddress, MailConfig } from "./mail-config.ts";
 import { SourceMessageId } from "./mail-config.ts";
+import { readMailDataBytes, readMailDataSize } from "./mail-text.ts";
 import { readProgramMailMessage } from "./mail-message.ts";
 import {
   buildMailProgramEnvironment,
@@ -410,14 +411,23 @@ export function buildProgramMailSource(options: {
         return systemicFail(
           transientFail("Mail attachment download was aborted."),
         );
-      if (target.sizeBytes > maxBytes.value)
-        return providerDownloadFail(
-          `Attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
-        );
       const payload: MailAttachmentPayload = target.payload;
       switch (payload.kind) {
         case "inline": {
-          const bytes = Buffer.from(payload.encodedData, "base64url");
+          const decodedLength = readMailDataSize(payload.encodedData);
+          if (decodedLength === null)
+            return providerDownloadFail(
+              "Inline attachment data is empty or malformed base64url.",
+            );
+          if (decodedLength > maxBytes.value)
+            return providerDownloadFail(
+              `Attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
+            );
+          const bytes = readMailDataBytes(payload.encodedData);
+          if (bytes === null)
+            return providerDownloadFail(
+              "Inline attachment data is empty or malformed base64url.",
+            );
           return await writeStagedAttachment({
             outputPath,
             bytes,
@@ -426,6 +436,10 @@ export function buildProgramMailSource(options: {
           });
         }
         case "remote": {
+          if (target.sizeBytes > maxBytes.value)
+            return providerDownloadFail(
+              `Attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
+            );
           if (
             !checkProgramArg(payload.attachmentId) ||
             !checkProgramArg(outputPath)

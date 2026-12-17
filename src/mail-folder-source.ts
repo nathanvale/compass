@@ -11,6 +11,7 @@ import type {
 import { readCauseCode, writeStagedAttachment } from "./mail-attachment.ts";
 import type { MailConfig } from "./mail-config.ts";
 import { SourceMessageId } from "./mail-config.ts";
+import { readMailDataBytes, readMailDataSize } from "./mail-text.ts";
 import { readFolderMailMessage } from "./mail-folder-message.ts";
 
 const maxEmlBytes = 50 * 1024 * 1024;
@@ -107,7 +108,7 @@ async function readBoundedRegularFile(
     const code = readCauseCode(error);
     return { ok: false, code, reason: `Could not read ${filePath} (${code}).` };
   } finally {
-    if (handle !== undefined) await handle.close();
+    if (handle !== undefined) await handle.close().catch(() => undefined);
   }
 }
 
@@ -391,23 +392,43 @@ export function buildFolderMailSource(options: {
     async downloadAttachment({ target, outputPath, maxBytes, signal }) {
       const abortMsg = "Mail folder attachment download was aborted.";
       if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
-      if (target.sizeBytes > maxBytes.value)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
-          ),
-        );
       const payload: MailAttachmentPayload = target.payload;
       switch (payload.kind) {
         case "inline": {
+          const decodedLength = readMailDataSize(payload.encodedData);
+          if (decodedLength === null)
+            return folderDownloadFail(
+              folderUnavailable(
+                "Inline attachment data is empty or malformed base64url.",
+              ),
+            );
+          if (decodedLength > maxBytes.value)
+            return folderDownloadFail(
+              folderUnavailable(
+                `Attachment size (${String(decodedLength)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
+              ),
+            );
+          const bytes = readMailDataBytes(payload.encodedData);
+          if (bytes === null)
+            return folderDownloadFail(
+              folderUnavailable(
+                "Inline attachment data is empty or malformed base64url.",
+              ),
+            );
           return await writeStagedAttachment({
             outputPath,
-            bytes: Buffer.from(payload.encodedData, "base64url"),
+            bytes,
             maxBytes: maxBytes.value,
             signal,
           });
         }
         case "remote": {
+          if (target.sizeBytes > maxBytes.value)
+            return folderDownloadFail(
+              folderUnavailable(
+                `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
+              ),
+            );
           return await downloadRemoteFolderAttachment({
             folderPath,
             sourceMessageId: target.sourceMessageId,
