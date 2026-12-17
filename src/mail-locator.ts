@@ -4,14 +4,11 @@ import type {
   IngestedItemV1,
   IngestionDeclarations,
 } from "agent-wiki-core/ingestion";
-import { opaqueCode } from "agent-wiki-core/ingestion";
+import { opaqueBytes, opaqueCode } from "agent-wiki-core/ingestion";
 import type { ExportSubject, ExportWindow, StoreEpoch } from "./feed-export.ts";
 import { buildCompassBatch, buildFeedLocator } from "./feed-export.ts";
-import type {
-  ContentFingerprint,
-  MailAttachmentKey,
-  MailMessageId,
-} from "./mail-config.ts";
+import type { MailAttachmentKey, MailMessageId } from "./mail-config.ts";
+import { ContentFingerprint } from "./mail-config.ts";
 import type { FeedItemId } from "./rules.ts";
 
 const mailLocatorPrefix = "compass:mail/v1";
@@ -20,6 +17,8 @@ const captureLocatorPrefix = "compass-capture:item/v1";
 const feedLocatorPrefix = "compass:feed/v1.";
 const mailDomainSeparator = "compass:mail:v1\0";
 const mailAttachmentDomainSeparator = "compass:mail/attachment:v1\0";
+const mailOrCaptureLocatorPattern =
+  /^(compass:mail|compass:mail\/attachment|compass-capture:item)\/v([1-9][0-9]*)\.([a-z][a-z0-9]{0,199})$/;
 
 export const maxMailBatchItems = 5_000;
 
@@ -109,6 +108,59 @@ export function buildMailAttachmentLocator(
 export function buildCaptureLocator(fingerprint: ContentFingerprint): string {
   const code = buildOpaqueHash(Buffer.from(fingerprint.value, "hex"));
   return `${captureLocatorPrefix}.${code}`;
+}
+
+type DecodedMailOrCaptureLocator =
+  | { readonly kind: "mail"; readonly snapshotId: string }
+  | { readonly kind: "mail-attachment"; readonly snapshotId: string }
+  | { readonly kind: "capture"; readonly fingerprint: ContentFingerprint }
+  | { readonly kind: "version-unknown" }
+  | { readonly kind: "invalid"; readonly reason: string };
+
+export function parseMailCaptureLocator(
+  locator: string,
+): DecodedMailOrCaptureLocator {
+  const match = mailOrCaptureLocatorPattern.exec(locator);
+  if (match === null) {
+    return {
+      kind: "invalid",
+      reason:
+        "Locator does not match compass:mail, compass:mail/attachment, or compass-capture:item v<N>.<opaqueCode>.",
+    };
+  }
+  const family = match[1];
+  const versionText = match[2];
+  const code = match[3];
+  if (versionText !== "1") return { kind: "version-unknown" };
+  if (family === undefined || code === undefined) {
+    return { kind: "invalid", reason: "Locator is missing opaque code." };
+  }
+  const decoded = opaqueBytes(code);
+  if (!decoded.ok || decoded.bytes.byteLength !== 32) {
+    return {
+      kind: "invalid",
+      reason: "Locator opaque code is not a valid 32-byte SHA-256 payload.",
+    };
+  }
+  const reencoded = opaqueCode(decoded.bytes);
+  if (!reencoded.ok || `${family}/v1.${reencoded.code}` !== locator) {
+    return {
+      kind: "invalid",
+      reason: "Locator opaque code is not canonical.",
+    };
+  }
+  const hexDigest = Buffer.from(decoded.bytes).toString("hex");
+  if (family === "compass:mail") {
+    return { kind: "mail", snapshotId: hexDigest };
+  }
+  if (family === "compass:mail/attachment") {
+    return { kind: "mail-attachment", snapshotId: hexDigest };
+  }
+  const parsedFingerprint = ContentFingerprint.parse(hexDigest);
+  if (!parsedFingerprint.ok) {
+    return { kind: "invalid", reason: parsedFingerprint.reason };
+  }
+  return { kind: "capture", fingerprint: parsedFingerprint.value };
 }
 
 function buildCaptureItemId(fingerprint: ContentFingerprint): string {

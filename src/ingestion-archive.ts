@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
+import type { OriginalOutcome } from "agent-wiki-core/ingestion";
 import type {
   StageCaptureActions,
   StageCaptureInput,
@@ -17,6 +18,8 @@ import {
   checkAttachmentBlobs,
   writeMailSnapshots,
 } from "./ingestion-archive-mail.ts";
+import type { ArchiveReadOptions } from "./ingestion-archive-read.ts";
+import { readArchiveSnapshot } from "./ingestion-archive-read.ts";
 import type {
   DeadLetterArchiveInput,
   DeadLetterEntry,
@@ -142,6 +145,10 @@ export type IngestionArchive = {
     readonly effectiveSinceMs: number;
     readonly untilMs: number;
   }) => Promise<RuleCheck<readonly CaptureSnapshotRecord[]>>;
+  readonly readOriginal: (
+    locator: string,
+    options?: ArchiveReadOptions,
+  ) => Promise<OriginalOutcome>;
 };
 
 const archiveFolders: readonly (readonly string[])[] = [
@@ -353,5 +360,7 @@ export function buildIngestionArchive(options: {
       listArchiveResolvedStubs(outDir, window),
     listCapturedItemsInWindow: async (window) =>
       listArchiveCapturedItems(outDir, window),
+    readOriginal: async (locator, readOptions) =>
+      readArchiveSnapshot(outDir, locator, readOptions),
   };
 }
