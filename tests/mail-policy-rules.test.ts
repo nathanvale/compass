@@ -3,16 +3,17 @@ import { join } from "node:path";
 import type {
   MailAttachmentTarget,
   MailMessage,
-} from "../src/mail-attachment.ts";
-import type { MailConfig } from "../src/mail-config.ts";
+} from "../src/mail/attachment.ts";
+import type { MailConfig } from "../src/mail/rules.ts";
 import {
   EpochMs,
   MailMessageId,
   SourceMessageId,
   readMailConfig,
-} from "../src/mail-config.ts";
-import { applyMailPolicy, redactedMailText } from "../src/mail-policy.ts";
-import { applyMailWindowPolicy } from "../src/mail-window.ts";
+} from "../src/mail/rules.ts";
+import { applyMailPolicy } from "../src/mail/policy.ts";
+import { redactedMailText } from "../src/mail/locator/rules.ts";
+import { applyMailWindowPolicy } from "../src/mail/window.ts";
 
 function mustParse<T>(
   result:

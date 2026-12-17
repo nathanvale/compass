@@ -9,8 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { ByteLimit, EpochMs, SourceMessageId } from "../src/mail-config.ts";
-import { buildFolderMailSource } from "../src/mail-folder-source.ts";
+import { ByteLimit, EpochMs, SourceMessageId } from "../src/mail/rules.ts";
+import { buildFolderMailSource } from "../src/mail/folder-source.ts";
 import { buildEmlFixture, pdfBytes } from "./support/mail-fixtures.ts";
 import { testFolder } from "./support/test-folder.ts";
 

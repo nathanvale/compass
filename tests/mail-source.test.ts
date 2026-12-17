@@ -10,10 +10,10 @@ import type {
 } from "agent-cli-kernel";
 import { contractFor } from "agent-cli-kernel";
 import { commands } from "../src/commands.ts";
-import { ByteLimit, EpochMs, MailAddress } from "../src/mail-config.ts";
-import { buildFolderMailSource } from "../src/mail-folder-source.ts";
-import { buildProgramMailSource } from "../src/mail-program-source.ts";
-import type { MailSource } from "../src/mail-source.ts";
+import { ByteLimit, EpochMs, MailAddress } from "../src/mail/rules.ts";
+import { buildFolderMailSource } from "../src/mail/folder-source.ts";
+import { buildProgramMailSource } from "../src/mail/program-source.ts";
+import type { MailSource } from "../src/mail/source.ts";
 import {
   buildEmlFixture,
   buildGogFullMessageFixture,

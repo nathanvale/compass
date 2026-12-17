@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { buildFeedLocator } from "../src/feed-export.ts";
-import type { MailMessage } from "../src/mail-attachment.ts";
-import type { MailConfig } from "../src/mail-config.ts";
+import { buildFeedLocator } from "../src/feed/rules.ts";
+import type { MailMessage } from "../src/mail/attachment.ts";
+import type { MailConfig } from "../src/mail/rules.ts";
 import {
   EpochMs,
   MailMessageId,
   SourceMessageId,
   readMailConfig,
-} from "../src/mail-config.ts";
-import { applyMailPolicy } from "../src/mail-policy.ts";
-import { FeedItemId } from "../src/rules.ts";
+} from "../src/mail/rules.ts";
+import { applyMailPolicy } from "../src/mail/policy.ts";
+import { FeedItemId } from "../src/portal/rules.ts";
 
 function mustParse<T>(
   result:

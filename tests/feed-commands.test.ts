@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildCli } from "../src/commands.ts";
-import { portalAdapter } from "../src/portal-adapter.ts";
-import { readFeedText } from "../src/portal-window.ts";
-import { RedactedSession } from "../src/rules.ts";
-import { portalSessionProbe } from "../src/session-adapter.ts";
+import { portalAdapter } from "../src/portal/adapter.ts";
+import { readFeedText } from "../src/portal/window/rules.ts";
+import { RedactedSession } from "../src/portal/rules.ts";
+import { portalSessionProbe } from "../src/portal/session-probe.ts";
 import { threePageFixture } from "./support/feed-fixture.ts";
 import {
   exampleOrigin,

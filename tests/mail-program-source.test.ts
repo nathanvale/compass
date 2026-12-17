@@ -9,8 +9,8 @@ import type {
 } from "agent-cli-kernel";
 import { contractFor } from "agent-cli-kernel";
 import { commands } from "../src/commands.ts";
-import { ByteLimit, EpochMs, MailAddress } from "../src/mail-config.ts";
-import { buildProgramMailSource } from "../src/mail-program-source.ts";
+import { ByteLimit, EpochMs, MailAddress } from "../src/mail/rules.ts";
+import { buildProgramMailSource } from "../src/mail/program-source.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];

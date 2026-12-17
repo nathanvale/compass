@@ -8,8 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { buildMailSnapshotId } from "../src/mail-locator.ts";
-import { sourceLocatorAdapter } from "../src/source-locator-adapter.ts";
+import { buildMailSnapshotId } from "../src/mail/locator/rules.ts";
+import { sourceLocatorAdapter } from "../src/commands/source-locator-adapter.ts";
 import {
   expectedAttachment501Text,
   snapshotArchiveTree,

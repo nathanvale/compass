@@ -4,38 +4,36 @@ import type { ParsedPath, commonCauses } from "agent-cli-kernel";
 import { command, contractFor } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
-import { buildAlertCommands } from "./alert-commands.ts";
-import type { AttachmentAdapter } from "./attachment-adapter.ts";
-import { attachmentAdapter } from "./attachment-adapter.ts";
-import { buildAttachmentCommands } from "./attachment-commands.ts";
-import { buildCaptureCommands } from "./capture-commands.ts";
-import { buildFeedCommands } from "./feed-commands.ts";
-import { buildFeedDownloadCommand } from "./feed-download.ts";
-import { buildFeedExportCommand } from "./feed-export-command.ts";
-import type { buildIngestionArchive } from "./ingestion-archive.ts";
-import { buildMailCommands } from "./mail-commands.ts";
-import type { MailConfig } from "./mail-config.ts";
-import type { MailSource } from "./mail-source.ts";
-import { buildCliHelp } from "./cli-help.ts";
-import type { PortalAdapter } from "./portal-adapter.ts";
-import { portalAdapter } from "./portal-adapter.ts";
+import { buildAlertCommands } from "./commands/alert-commands.ts";
+import type { AttachmentAdapter } from "./portal/attachment-adapter.ts";
+import { attachmentAdapter } from "./portal/attachment-adapter.ts";
+import { buildAttachmentCommands } from "./commands/attachment-commands.ts";
+import { buildCaptureCommands } from "./commands/capture-commands.ts";
+import { buildFeedCommands } from "./commands/feed-commands.ts";
+import { buildFeedDownloadCommand } from "./commands/feed-download.ts";
+import { buildFeedExportCommand } from "./commands/feed-export-command.ts";
+import type { buildIngestionArchive } from "./archive/ingestion-archive.ts";
+import { buildMailCommands } from "./commands/mail-commands.ts";
+import type { MailConfig } from "./mail/rules.ts";
+import type { MailSource } from "./mail/source.ts";
+import { buildCliHelp } from "./commands/cli-help.ts";
+import type { PortalAdapter } from "./portal/adapter.ts";
+import { portalAdapter } from "./portal/adapter.ts";
 import {
   noActionRecord,
   noActionRequest,
   portalRefusalMap,
-} from "./portal-refusal.ts";
-import type { RuleCheck } from "./rules.ts";
-import type {
-  CredentialRefreshAdapter,
-  PortalProbe,
-  SessionAdapter,
-} from "./session-adapter.ts";
+} from "./portal/refusal/rules.ts";
+import type { RuleCheck } from "./portal/rules.ts";
+import type { PortalProbe } from "./portal/session-probe.ts";
+import type { CredentialRefreshAdapter } from "./session/adapter.ts";
+import type { SessionAdapter } from "./session/rules.ts";
 import {
   credentialRefreshAdapter,
   platformSessionAdapter,
-} from "./session-adapter.ts";
-import { buildSessionCommands } from "./session-commands.ts";
-import { buildSessionRefreshCommands } from "./session-refresh.ts";
+} from "./session/adapter.ts";
+import { buildSessionCommands } from "./commands/session-commands.ts";
+import { buildSessionRefreshCommands } from "./commands/session-refresh.ts";
 
 const succeeded = "SUCCESS_UNCHANGED" satisfies keyof typeof commonCauses;
 

@@ -6,7 +6,7 @@ import type {
   ReadIdentityOutcome,
 } from "agent-wiki-core/connector-kit";
 import type { OriginalResolver } from "agent-wiki-core/ingestion";
-import { attachmentAdapter } from "../../src/attachment-adapter.ts";
+import { attachmentAdapter } from "../../src/portal/attachment-adapter.ts";
 import { buildCli } from "../../src/commands.ts";
 import {
   ExportWindow,
@@ -15,11 +15,11 @@ import {
   feedIngestionDeclarations,
   parseExportSubject,
   parseSourceLocator,
-} from "../../src/feed-export.ts";
-import { portalAdapter } from "../../src/portal-adapter.ts";
-import type { FeedAttachment, FeedItem } from "../../src/portal-feed.ts";
-import { PortalOrigin, RedactedSession } from "../../src/rules.ts";
-import { portalSessionProbe } from "../../src/session-adapter.ts";
+} from "../../src/feed/rules.ts";
+import { portalAdapter } from "../../src/portal/adapter.ts";
+import type { FeedAttachment, FeedItem } from "../../src/portal/rules.ts";
+import { PortalOrigin, RedactedSession } from "../../src/portal/rules.ts";
+import { portalSessionProbe } from "../../src/portal/session-probe.ts";
 import {
   exampleOrigin,
   runEnvelope,

@@ -6,15 +6,15 @@ import {
   buildAttachmentLocator,
   buildFeedLocator,
   parseExportSubject,
-} from "../src/feed-export.ts";
-import { MailMessageId } from "../src/mail-config.ts";
+} from "../src/feed/rules.ts";
+import { MailMessageId } from "../src/mail/rules.ts";
 import {
   buildDeadLetterKey,
   buildMailAttachmentLocator,
   buildMailExportBatch,
   buildMailLocator,
-} from "../src/mail-locator.ts";
-import { AttachmentId, FeedItemId } from "../src/rules.ts";
+} from "../src/mail/locator/rules.ts";
+import { AttachmentId, FeedItemId } from "../src/portal/rules.ts";
 
 function mustParse<T>(
   result:

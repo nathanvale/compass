@@ -7,10 +7,10 @@ import {
   buildFeedExportBatch,
   parseExportSubject,
   parseSourceLocator,
-} from "../src/feed-export.ts";
+} from "../src/feed/rules.ts";
 
 const validPartyKey = `pk1_${"a".repeat(64)}`;
-const feedExportSourcePath = join(import.meta.dir, "../src/feed-export.ts");
+const feedExportSourcePath = join(import.meta.dir, "../src/feed/rules.ts");
 
 function checkFeedExportPurity(source: string): readonly string[] {
   const findings: string[] = [];
@@ -161,7 +161,7 @@ describe("feed export pure rules and import purity", () => {
     expect(parseSourceLocator("compass:feed/v1.bad!").kind).toBe("invalid");
   });
 
-  test("src/feed-export.ts has zero node:* imports and zero process.env reads (with planted negative controls)", () => {
+  test("src/feed/rules.ts has zero node:* imports and zero process.env reads (with planted negative controls)", () => {
     const source = readFileSync(feedExportSourcePath, "utf8");
     expect(checkFeedExportPurity(source)).toEqual([]);
     expect(

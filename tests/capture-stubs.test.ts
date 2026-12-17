@@ -10,16 +10,16 @@ import {
 import { join } from "node:path";
 import { checkBatch, opaqueCode } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
-import { feedIngestionDeclarations } from "../src/feed-export.ts";
-import { buildIngestionArchive } from "../src/ingestion-archive.ts";
-import type { MailSource } from "../src/mail-attachment.ts";
+import { feedIngestionDeclarations } from "../src/feed/rules.ts";
+import { buildIngestionArchive } from "../src/archive/ingestion-archive.ts";
+import type { MailSource } from "../src/mail/attachment.ts";
 import {
   MailMessageId,
   PortalStubId,
   SchoolId,
   SourceMessageId,
-} from "../src/mail-config.ts";
-import { FeedItemId, readRuleRecord } from "../src/rules.ts";
+} from "../src/mail/rules.ts";
+import { FeedItemId, readRuleRecord } from "../src/portal/rules.ts";
 import {
   defaultMailExportConfig,
   makeHealthyMailMessage,

@@ -103,7 +103,7 @@ These files define the application, its vocabulary, and its agent setup:
 
 - `src/cli.ts` wires runtime dependencies and calls `buildCli` and `runProcess`.
 - `src/commands.ts` registers all 16 commands, declares `installedAddons`, and builds the contract with `contractFor`.
-- `src/cli-help.ts` builds grouped `--help` metadata and curated `agentStart` commands.
+- `src/commands/cli-help.ts` builds grouped `--help` metadata and curated `agentStart` commands.
 - `GLOSSARY.md` defines the canonical domain terms enforced by `bun run check:names`.
 - `CODING_STANDARDS.md` holds the repository coding standards and gate rules.
 - `docs/agents/` configures the GitHub issue tracker, triage labels, and domain documentation rules.

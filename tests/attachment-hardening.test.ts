@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { attachmentAdapter } from "../src/attachment-adapter.ts";
-import { readAttachmentState } from "../src/attachment-path.ts";
+import { attachmentAdapter } from "../src/portal/attachment-adapter.ts";
+import { readAttachmentState } from "../src/portal/attachment-path.ts";
 import {
   AttachmentId,
   DownloadPath,
   PortalOrigin,
   RedactedSession,
-} from "../src/rules.ts";
+} from "../src/portal/rules.ts";
 import { exampleOrigin, syntheticCookie } from "./support/session-fixture.ts";
 import { testFolder } from "./support/test-folder.ts";
 

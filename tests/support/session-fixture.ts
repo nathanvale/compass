@@ -2,11 +2,8 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import type { buildCli } from "../../src/commands.ts";
-import type { RedactedSession } from "../../src/rules.ts";
-import type {
-  PortalRequest,
-  SessionAdapter,
-} from "../../src/session-adapter.ts";
+import type { RedactedSession } from "../../src/portal/rules.ts";
+import type { PortalRequest, SessionAdapter } from "../../src/session/rules.ts";
 
 export const exampleOrigin = "https://example-vic.compass.education";
 export const syntheticCookie =

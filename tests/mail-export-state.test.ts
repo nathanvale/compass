@@ -11,9 +11,9 @@ import {
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
-import type { MailSource } from "../src/mail-attachment.ts";
-import { ContentFingerprint } from "../src/mail-config.ts";
-import { buildMailSnapshotId } from "../src/mail-locator.ts";
+import type { MailSource } from "../src/mail/attachment.ts";
+import { ContentFingerprint } from "../src/mail/rules.ts";
+import { buildMailSnapshotId } from "../src/mail/locator/rules.ts";
 import {
   defaultMailExportConfig,
   makeHealthyMailMessage,

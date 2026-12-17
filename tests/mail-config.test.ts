@@ -17,8 +17,8 @@ import {
   SchoolId,
   SourceMessageId,
   readMailConfig,
-} from "../src/mail-config.ts";
-import { readConfigJson } from "../src/portal-config.ts";
+} from "../src/mail/rules.ts";
+import { readConfigJson } from "../src/commands/portal-config.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];

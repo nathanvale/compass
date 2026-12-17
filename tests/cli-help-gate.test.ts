@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { CliHelpGroup } from "../src/cli-help.ts";
-import { buildCliHelp } from "../src/cli-help.ts";
+import type { CliHelpGroup } from "../src/commands/cli-help.ts";
+import { buildCliHelp } from "../src/commands/cli-help.ts";
 import type {
   DiscoveredCommand,
   HelpAgentStartEntry,
