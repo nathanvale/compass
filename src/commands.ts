@@ -75,6 +75,7 @@ type CliSetup = {
   readonly clock?: () => number;
   readonly mailSource?: (config: MailConfig) => MailSource;
   readonly maxFeedPages?: number;
+  readonly maxBatchItems?: number;
 };
 
 function resolveExecutablePath(
@@ -168,18 +169,25 @@ export function buildCli(options: CliSetup) {
       ? {}
       : { maxFeedPages: options.maxFeedPages }),
   });
-  const [mailStatus] = buildMailCommands({
+  const [mailStatus, mailExport, mailDeadLetter] = buildMailCommands({
     configFolder: options.configFolder,
+    stateFolder: options.stateFolder,
     environment: options.environment ?? process.env,
     clock: options.clock ?? (() => Date.now()),
     gogExecutable: () => executables.gog,
+    state,
     ...(options.mailSource === undefined
       ? {}
       : { mailSource: options.mailSource }),
+    ...(options.maxBatchItems === undefined
+      ? {}
+      : { maxBatchItems: options.maxBatchItems }),
   });
   const allCommands = [
     status,
     mailStatus,
+    mailExport,
+    mailDeadLetter,
     sessionStatus,
     sessionImport,
     sessionRefresh,

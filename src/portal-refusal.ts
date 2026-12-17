@@ -57,6 +57,11 @@ export const portalRefusalMap = {
     outcome: "failed",
     transactionState: "unknown",
   },
+  DOMAIN_COMPASS_MAIL_PARTIAL_EXPORT: {
+    ...handoffRefusalRow,
+    outcome: "failed",
+    transactionState: "partially-completed",
+  },
   TRANSIENT_COMPASS_PORTAL_UNAVAILABLE: transientRefusalRow,
   TRANSIENT_COMPASS_MAIL_UNAVAILABLE: transientRefusalRow,
 } as const satisfies CauseTable;
