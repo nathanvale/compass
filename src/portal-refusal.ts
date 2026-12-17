@@ -147,7 +147,7 @@ export function formatPortalRefusalText(
   repairAction: string,
 ): string {
   const trimmedMessage = message.trimEnd();
-  if (/\bRepair:\s*/.test(trimmedMessage)) return trimmedMessage;
+  if (/^\s*Repair:\s*/m.test(trimmedMessage)) return trimmedMessage;
   const cleanedRepair = repairAction.replace(/^Repair:\s*/i, "").trim();
   return `${trimmedMessage}\nRepair: ${cleanedRepair}`;
 }

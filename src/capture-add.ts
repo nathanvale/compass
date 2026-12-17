@@ -254,6 +254,11 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
         current: null,
       };
 
+      const targetKey =
+        request.value.kind === "resolve-stub"
+          ? `stub:${request.value.stubId.value}`
+          : `standalone:${payloadCheck.value.fingerprint.value}`;
+
       const outcome = await setup.state.transaction(
         context.state,
         {
@@ -261,6 +266,10 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
           scope: {
             resources: [
               { resource: "ingestion-archive", path: folderCheck.value },
+              {
+                resource: "capture-target",
+                path: `${folderCheck.value}:${targetKey}`,
+              },
             ],
           },
           facts: {
@@ -268,7 +277,7 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
             mode: request.value.kind,
             fingerprint: payloadCheck.value.fingerprint.value,
           },
-          supersedeUnresolved: false,
+          supersedeUnresolved: true,
         },
         async (transaction) => {
           const staged = await archive.stageCapture(

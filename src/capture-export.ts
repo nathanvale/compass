@@ -53,6 +53,8 @@ const captureExportRepairs = {
   held: "Wait for the active Ingestion archive operation to finish, then run compass capture export again.",
   stateUnavailable:
     "Check the local state and Ingestion archive folder permissions and snapshot integrity, then retry.",
+  batchParentUnwritable:
+    "Make the --batch-out parent directory writable or choose another --batch-out path outside --out-dir, then retry.",
   partialUnknown:
     "Run compass pending and inspect --batch-out before retrying compass capture export.",
 } as const;
@@ -186,6 +188,7 @@ type CaptureExportBox = {
       | "DOMAIN_COMPASS_WINDOW_TRUNCATED"
       | "DOMAIN_COMPASS_STATE_UNAVAILABLE";
     readonly reason: string;
+    readonly repair?: string;
   } | null;
   writeFailureReason: string | null;
   exportedCount: number;
@@ -298,6 +301,7 @@ export function buildCaptureExportCommand(setup: CaptureExportSetup) {
             box.refusal = {
               causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
               reason: writable.reason,
+              repair: captureExportRepairs.batchParentUnwritable,
             };
             return;
           }
@@ -335,9 +339,10 @@ export function buildCaptureExportCommand(setup: CaptureExportSetup) {
 
       if (box.refusal !== null) {
         const repair =
-          box.refusal.causeCode === "DOMAIN_COMPASS_WINDOW_TRUNCATED"
+          box.refusal.repair ??
+          (box.refusal.causeCode === "DOMAIN_COMPASS_WINDOW_TRUNCATED"
             ? captureExportRepairs.windowTruncated
-            : captureExportRepairs.stateUnavailable;
+            : captureExportRepairs.stateUnavailable);
         return context.result(
           {
             commandIdentity: captureExportIdentity,

@@ -12,8 +12,11 @@ export const maxCaptureBytes = 50 * 1024 * 1024;
 const chunkSizeBytes = 64 * 1024;
 const textOverlapChars = 256;
 const controlCharacterPattern = /\p{Cc}/u;
+const wordCharPattern = /\w/;
 const noFollowFlag =
   typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+const nonBlockFlag =
+  typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0;
 
 const harLogPattern = /"log"\s*:/i;
 const harDetailPattern = /"(?:entries|cookies)"\s*:/i;
@@ -34,22 +37,47 @@ const refusedArchiveExtensions = new Set([
   ".webarchive",
 ]);
 
-type CaptureExtension =
-  | ".pdf"
-  | ".docx"
-  | ".png"
-  | ".jpg"
-  | ".jpeg"
-  | ".txt"
-  | ".md";
+const docxContentType =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-type CaptureContentType =
-  | "application/pdf"
-  | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-  | "image/png"
-  | "image/jpeg"
-  | "text/plain"
-  | "text/markdown";
+const formatSpecs = [
+  {
+    kind: "binary",
+    extension: ".pdf",
+    contentType: "application/pdf",
+    magicBytes: [0x25, 0x50, 0x44, 0x46, 0x2d],
+  },
+  {
+    kind: "binary",
+    extension: ".docx",
+    contentType: docxContentType,
+    magicBytes: [0x50, 0x4b, 0x03, 0x04],
+  },
+  {
+    kind: "binary",
+    extension: ".png",
+    contentType: "image/png",
+    magicBytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  },
+  {
+    kind: "binary",
+    extension: ".jpg",
+    contentType: "image/jpeg",
+    magicBytes: [0xff, 0xd8, 0xff],
+  },
+  {
+    kind: "binary",
+    extension: ".jpeg",
+    contentType: "image/jpeg",
+    magicBytes: [0xff, 0xd8, 0xff],
+  },
+  { kind: "text", extension: ".txt", contentType: "text/plain" },
+  { kind: "text", extension: ".md", contentType: "text/markdown" },
+] as const;
+
+type CaptureFormatSpec = (typeof formatSpecs)[number];
+type CaptureExtension = CaptureFormatSpec["extension"];
+type CaptureContentType = CaptureFormatSpec["contentType"];
 
 export type CapturePayload = {
   readonly path: string;
@@ -59,89 +87,12 @@ export type CapturePayload = {
   readonly fingerprint: ContentFingerprint;
 };
 
-type CaptureFormatSpec =
-  | {
-      readonly kind: "binary";
-      readonly extension: ".pdf" | ".docx" | ".png" | ".jpg" | ".jpeg";
-      readonly contentType: Exclude<
-        CaptureContentType,
-        "text/plain" | "text/markdown"
-      >;
-      readonly magicBytes: readonly number[];
-    }
-  | {
-      readonly kind: "text";
-      readonly extension: ".txt" | ".md";
-      readonly contentType: "text/plain" | "text/markdown";
-    };
-
-const allowedFormatMap = new Map<string, CaptureFormatSpec>([
-  [
-    ".pdf",
-    {
-      kind: "binary",
-      extension: ".pdf",
-      contentType: "application/pdf",
-      magicBytes: [0x25, 0x50, 0x44, 0x46, 0x2d],
-    },
-  ],
-  [
-    ".docx",
-    {
-      kind: "binary",
-      extension: ".docx",
-      contentType:
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      magicBytes: [0x50, 0x4b, 0x03, 0x04],
-    },
-  ],
-  [
-    ".png",
-    {
-      kind: "binary",
-      extension: ".png",
-      contentType: "image/png",
-      magicBytes: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
-    },
-  ],
-  [
-    ".jpg",
-    {
-      kind: "binary",
-      extension: ".jpg",
-      contentType: "image/jpeg",
-      magicBytes: [0xff, 0xd8, 0xff],
-    },
-  ],
-  [
-    ".jpeg",
-    {
-      kind: "binary",
-      extension: ".jpeg",
-      contentType: "image/jpeg",
-      magicBytes: [0xff, 0xd8, 0xff],
-    },
-  ],
-  [
-    ".txt",
-    {
-      kind: "text",
-      extension: ".txt",
-      contentType: "text/plain",
-    },
-  ],
-  [
-    ".md",
-    {
-      kind: "text",
-      extension: ".md",
-      contentType: "text/markdown",
-    },
-  ],
-]);
+const allowedFormatMap = new Map<string, CaptureFormatSpec>(
+  formatSpecs.map((spec) => [spec.extension, spec]),
+);
 
 export const captureContentTypes: ReadonlySet<string> = new Set(
-  Array.from(allowedFormatMap.values(), (spec) => spec.contentType),
+  formatSpecs.map((spec) => spec.contentType),
 );
 
 type OpenHandle = Awaited<ReturnType<typeof open>>;
@@ -191,6 +142,7 @@ function matchesMagicPrefix(
 
 type TextScreenState = {
   overlap: string;
+  prevEndedWithWordChar: boolean;
   sawHarLog: boolean;
   sawHarDetail: boolean;
   sawMimeVersion: boolean;
@@ -202,7 +154,8 @@ function screenTextWindow(
   decodedChunk: string,
   extension: ".txt" | ".md",
 ): RuleCheck<true> {
-  const combined = `${state.overlap}${decodedChunk}`;
+  const prefix = state.prevEndedWithWordChar ? "a" : "";
+  const combined = `${prefix}${state.overlap}${decodedChunk}`;
   if (htmlDocPattern.test(combined)) {
     return fail(
       `Refusing ${extension} capture payload containing HTML markup. Repair: ${printToPdfRepair}`,
@@ -227,10 +180,15 @@ function screenTextWindow(
       `Refusing ${extension} capture payload containing MHTML archive headers. Repair: ${printToPdfRepair}`,
     );
   }
-  state.overlap =
-    combined.length <= textOverlapChars
-      ? combined
-      : combined.slice(combined.length - textOverlapChars);
+  if (combined.length <= textOverlapChars) {
+    state.overlap = combined;
+    state.prevEndedWithWordChar = false;
+  } else {
+    const sliceStart = combined.length - textOverlapChars;
+    const precedingChar = combined[sliceStart - 1] ?? "";
+    state.prevEndedWithWordChar = wordCharPattern.test(precedingChar);
+    state.overlap = combined.slice(sliceStart);
+  }
   return succeed(true);
 }
 
@@ -317,6 +275,34 @@ function finalizeStreamVerification(
     : succeed(true);
 }
 
+function createStreamVerifyState(spec: CaptureFormatSpec): StreamVerifyState {
+  return {
+    headerBytes: [],
+    magicChecked: false,
+    decoder:
+      spec.kind === "text" ? new TextDecoder("utf-8", { fatal: true }) : null,
+    textState: {
+      overlap: "",
+      prevEndedWithWordChar: false,
+      sawHarLog: false,
+      sawHarDetail: false,
+      sawMimeVersion: false,
+      sawContentLocation: false,
+    },
+  };
+}
+
+function verifyStreamChunk(
+  state: StreamVerifyState,
+  slice: Buffer,
+  spec: CaptureFormatSpec,
+  resolvedPath: string,
+): RuleCheck<true> {
+  return spec.kind === "binary"
+    ? verifyBinaryChunk(state, slice, spec, resolvedPath)
+    : verifyTextChunk(state, slice, spec, resolvedPath);
+}
+
 async function streamAndVerifyPayload(options: {
   readonly handle: OpenHandle;
   readonly resolvedPath: string;
@@ -331,21 +317,7 @@ async function streamAndVerifyPayload(options: {
 > {
   const buffer = Buffer.alloc(Math.min(chunkSizeBytes, options.maxBytes + 1));
   const hash = createHash("sha256");
-  const state: StreamVerifyState = {
-    headerBytes: [],
-    magicChecked: false,
-    decoder:
-      options.spec.kind === "text"
-        ? new TextDecoder("utf-8", { fatal: true })
-        : null,
-    textState: {
-      overlap: "",
-      sawHarLog: false,
-      sawHarDetail: false,
-      sawMimeVersion: false,
-      sawContentLocation: false,
-    },
-  };
+  const state = createStreamVerifyState(options.spec);
   let totalBytes = 0;
 
   while (true) {
@@ -354,6 +326,9 @@ async function streamAndVerifyPayload(options: {
     }
     const toRead = Math.min(buffer.length, options.maxBytes - totalBytes + 1);
     const { bytesRead } = await options.handle.read(buffer, 0, toRead, null);
+    if (options.signal?.aborted) {
+      return fail("Capture payload read was cancelled before completion.");
+    }
     if (bytesRead === 0) break;
 
     totalBytes += bytesRead;
@@ -365,10 +340,12 @@ async function streamAndVerifyPayload(options: {
 
     const slice = buffer.subarray(0, bytesRead);
     hash.update(slice);
-    const chunkCheck =
-      options.spec.kind === "binary"
-        ? verifyBinaryChunk(state, slice, options.spec, options.resolvedPath)
-        : verifyTextChunk(state, slice, options.spec, options.resolvedPath);
+    const chunkCheck = verifyStreamChunk(
+      state,
+      slice,
+      options.spec,
+      options.resolvedPath,
+    );
     if (!chunkCheck.ok) return chunkCheck;
   }
 
@@ -420,7 +397,7 @@ async function openAndVerifyCaptureHandle(options: {
   try {
     handle = await open(
       options.resolvedPath,
-      fsConstants.O_RDONLY | noFollowFlag,
+      fsConstants.O_RDONLY | noFollowFlag | nonBlockFlag,
     );
     const fdStat = await handle.stat();
     if (!fdStat.isFile()) {
@@ -446,6 +423,15 @@ async function openAndVerifyCaptureHandle(options: {
       signal: options.signal,
     });
     if (!verified.ok) return verified;
+    if (verified.value.sizeBytes !== fdStat.size) {
+      const verb =
+        verified.value.sizeBytes < fdStat.size
+          ? "was truncated during read"
+          : "changed size during read";
+      return fail(
+        `Capture payload ${options.resolvedPath} ${verb}. Repair: wait for the browser download to finish and retry.`,
+      );
+    }
     return succeed({
       path: options.resolvedPath,
       extension: options.spec.extension,
@@ -475,11 +461,11 @@ export async function readCapturePayload(options: {
   readonly maxBytes?: ByteLimit;
   readonly signal?: AbortSignal;
 }): Promise<RuleCheck<CapturePayload>> {
-  const trimmed = options.path.trim();
-  if (trimmed.length === 0 || controlCharacterPattern.test(trimmed)) {
+  const rawPath = options.path;
+  if (rawPath.trim().length === 0 || controlCharacterPattern.test(rawPath)) {
     return fail("Capture payload path must be a non-empty valid path.");
   }
-  const resolvedPath = resolve(trimmed);
+  const resolvedPath = resolve(rawPath);
   const formatCheck = resolveCaptureFormat(resolvedPath);
   if (!formatCheck.ok) return formatCheck;
 

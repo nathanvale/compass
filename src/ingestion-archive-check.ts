@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import type { CapturePayload } from "./capture-payload.ts";
+import { captureContentTypes } from "./capture-payload.ts";
 import { buildFeedLocator } from "./feed-export.ts";
 import { parseAttachmentSnapshot } from "./ingestion-archive-mail.ts";
 import type {
@@ -295,7 +296,7 @@ export async function checkResolvedStubState(options: {
       stubId: options.stub.stubId,
       fingerprint: options.fingerprint,
       expectedSizeBytes: options.expectedSizeBytes,
-      feedItemId: feedId.value.value,
+      feedItemId: feedId.value,
     });
   }
   const mailMessageId = MailMessageId.parse(options.stub.mailMessageId);
@@ -322,7 +323,7 @@ async function checkResolvedNewsStub(options: {
   readonly stubId: string;
   readonly fingerprint: ContentFingerprint;
   readonly expectedSizeBytes: number | undefined;
-  readonly feedItemId: number;
+  readonly feedItemId: FeedItemId;
 }): Promise<
   RuleCheck<{ readonly blobPath: string; readonly snapshotPath: string }>
 > {
@@ -339,7 +340,10 @@ async function checkResolvedNewsStub(options: {
           : `Feed snapshot directory snapshots/feed is missing for resolved Portal stub "${options.stubId}".`,
     };
   }
-  const snapshotPath = join(feedDir.path, `${String(options.feedItemId)}.json`);
+  const snapshotPath = join(
+    feedDir.path,
+    `${String(options.feedItemId.value)}.json`,
+  );
   const loaded = await readArchiveJson(snapshotPath, maxArchiveJsonBytes);
   if (loaded.kind !== "found") {
     return {
@@ -351,6 +355,7 @@ async function checkResolvedNewsStub(options: {
     };
   }
   const sizeBytes = readRuleRecord(loaded.value, "sizeBytes");
+  const contentType = readRuleRecord(loaded.value, "contentType");
   const sizeMatches =
     typeof sizeBytes === "number" &&
     Number.isSafeInteger(sizeBytes) &&
@@ -360,8 +365,12 @@ async function checkResolvedNewsStub(options: {
   const fieldsMatch =
     readRuleRecord(loaded.value, "version") === 1 &&
     readRuleRecord(loaded.value, "kind") === "feed-item" &&
-    readRuleRecord(loaded.value, "feedItemId") === options.feedItemId &&
-    readRuleRecord(loaded.value, "fingerprint") === options.fingerprint.value;
+    readRuleRecord(loaded.value, "locator") ===
+      buildFeedLocator(options.feedItemId) &&
+    readRuleRecord(loaded.value, "feedItemId") === options.feedItemId.value &&
+    readRuleRecord(loaded.value, "fingerprint") === options.fingerprint.value &&
+    typeof contentType === "string" &&
+    captureContentTypes.has(contentType);
   if (!sizeMatches || !fieldsMatch) {
     return {
       ok: false,
@@ -428,6 +437,9 @@ async function checkResolvedDownloadStub(options: {
   );
   if (!parsed.ok) return parsed;
   const matches =
+    readRuleRecord(loaded.value, "locator") ===
+      buildMailAttachmentLocator(options.mailMessageId, key) &&
+    captureContentTypes.has(parsed.value.contentType) &&
     parsed.value.fingerprint.value === options.fingerprint.value &&
     parsed.value.sizeBytes > 0 &&
     (options.expectedSizeBytes === undefined ||
@@ -471,7 +483,7 @@ export async function checkResolvedStubArchive(options: {
           stubId: options.stubId,
           fingerprint: fingerprint.value,
           expectedSizeBytes: options.expectedSizeBytes,
-          feedItemId: options.item.feedItemId.value,
+          feedItemId: options.item.feedItemId,
         })
       : await checkResolvedDownloadStub({
           outDir: options.outDir,

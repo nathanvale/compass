@@ -404,6 +404,11 @@ async function stageStandaloneCapture(
     fingerprint: input.payload.fingerprint.value,
     recordedAt: input.recordedAt,
   };
+  const snapshotCheck = parseCaptureSnapshot(
+    snapshot,
+    join(outDir, ...relativeSegments, fileName),
+  );
+  if (!snapshotCheck.ok) return archiveFailure(snapshotCheck.reason);
   const preWrite = await checkCapturePreWrite({
     outDir,
     fingerprint: input.payload.fingerprint,

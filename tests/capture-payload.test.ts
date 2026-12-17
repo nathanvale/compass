@@ -8,6 +8,7 @@ import {
   openSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -356,5 +357,91 @@ describe("readCapturePayload (AC-08)", () => {
       expect(truncatedResult.reason).toContain("Repair:");
       expect(truncatedResult.reason).toContain("UTF-8");
     }
+  });
+
+  test("preserves word-boundary context across 64 KiB overlap so myCookie: is allowed while split Cookie: is refused", async () => {
+    const root = createTempFolder("compass-33-overlap-word-");
+    const benignPath = join(root, "benign-boundary.txt");
+    writeFileSync(
+      benignPath,
+      `${"a".repeat(65_278)}myCookie: recipe\n${"b".repeat(1024)}`,
+      "utf8",
+    );
+    const benignResult = await readCapturePayload({ path: benignPath });
+    expect(benignResult.ok, JSON.stringify(benignResult)).toBe(true);
+
+    const secretPath = join(root, "secret-boundary.txt");
+    writeFileSync(
+      secretPath,
+      `${"a".repeat(65_279)}\nCookie: session=abc\n${"b".repeat(1024)}`,
+      "utf8",
+    );
+    const secretResult = await readCapturePayload({ path: secretPath });
+    expect(secretResult.ok).toBe(false);
+  });
+
+  test("refuses when aborted during the final read, when truncated during read, or when path has leading spaces", async () => {
+    const root = createTempFolder("compass-33-stream-edge-");
+    const smallPath = join(root, "small.txt");
+    writeFileSync(smallPath, "Short safe note.\n", "utf8");
+
+    const finalAbortController = new AbortController();
+    let finalChecks = 0;
+    const finalAbortSignal = new Proxy(finalAbortController.signal, {
+      get(target, prop) {
+        if (prop === "aborted") {
+          finalChecks += 1;
+          if (finalChecks >= 5) {
+            finalAbortController.abort();
+            return true;
+          }
+          return false;
+        }
+        const value: unknown = Reflect.get(target, prop);
+        return value;
+      },
+    });
+    const finalAborted = await readCapturePayload({
+      path: smallPath,
+      signal: finalAbortSignal,
+    });
+    expect(finalAborted.ok).toBe(false);
+    if (!finalAborted.ok) expect(finalAborted.reason).toContain("cancelled");
+
+    const shrinkingPath = join(root, "shrinking.txt");
+    writeFileSync(shrinkingPath, "safe line\n".repeat(20_000), "utf8");
+    const shrinkController = new AbortController();
+    let shrinkChecks = 0;
+    const shrinkSignal = new Proxy(shrinkController.signal, {
+      get(target, prop) {
+        if (prop === "aborted") {
+          shrinkChecks += 1;
+          if (shrinkChecks === 3) {
+            truncateSync(shrinkingPath, 65_536);
+          }
+          return false;
+        }
+        const value: unknown = Reflect.get(target, prop);
+        return value;
+      },
+    });
+    const truncatedRead = await readCapturePayload({
+      path: shrinkingPath,
+      signal: shrinkSignal,
+    });
+    expect(truncatedRead.ok).toBe(false);
+    if (!truncatedRead.ok) {
+      expect(truncatedRead.reason).toContain("truncated during read");
+      expect(truncatedRead.reason).toContain(
+        "Repair: wait for the browser download to finish and retry.",
+      );
+    }
+
+    const pdfPath = join(root, "notice.pdf");
+    writeFileSync(pdfPath, Buffer.from("%PDF-1.7\nValid\n"));
+    const paddedPathResult = await readCapturePayload({
+      path: ` ${pdfPath}`,
+    });
+    expect(paddedPathResult.ok).toBe(false);
   });
 });

@@ -110,23 +110,34 @@ function countBlobs(outDir: string): number {
   return existsSync(blobsDir) ? readdirSync(blobsDir).length : 0;
 }
 
+async function pendingItems(
+  cli: ReturnType<typeof buildCli>,
+): Promise<readonly unknown[]> {
+  const res = await runMailEnvelope(cli, ["pending"]);
+  expect(res.exitCode, JSON.stringify(res.result)).toBe(0);
+  const items = readRuleRecord(res.result.data, "unfinished");
+  return Array.isArray(items) ? items.map((item: unknown) => item) : [];
+}
+
 async function seedNewsStub(
   outDir: string,
   title = "News: Term 4 Concert",
+  stubId = "news-4242",
+  feedItemId = 4242,
 ): Promise<void> {
   const archive = buildIngestionArchive({ outDir });
   const seeded = await archive.storeMailBatch({
     mailItems: [],
     portalStubs: [
       {
-        stubId: mustParseMailValue(PortalStubId.parse("news-4242")),
+        stubId: mustParseMailValue(PortalStubId.parse(stubId)),
         kind: "news-stub",
-        feedItemId: mustParseMailValue(FeedItemId.parse(4242)),
-        feedLocator: "compass:feed/v1.b34323432",
+        feedItemId: mustParseMailValue(FeedItemId.parse(feedItemId)),
+        feedLocator: `compass:feed/v1.b${Buffer.from(String(feedItemId)).toString("hex")}`,
         title,
         occurred: "2025-12-16T08:00:00.000Z",
         mailMessageId: mustParseMailValue(
-          MailMessageId.parse("<news-4242@me1-mail01.in.jdlf.com.au>"),
+          MailMessageId.parse(`<${stubId}@me1-mail01.in.jdlf.com.au>`),
         ),
         schoolId: mustParseMailValue(SchoolId.parse("school-a.vic.edu.au")),
       },
@@ -147,17 +158,12 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     await seedNewsStub(outDir1);
     mkdirSync(join(outDir1, "snapshots"), { recursive: true, mode: 0o700 });
     symlinkSync(outsideDir, join(outDir1, "snapshots", "feed"));
-
     const pdfPath1 = join(root1, "notice.pdf");
     writeFileSync(pdfPath1, Buffer.from("%PDF-1.7\nConcert notice\n"));
-
     const cli1 = buildOfflineCli(join(root1, "state"));
-
-    const symlinkRes = await runCaptureAdd(cli1, pdfPath1, outDir1, [
-      "--stub-id",
-      "news-4242",
-    ]);
-    expectStateUnavailable(symlinkRes);
+    expectStateUnavailable(
+      await runCaptureAdd(cli1, pdfPath1, outDir1, ["--stub-id", "news-4242"]),
+    );
     expect(countBlobs(outDir1)).toBe(0);
 
     const root2 = createTempFolder("compass-33-prewrite-dir-");
@@ -167,17 +173,12 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
       recursive: true,
       mode: 0o700,
     });
-
     const pdfPath2 = join(root2, "notice.pdf");
     writeFileSync(pdfPath2, Buffer.from("%PDF-1.7\nConcert notice 2\n"));
-
     const cli2 = buildOfflineCli(join(root2, "state"));
-
-    const dirRes = await runCaptureAdd(cli2, pdfPath2, outDir2, [
-      "--stub-id",
-      "news-4242",
-    ]);
-    expectStateUnavailable(dirRes);
+    expectStateUnavailable(
+      await runCaptureAdd(cli2, pdfPath2, outDir2, ["--stub-id", "news-4242"]),
+    );
     expect(countBlobs(outDir2)).toBe(0);
   });
 
@@ -418,17 +419,14 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     expect(midway.result.effects.remaining).toEqual([]);
     expect(countBlobs(outDir)).toBe(1);
 
-    const pending = await runMailEnvelope(cli, ["pending"]);
-    expect(pending.exitCode, JSON.stringify(pending.result)).toBe(0);
-    const items = readRuleRecord(pending.result.data, "unfinished");
-    expect(Array.isArray(items) ? items.length : -1).toBe(1);
-    const firstPending: unknown = Array.isArray(items) ? items[0] : undefined;
-    expect(readRuleRecord(firstPending, "commandIdentity")).toBe(
+    const items = await pendingItems(cli);
+    expect(items.length).toBe(1);
+    expect(readRuleRecord(items[0], "commandIdentity")).toBe(
       "compass.capture.add",
     );
 
     rmSync(join(outDir, "snapshots", "feed"), { recursive: true, force: true });
-    await seedNewsStub(outDir, "News: Stub B");
+    await seedNewsStub(outDir, "News: Stub B", "news-4243", 4243);
     const pdfB = join(root, "stub-b.pdf");
     writeFileSync(pdfB, Buffer.from("%PDF-1.7\nStub B body\n"));
     const normalCli = buildOfflineCli(join(root, "state"));
@@ -443,7 +441,7 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
       "--out-dir",
       outDir,
       "--stub-id",
-      "news-4242",
+      "news-4243",
     ]);
     expect(blockedRan.kind).toBe("envelope");
     if (blockedRan.kind !== "envelope") return;
@@ -451,18 +449,24 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     expect(blockedRan.envelope.result.causeCode).toBe(
       "DOMAIN_COMPASS_UNRESOLVED",
     );
-    expect(blockedRan.envelope.message).toContain("compass pending");
-    expect(blockedRan.envelope.message).toContain("--out-dir");
-    expect(blockedRan.envelope.message).not.toContain("Keychain");
-    expect(blockedRan.envelope.result.repairAction).toContain(
-      "compass pending",
-    );
-    expect(blockedRan.envelope.result.repairAction).toContain("--out-dir");
-    expect(blockedRan.envelope.result.repairAction).not.toContain("Keychain");
+    for (const text of [
+      blockedRan.envelope.message,
+      blockedRan.envelope.result.repairAction,
+    ]) {
+      expect(text).toContain("compass pending");
+      expect(text).toContain("--out-dir");
+      expect(text).not.toContain("Keychain");
+    }
 
-    const stillPending = await runMailEnvelope(normalCli, ["pending"]);
-    const stillItems = readRuleRecord(stillPending.result.data, "unfinished");
-    expect(Array.isArray(stillItems) ? stillItems.length : -1).toBe(1);
+    expect((await pendingItems(normalCli)).length).toBe(1);
+
+    const healed = await runCaptureAdd(normalCli, pdfPath, outDir, [
+      "--stub-id",
+      "news-4242",
+    ]);
+    expect(healed.exitCode, JSON.stringify(healed.result)).toBe(0);
+    expect(readRuleRecord(healed.result.data, "stubId")).toBe("news-4242");
+    expect((await pendingItems(normalCli)).length).toBe(0);
   });
 
   test("parseCaptureSnapshot rejects mismatched filename, invalid title, invalid recordedAt, or unsupported contentType", () => {
