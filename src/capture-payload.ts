@@ -63,11 +63,10 @@ type CaptureFormatSpec =
   | {
       readonly kind: "binary";
       readonly extension: ".pdf" | ".docx" | ".png" | ".jpg" | ".jpeg";
-      readonly contentType:
-        | "application/pdf"
-        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        | "image/png"
-        | "image/jpeg";
+      readonly contentType: Exclude<
+        CaptureContentType,
+        "text/plain" | "text/markdown"
+      >;
       readonly magicBytes: readonly number[];
     }
   | {
@@ -76,10 +75,7 @@ type CaptureFormatSpec =
       readonly contentType: "text/plain" | "text/markdown";
     };
 
-const allowedFormatMap: ReadonlyMap<string, CaptureFormatSpec> = new Map<
-  string,
-  CaptureFormatSpec
->([
+const allowedFormatMap = new Map<string, CaptureFormatSpec>([
   [
     ".pdf",
     {
@@ -143,6 +139,10 @@ const allowedFormatMap: ReadonlyMap<string, CaptureFormatSpec> = new Map<
     },
   ],
 ]);
+
+export const captureContentTypes: ReadonlySet<string> = new Set(
+  Array.from(allowedFormatMap.values(), (spec) => spec.contentType),
+);
 
 type OpenHandle = Awaited<ReturnType<typeof open>>;
 
@@ -272,7 +272,7 @@ function verifyTextChunk(
 ): RuleCheck<true> {
   if (slice.includes(0)) {
     return fail(
-      `Capture payload ${resolvedPath} contains NUL bytes and is not plain ${spec.extension} text.`,
+      `Capture payload ${resolvedPath} contains NUL bytes and is not plain ${spec.extension} text. Repair: Re-save the file as UTF-8 text without binary NUL bytes.`,
     );
   }
   if (state.decoder === null) return succeed(true);
@@ -280,7 +280,9 @@ function verifyTextChunk(
   try {
     decoded = state.decoder.decode(slice, { stream: true });
   } catch {
-    return fail(`Capture payload ${resolvedPath} is not valid UTF-8 text.`);
+    return fail(
+      `Capture payload ${resolvedPath} is not valid UTF-8 text. Repair: Re-save the file as valid UTF-8 text.`,
+    );
   }
   return screenTextWindow(state.textState, decoded, spec.extension);
 }
@@ -307,7 +309,7 @@ function finalizeStreamVerification(
     tail = state.decoder.decode();
   } catch {
     return fail(
-      `Capture payload ${resolvedPath} ends with an incomplete UTF-8 sequence.`,
+      `Capture payload ${resolvedPath} ends with an incomplete UTF-8 sequence. Repair: Re-save the file as valid UTF-8 text without truncated bytes.`,
     );
   }
   return tail.length > 0

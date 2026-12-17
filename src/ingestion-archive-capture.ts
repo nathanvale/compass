@@ -225,11 +225,9 @@ async function stageStubResolution(
       existing.state.sizeBytes ?? input.payload.sizeBytes;
     const verified = await checkResolvedStubState({
       outDir,
-      stubId: existing.stubId,
+      stub: existing,
       expectedSizeBytes,
       fingerprint: input.payload.fingerprint,
-      relativeSegments,
-      fileName,
     });
     if (!verified.ok) return archiveFailure(verified.reason);
     await hooks?.skipBlob("Capture payload CAS blob is already present.");

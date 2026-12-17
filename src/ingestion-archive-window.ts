@@ -1,5 +1,6 @@
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { captureContentTypes } from "./capture-payload.ts";
 import { IsoTimestamp } from "./feed-export.ts";
 import {
   checkArchiveBlob,
@@ -33,6 +34,8 @@ export type CaptureSnapshotRecord = {
   readonly recordedAt: string;
 };
 
+const controlCharacterPattern = /\p{Cc}/u;
+
 export function parseCaptureSnapshot(
   raw: unknown,
   snapshotPath: string,
@@ -48,19 +51,26 @@ export function parseCaptureSnapshot(
     readRuleRecord(raw, "fingerprint"),
   );
   const occurredCheck = IsoTimestamp.parse(occurred);
-  const recordedAt = readRuleRecord(raw, "recordedAt");
+  const recordedAtCheck = IsoTimestamp.parse(readRuleRecord(raw, "recordedAt"));
+  const titleValid =
+    typeof title === "string" &&
+    title.length > 0 &&
+    title === title.trim() &&
+    !controlCharacterPattern.test(title);
   if (
     version !== 1 ||
     kind !== "captured-item" ||
     typeof locator !== "string" ||
-    typeof title !== "string" ||
+    !titleValid ||
     !occurredCheck.ok ||
     typeof contentType !== "string" ||
+    !captureContentTypes.has(contentType) ||
     typeof sizeBytes !== "number" ||
     !Number.isSafeInteger(sizeBytes) ||
     sizeBytes <= 0 ||
     !fingerprint.ok ||
-    typeof recordedAt !== "string" ||
+    !recordedAtCheck.ok ||
+    basename(snapshotPath) !== `${fingerprint.value.value}.json` ||
     locator !== buildCaptureLocator(fingerprint.value)
   ) {
     return {
@@ -79,7 +89,7 @@ export function parseCaptureSnapshot(
       contentType,
       sizeBytes,
       fingerprint: fingerprint.value.value,
-      recordedAt,
+      recordedAt: recordedAtCheck.value.value,
     },
   };
 }
@@ -215,7 +225,12 @@ async function readOneCaptureSnapshot(
   window: { readonly effectiveSinceMs: number; readonly untilMs: number },
 ): Promise<RuleCheck<CaptureSnapshotRecord | null>> {
   const loaded = await readArchiveJson(entryPath, maxArchiveJsonBytes);
-  if (loaded.kind === "missing") return { ok: true, value: null };
+  if (loaded.kind === "missing") {
+    return {
+      ok: false,
+      reason: `Capture snapshot ${entryPath} disappeared during export scan. Repair: verify archive stability and retry.`,
+    };
+  }
   if (loaded.kind === "error") return { ok: false, reason: loaded.reason };
   const parsed = parseCaptureSnapshot(loaded.value, entryPath);
   if (!parsed.ok) return parsed;

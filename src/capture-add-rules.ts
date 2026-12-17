@@ -19,6 +19,8 @@ export const captureAddRepairs = {
     "Pass either --stub-id <id> OR both --title <title> and --occurred <iso> with a regular non-symlink .pdf, .docx, .png, .jpg, .jpeg, .txt, or .md document up to 50 MiB.",
   conflict:
     "Run compass capture stubs --out-dir <dir> --all to inspect existing Portal stubs and staged metadata before retrying.",
+  standaloneConflict:
+    "Inspect snapshots/capture/<fingerprint>.json under --out-dir and retry with matching --title and --occurred metadata.",
   held: "Wait for the active Ingestion archive operation to finish, then retry compass capture add.",
   stateUnavailable:
     "Check the local state and Ingestion archive folder permissions and disk space, then retry.",
@@ -129,7 +131,13 @@ export function buildCaptureAddRules() {
           owner: "human",
           reason:
             "Capture staging conflicted with existing Portal stub or standalone Captured item metadata.",
-          inspect: [{ kind: "instruction", text: captureAddRepairs.conflict }],
+          inspect: [
+            { kind: "instruction", text: captureAddRepairs.conflict },
+            {
+              kind: "instruction",
+              text: captureAddRepairs.standaloneConflict,
+            },
+          ],
         },
       },
       independentObservable: `${identity}:capture-conflict`,

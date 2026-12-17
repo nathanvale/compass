@@ -10,10 +10,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
 import { buildIngestionArchive } from "../src/ingestion-archive.ts";
+import { parseCaptureSnapshot } from "../src/ingestion-archive-window.ts";
 import type { MailSource } from "../src/mail-attachment.ts";
-import { MailMessageId, PortalStubId, SchoolId } from "../src/mail-config.ts";
+import {
+  ContentFingerprint,
+  MailMessageId,
+  PortalStubId,
+  SchoolId,
+} from "../src/mail-config.ts";
+import { buildCaptureLocator } from "../src/mail-locator.ts";
 import { FeedItemId, readRuleRecord } from "../src/rules.ts";
 import {
   defaultMailExportConfig,
@@ -37,6 +45,64 @@ function createTempFolder(prefix: string): string {
   const folder = testFolder(prefix);
   tempFolders.push(folder);
   return folder;
+}
+
+function expectStateUnavailable(res: {
+  readonly exitCode: number;
+  readonly result: { readonly causeCode: string };
+}) {
+  expect(res.exitCode, JSON.stringify(res.result)).toBe(3);
+  expect(res.result.causeCode).toBe("DOMAIN_COMPASS_STATE_UNAVAILABLE");
+}
+
+function runExportWindow(
+  cli: ReturnType<typeof buildCli>,
+  kind: "mail" | "capture",
+  outDir: string,
+  batchOut: string,
+) {
+  return runMailEnvelope(cli, [
+    kind,
+    "export",
+    "--since",
+    "2025-12-15T00:00:00Z",
+    "--until",
+    "2025-12-17T00:00:00Z",
+    "--lookback-days",
+    "0",
+    "--record",
+    "school-compass",
+    "--out-dir",
+    outDir,
+    "--batch-out",
+    batchOut,
+  ]);
+}
+
+function runCaptureAdd(
+  cli: ReturnType<typeof buildCli>,
+  file: string,
+  outDir: string,
+  extra: readonly string[],
+) {
+  return runMailEnvelope(cli, [
+    "capture",
+    "add",
+    "--file",
+    file,
+    "--out-dir",
+    outDir,
+    ...extra,
+  ]);
+}
+
+function buildOfflineCli(stateDir: string) {
+  return buildCli({
+    configFolder: { ok: false, reason: "Offline." },
+    stateFolder: { ok: true, value: stateDir },
+    probeSession: unusedMailPortalProbe,
+    clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
+  });
 }
 
 function countBlobs(outDir: string): number {
@@ -85,27 +151,13 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     const pdfPath1 = join(root1, "notice.pdf");
     writeFileSync(pdfPath1, Buffer.from("%PDF-1.7\nConcert notice\n"));
 
-    const cli1 = buildCli({
-      configFolder: { ok: false, reason: "Offline." },
-      stateFolder: { ok: true, value: join(root1, "state") },
-      probeSession: unusedMailPortalProbe,
-      clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
-    });
+    const cli1 = buildOfflineCli(join(root1, "state"));
 
-    const symlinkRes = await runMailEnvelope(cli1, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath1,
-      "--out-dir",
-      outDir1,
+    const symlinkRes = await runCaptureAdd(cli1, pdfPath1, outDir1, [
       "--stub-id",
       "news-4242",
     ]);
-    expect(symlinkRes.exitCode, JSON.stringify(symlinkRes.result)).toBe(3);
-    expect(symlinkRes.result.causeCode).toBe(
-      "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-    );
+    expectStateUnavailable(symlinkRes);
     expect(countBlobs(outDir1)).toBe(0);
 
     const root2 = createTempFolder("compass-33-prewrite-dir-");
@@ -119,25 +171,13 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     const pdfPath2 = join(root2, "notice.pdf");
     writeFileSync(pdfPath2, Buffer.from("%PDF-1.7\nConcert notice 2\n"));
 
-    const cli2 = buildCli({
-      configFolder: { ok: false, reason: "Offline." },
-      stateFolder: { ok: true, value: join(root2, "state") },
-      probeSession: unusedMailPortalProbe,
-      clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
-    });
+    const cli2 = buildOfflineCli(join(root2, "state"));
 
-    const dirRes = await runMailEnvelope(cli2, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath2,
-      "--out-dir",
-      outDir2,
+    const dirRes = await runCaptureAdd(cli2, pdfPath2, outDir2, [
       "--stub-id",
       "news-4242",
     ]);
-    expect(dirRes.exitCode, JSON.stringify(dirRes.result)).toBe(3);
-    expect(dirRes.result.causeCode).toBe("DOMAIN_COMPASS_STATE_UNAVAILABLE");
+    expectStateUnavailable(dirRes);
     expect(countBlobs(outDir2)).toBe(0);
   });
 
@@ -161,32 +201,15 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
       .update(standaloneBytes)
       .digest("hex");
 
-    const cli = buildCli({
-      configFolder: { ok: false, reason: "Offline." },
-      stateFolder: { ok: true, value: join(root, "state") },
-      probeSession: unusedMailPortalProbe,
-      clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
-    });
+    const cli = buildOfflineCli(join(root, "state"));
 
-    const firstStub = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath,
-      "--out-dir",
-      outDir,
+    const firstStub = await runCaptureAdd(cli, pdfPath, outDir, [
       "--stub-id",
       "news-4242",
     ]);
     expect(firstStub.exitCode, JSON.stringify(firstStub.result)).toBe(0);
 
-    const firstStandalone = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      standalonePath,
-      "--out-dir",
-      outDir,
+    const firstStandalone = await runCaptureAdd(cli, standalonePath, outDir, [
       "--title",
       "Standalone Integrity",
       "--occurred",
@@ -202,23 +225,11 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
       mode: 0o600,
     });
 
-    const corruptStubReplay = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath,
-      "--out-dir",
-      outDir,
+    const corruptStubReplay = await runCaptureAdd(cli, pdfPath, outDir, [
       "--stub-id",
       "news-4242",
     ]);
-    expect(
-      corruptStubReplay.exitCode,
-      JSON.stringify(corruptStubReplay.result),
-    ).toBe(3);
-    expect(corruptStubReplay.result.causeCode).toBe(
-      "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-    );
+    expectStateUnavailable(corruptStubReplay);
 
     const emptyMailSource: MailSource = {
       checkHealth: () =>
@@ -235,77 +246,54 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
       clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
     });
 
-    const mailExportCorrupt = await runMailEnvelope(mailCli, [
-      "mail",
-      "export",
-      "--since",
-      "2025-12-15T00:00:00Z",
-      "--until",
-      "2025-12-17T00:00:00Z",
-      "--lookback-days",
-      "0",
-      "--record",
-      "school-compass",
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      join(root, "mail-corrupt.json"),
-    ]);
-    expect(
-      mailExportCorrupt.exitCode,
-      JSON.stringify(mailExportCorrupt.result),
-    ).toBe(3);
-    expect(mailExportCorrupt.result.causeCode).toBe(
-      "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+    expectStateUnavailable(
+      await runExportWindow(
+        mailCli,
+        "mail",
+        outDir,
+        join(root, "mail-corrupt.json"),
+      ),
     );
 
     writeFileSync(blobPath, pdfBytes, { mode: 0o600 });
 
+    const feedSnapPath = join(outDir, "snapshots", "feed", "4242.json");
+    const origFeedSnap = readFileSync(feedSnapPath, "utf8");
+    writeFileSync(
+      feedSnapPath,
+      JSON.stringify({
+        version: 1,
+        kind: "feed-item",
+        feedItemId: 4242,
+        fingerprint: "0".repeat(64),
+        sizeBytes: 1,
+      }),
+      { mode: 0o600 },
+    );
+    expectStateUnavailable(
+      await runCaptureAdd(cli, pdfPath, outDir, ["--stub-id", "news-4242"]),
+    );
+    writeFileSync(feedSnapPath, origFeedSnap, { mode: 0o600 });
+
     const standaloneBlobPath = join(outDir, "blobs", "sha256", standaloneSha);
     rmSync(standaloneBlobPath);
 
-    const missingStandaloneReplay = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      standalonePath,
-      "--out-dir",
-      outDir,
-      "--title",
-      "Standalone Integrity",
-      "--occurred",
-      "2025-12-16T10:00:00.000Z",
-    ]);
-    expect(
-      missingStandaloneReplay.exitCode,
-      JSON.stringify(missingStandaloneReplay.result),
-    ).toBe(3);
-    expect(missingStandaloneReplay.result.causeCode).toBe(
-      "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+    expectStateUnavailable(
+      await runCaptureAdd(cli, standalonePath, outDir, [
+        "--title",
+        "Standalone Integrity",
+        "--occurred",
+        "2025-12-16T10:00:00.000Z",
+      ]),
     );
 
-    const captureExportMissing = await runMailEnvelope(cli, [
-      "capture",
-      "export",
-      "--since",
-      "2025-12-15T00:00:00Z",
-      "--until",
-      "2025-12-17T00:00:00Z",
-      "--lookback-days",
-      "0",
-      "--record",
-      "school-compass",
-      "--out-dir",
-      outDir,
-      "--batch-out",
-      join(root, "capture-missing.json"),
-    ]);
-    expect(
-      captureExportMissing.exitCode,
-      JSON.stringify(captureExportMissing.result),
-    ).toBe(3);
-    expect(captureExportMissing.result.causeCode).toBe(
-      "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+    expectStateUnavailable(
+      await runExportWindow(
+        cli,
+        "capture",
+        outDir,
+        join(root, "capture-missing.json"),
+      ),
     );
 
     writeFileSync(standaloneBlobPath, standaloneBytes, { mode: 0o600 });
@@ -316,45 +304,20 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     rmSync(join(outDir, "blobs", "sha256"), { recursive: true, force: true });
     symlinkSync(outsideBlobs, join(outDir, "blobs", "sha256"));
 
-    const symlinkBlobsReplay = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath,
-      "--out-dir",
-      outDir,
-      "--stub-id",
-      "news-4242",
-    ]);
-    expect(
-      symlinkBlobsReplay.exitCode,
-      JSON.stringify(symlinkBlobsReplay.result),
-    ).toBe(3);
-    expect(symlinkBlobsReplay.result.causeCode).toBe(
-      "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+    expectStateUnavailable(
+      await runCaptureAdd(cli, pdfPath, outDir, ["--stub-id", "news-4242"]),
     );
   });
 
   test("P2-2 & P2-3: replays standalone capture across equivalent ISO timestamps and redacts news-stub title", async () => {
     const root = createTempFolder("compass-33-p2-");
     const outDir = join(root, "archive");
-    const cli = buildCli({
-      configFolder: { ok: false, reason: "Offline." },
-      stateFolder: { ok: true, value: join(root, "state") },
-      probeSession: unusedMailPortalProbe,
-      clock: () => Date.parse("2025-12-17T09:00:00.000Z"),
-    });
+    const cli = buildOfflineCli(join(root, "state"));
 
     const pdfPath = join(root, "notes.pdf");
     writeFileSync(pdfPath, Buffer.from("%PDF-1.7\nTimestamp equivalence\n"));
 
-    const first = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath,
-      "--out-dir",
-      outDir,
+    const first = await runCaptureAdd(cli, pdfPath, outDir, [
       "--title",
       "Excursion Note",
       "--occurred",
@@ -362,13 +325,7 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     ]);
     expect(first.exitCode, JSON.stringify(first.result)).toBe(0);
 
-    const replay = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath,
-      "--out-dir",
-      outDir,
+    const replay = await runCaptureAdd(cli, pdfPath, outDir, [
       "--title",
       "Excursion Note",
       "--occurred",
@@ -393,13 +350,7 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     );
     writeFileSync(stubsFile, rawStubs, { mode: 0o600 });
 
-    const stagedStub = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath,
-      "--out-dir",
-      outDir2,
+    const stagedStub = await runCaptureAdd(cli, pdfPath, outDir2, [
       "--stub-id",
       "news-4242",
     ]);
@@ -455,13 +406,7 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
       },
     });
 
-    const midway = await runMailEnvelope(cli, [
-      "capture",
-      "add",
-      "--file",
-      pdfPath,
-      "--out-dir",
-      outDir,
+    const midway = await runCaptureAdd(cli, pdfPath, outDir, [
       "--stub-id",
       "news-4242",
     ]);
@@ -481,5 +426,71 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     expect(readRuleRecord(firstPending, "commandIdentity")).toBe(
       "compass.capture.add",
     );
+
+    rmSync(join(outDir, "snapshots", "feed"), { recursive: true, force: true });
+    await seedNewsStub(outDir, "News: Stub B");
+    const pdfB = join(root, "stub-b.pdf");
+    writeFileSync(pdfB, Buffer.from("%PDF-1.7\nStub B body\n"));
+    const normalCli = buildOfflineCli(join(root, "state"));
+    const blockedRan = await runInProcess(
+      normalCli.contract,
+      normalCli.setup,
+    )([
+      "capture",
+      "add",
+      "--file",
+      pdfB,
+      "--out-dir",
+      outDir,
+      "--stub-id",
+      "news-4242",
+    ]);
+    expect(blockedRan.kind).toBe("envelope");
+    if (blockedRan.kind !== "envelope") return;
+    expect(blockedRan.exitCode, JSON.stringify(blockedRan.envelope)).toBe(3);
+    expect(blockedRan.envelope.result.causeCode).toBe(
+      "DOMAIN_COMPASS_UNRESOLVED",
+    );
+    expect(blockedRan.envelope.message).toContain("compass pending");
+    expect(blockedRan.envelope.message).toContain("--out-dir");
+    expect(blockedRan.envelope.message).not.toContain("Keychain");
+    expect(blockedRan.envelope.result.repairAction).toContain(
+      "compass pending",
+    );
+    expect(blockedRan.envelope.result.repairAction).toContain("--out-dir");
+    expect(blockedRan.envelope.result.repairAction).not.toContain("Keychain");
+
+    const stillPending = await runMailEnvelope(normalCli, ["pending"]);
+    const stillItems = readRuleRecord(stillPending.result.data, "unfinished");
+    expect(Array.isArray(stillItems) ? stillItems.length : -1).toBe(1);
+  });
+
+  test("parseCaptureSnapshot rejects mismatched filename, invalid title, invalid recordedAt, or unsupported contentType", () => {
+    const fp = mustParseMailValue(ContentFingerprint.parse("a".repeat(64)));
+    const valid = {
+      version: 1,
+      kind: "captured-item",
+      locator: buildCaptureLocator(fp),
+      title: "Valid Title",
+      occurred: "2025-12-16T10:00:00.000Z",
+      contentType: "application/pdf",
+      sizeBytes: 32,
+      fingerprint: fp.value,
+      recordedAt: "2025-12-17T09:00:00.000Z",
+    };
+    const okPath = `/archive/snapshots/capture/${fp.value}.json`;
+    expect(parseCaptureSnapshot(valid, okPath).ok).toBe(true);
+    expect(
+      parseCaptureSnapshot(valid, "/archive/snapshots/capture/other.json").ok,
+    ).toBe(false);
+    for (const bad of [
+      { ...valid, title: "" },
+      { ...valid, title: "  Trim Me  " },
+      { ...valid, title: "Bad\nTitle" },
+      { ...valid, recordedAt: "not-a-date" },
+      { ...valid, contentType: "text/html" },
+    ]) {
+      expect(parseCaptureSnapshot(bad, okPath).ok).toBe(false);
+    }
   });
 });

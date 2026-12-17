@@ -17,6 +17,7 @@ import { readCauseCode } from "./mail-attachment.ts";
 import { ContentFingerprint } from "./mail-config.ts";
 import { buildCaptureExportBatch, maxMailBatchItems } from "./mail-locator.ts";
 import {
+  archiveRefusalText,
   buildArchiveStateRules,
   formatPortalRefusalText,
   noActionRequest,
@@ -321,6 +322,7 @@ export function buildCaptureExportCommand(setup: CaptureExportSetup) {
           outcome.kind,
           "Capture export was not written",
           captureExportRepairs.held,
+          archiveRefusalText,
         );
         return context.result(
           {

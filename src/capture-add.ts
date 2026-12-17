@@ -18,6 +18,7 @@ import { checkArchivePath } from "./ingestion-archive-store.ts";
 import type { PortalStubId } from "./mail-config.ts";
 import { ByteLimit } from "./mail-config.ts";
 import {
+  archiveRefusalText,
   formatPortalRefusalText,
   noActionRequest,
   portalRefusalRecord,
@@ -85,10 +86,48 @@ function buildStagedSuccessData(
   };
 }
 
+function classifyUnchangedResult(
+  staged: StageCaptureResult | null,
+  outDir: string,
+  mode: CaptureAddRequest["kind"],
+  failureReason: string,
+): ClassifiedStagedResult {
+  if (
+    staged !== null &&
+    staged.ok &&
+    staged.value.status === "already-present"
+  ) {
+    return {
+      ok: true,
+      causeCode: captureAddUnchanged,
+      message: `Capture payload is already staged (${staged.value.locator}) in ${outDir}.`,
+      data: buildStagedSuccessData(staged.value),
+    };
+  }
+  if (staged !== null && !staged.ok && staged.kind === "conflict") {
+    return {
+      ok: false,
+      causeCode: "DOMAIN_COMPASS_CAPTURE_CONFLICT",
+      reason: staged.reason,
+      repair:
+        mode === "standalone"
+          ? captureAddRepairs.standaloneConflict
+          : captureAddRepairs.conflict,
+    };
+  }
+  return {
+    ok: false,
+    causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
+    reason: failureReason,
+    repair: captureAddRepairs.stateUnavailable,
+  };
+}
+
 function classifyStagedResult(
   staged: StageCaptureResult | null,
   transactionState: string,
   outDir: string,
+  mode: CaptureAddRequest["kind"],
 ): ClassifiedStagedResult {
   const failureReason =
     staged === null
@@ -114,32 +153,7 @@ function classifyStagedResult(
     };
   }
   if (transactionState === "unchanged") {
-    if (
-      staged !== null &&
-      staged.ok &&
-      staged.value.status === "already-present"
-    ) {
-      return {
-        ok: true,
-        causeCode: captureAddUnchanged,
-        message: `Capture payload is already staged (${staged.value.locator}) in ${outDir}.`,
-        data: buildStagedSuccessData(staged.value),
-      };
-    }
-    if (staged !== null && !staged.ok && staged.kind === "conflict") {
-      return {
-        ok: false,
-        causeCode: "DOMAIN_COMPASS_CAPTURE_CONFLICT",
-        reason: staged.reason,
-        repair: captureAddRepairs.conflict,
-      };
-    }
-    return {
-      ok: false,
-      causeCode: "DOMAIN_COMPASS_STATE_UNAVAILABLE",
-      reason: failureReason,
-      repair: captureAddRepairs.stateUnavailable,
-    };
+    return classifyUnchangedResult(staged, outDir, mode, failureReason);
   }
   if (staged === null || !staged.ok) {
     return {
@@ -254,7 +268,7 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
             mode: request.value.kind,
             fingerprint: payloadCheck.value.fingerprint.value,
           },
-          supersedeUnresolved: true,
+          supersedeUnresolved: false,
         },
         async (transaction) => {
           const staged = await archive.stageCapture(
@@ -304,6 +318,7 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
           outcome.kind,
           "Capture payload was not staged",
           captureAddRepairs.held,
+          archiveRefusalText,
         );
         return context.result(
           {
@@ -318,6 +333,7 @@ export function buildCaptureAddCommand(setup: CaptureAddSetup) {
         stageBox.current,
         outcome.proof.transactionState,
         folderCheck.value,
+        request.value.kind,
       );
       if (!classified.ok) {
         if (

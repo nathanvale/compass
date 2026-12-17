@@ -17,6 +17,9 @@ import type { RuleCheck } from "./rules.ts";
 
 const noFollowFlag =
   typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
+const nonBlockFlag =
+  typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0;
+const readOnlySafeFlags = fsConstants.O_RDONLY | noFollowFlag | nonBlockFlag;
 const createExclusiveFlags =
   fsConstants.O_CREAT |
   fsConstants.O_EXCL |
@@ -194,7 +197,7 @@ export async function readArchiveJson(
 
   let handle: OpenHandle | null = null;
   try {
-    handle = await open(targetPath, fsConstants.O_RDONLY | noFollowFlag);
+    handle = await open(targetPath, readOnlySafeFlags);
     const fdStat = await handle.stat();
     if (!fdStat.isFile()) {
       return {
@@ -286,7 +289,7 @@ export async function readArchiveFingerprint(
 > {
   let handle: OpenHandle | null = null;
   try {
-    handle = await open(stagingPath, fsConstants.O_RDONLY | noFollowFlag);
+    handle = await open(stagingPath, readOnlySafeFlags);
     const stat = await handle.stat();
     if (!stat.isFile()) {
       return fail("Staged attachment path is not a regular file.");
@@ -321,26 +324,6 @@ export async function readArchiveFingerprint(
   }
 }
 
-async function writeAllBytes(
-  targetHandle: OpenHandle,
-  buffer: Buffer,
-  bytesRead: number,
-  blobPath: string,
-): Promise<RuleCheck<true>> {
-  let offset = 0;
-  while (offset < bytesRead) {
-    const { bytesWritten } = await targetHandle.write(
-      buffer,
-      offset,
-      bytesRead - offset,
-    );
-    if (bytesWritten <= 0)
-      return fail(`Short write while staging WORM CAS blob ${blobPath}.`);
-    offset += bytesWritten;
-  }
-  return succeed(true);
-}
-
 async function copyHandleBytes(
   sourceHandle: OpenHandle,
   targetHandle: OpenHandle,
@@ -366,13 +349,18 @@ async function copyHandleBytes(
       );
     }
     hash.update(buffer.subarray(0, bytesRead));
-    const written = await writeAllBytes(
-      targetHandle,
-      buffer,
-      bytesRead,
-      blobPath,
-    );
-    if (!written.ok) return written;
+    let offset = 0;
+    while (offset < bytesRead) {
+      const { bytesWritten } = await targetHandle.write(
+        buffer,
+        offset,
+        bytesRead - offset,
+      );
+      if (bytesWritten <= 0) {
+        return fail(`Short write while staging WORM CAS blob ${blobPath}.`);
+      }
+      offset += bytesWritten;
+    }
   }
   return totalBytes === expectedBytes &&
     hash.digest("hex") === fingerprint.value
@@ -463,10 +451,13 @@ export async function storeArchivePayload(options: {
   let targetHandle: OpenHandle | null = null;
   try {
     targetHandle = await open(tempPath, createExclusiveFlags, 0o600);
-    sourceHandle = await open(
-      options.stagingPath,
-      fsConstants.O_RDONLY | noFollowFlag,
-    );
+    sourceHandle = await open(options.stagingPath, readOnlySafeFlags);
+    const sourceStat = await sourceHandle.stat();
+    if (!sourceStat.isFile()) {
+      return fail(
+        `Staged payload ${options.stagingPath} is not a regular file.`,
+      );
+    }
     const copied = await copyHandleBytes(
       sourceHandle,
       targetHandle,

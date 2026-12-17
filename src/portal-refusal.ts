@@ -99,6 +99,9 @@ export const portalActionStep = {
 export const portalRefusalText =
   "Run compass pending to see the unfinished operation, then inspect local Keychain custody before retrying.";
 
+export const archiveRefusalText =
+  "Run compass pending to see the unfinished archive operation, inspect --out-dir and any batch output, then resolve before retrying.";
+
 export const portalChallengeText =
   "Use Mail ingestion or human-attended browser capture for this Portal instead of live Portal requests.";
 
@@ -439,7 +442,7 @@ export function buildArchiveStateRules<const Identity extends string>(options: {
       commandIdentity: identity,
       causeCode: "DOMAIN_COMPASS_UNRESOLVED",
       trigger: "An earlier operation on this Ingestion archive did not finish.",
-      repairAction: portalRefusalText,
+      repairAction: archiveRefusalText,
       guidance: {
         handoff: {
           owner: "human",
@@ -472,6 +475,7 @@ export function portalStateRefusal(
   kind: string,
   subject: string,
   heldRepair: string,
+  unresolvedRepair: string = portalRefusalText,
 ) {
   const stateUnavailableRepair =
     "Check the local state folder permissions and disk space, then retry.";
@@ -484,7 +488,7 @@ export function portalStateRefusal(
   if (kind === "unresolved-case") {
     return {
       causeCode: "DOMAIN_COMPASS_UNRESOLVED" as const,
-      record: portalRefusalRecord(`${subject}: ${kind}.`, portalRefusalText),
+      record: portalRefusalRecord(`${subject}: ${kind}.`, unresolvedRepair),
     };
   }
   return {

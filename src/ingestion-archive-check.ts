@@ -226,7 +226,21 @@ export async function checkArchiveBlob(
           : `CAS blobs directory blobs/sha256 is missing for ${label}.`,
     };
   }
-  const blobPath = join(blobsDir.path, fingerprint.value);
+  return checkBlobUnderDir(
+    blobsDir.path,
+    fingerprint,
+    expectedSizeBytes,
+    label,
+  );
+}
+
+async function checkBlobUnderDir(
+  blobsDir: string,
+  fingerprint: ContentFingerprint,
+  expectedSizeBytes: number,
+  label: string,
+): Promise<RuleCheck<string>> {
+  const blobPath = join(blobsDir, fingerprint.value);
   const blobState = await checkArchivePathState(blobPath);
   if (blobState.kind !== "file") {
     return {
@@ -246,69 +260,60 @@ export async function checkArchiveBlob(
   return { ok: true, value: blobPath };
 }
 
-async function checkBlobUnderDir(
-  blobsDir: string,
-  fingerprint: ContentFingerprint,
-  expectedSizeBytes: number,
-  label: string,
-): Promise<RuleCheck<true>> {
-  const blobPath = join(blobsDir, fingerprint.value);
-  const blobState = await checkArchivePathState(blobPath);
-  if (blobState.kind !== "file") {
-    return {
-      ok: false,
-      reason:
-        blobState.kind === "error"
-          ? blobState.reason
-          : `CAS blob ${blobPath} is missing for ${label}.`,
-    };
-  }
-  return checkArchivePayload(blobPath, expectedSizeBytes, fingerprint);
-}
-
 export async function checkResolvedStubState(options: {
   readonly outDir: string;
-  readonly stubId: string;
+  readonly stub: PortalStubEntry;
   readonly expectedSizeBytes: number;
   readonly fingerprint: ContentFingerprint;
-  readonly relativeSegments: readonly string[];
-  readonly fileName: string;
 }): Promise<
   RuleCheck<{ readonly blobPath: string; readonly snapshotPath: string }>
 > {
-  const blobCheck = await checkArchiveBlob(
-    options.outDir,
-    options.fingerprint,
-    options.expectedSizeBytes,
-    `resolved Portal stub "${options.stubId}"`,
-  );
-  if (!blobCheck.ok) return blobCheck;
-
-  const snapshotDir = await checkArchiveFolderPath(
-    options.outDir,
-    options.relativeSegments,
-  );
-  if (snapshotDir.kind !== "ok") {
+  const blobsDir = await checkArchiveFolderPath(options.outDir, [
+    "blobs",
+    "sha256",
+  ]);
+  if (blobsDir.kind !== "ok") {
     return {
       ok: false,
       reason:
-        snapshotDir.kind === "error"
-          ? snapshotDir.reason
-          : `Archive snapshot directory is missing for resolved Portal stub "${options.stubId}".`,
+        blobsDir.kind === "error"
+          ? blobsDir.reason
+          : `CAS blobs directory blobs/sha256 is missing for resolved Portal stub "${options.stub.stubId}".`,
     };
   }
-  const snapshotPath = join(snapshotDir.path, options.fileName);
-  const snapshotState = await checkArchivePathState(snapshotPath);
-  if (snapshotState.kind !== "file") {
+  if (options.stub.kind === "news-stub") {
+    const feedId = FeedItemId.parse(options.stub.feedItemId);
+    if (!feedId.ok) {
+      return {
+        ok: false,
+        reason: `Resolved Portal stub "${options.stub.stubId}" has invalid feedItemId: ${feedId.reason}`,
+      };
+    }
+    return checkResolvedNewsStub({
+      outDir: options.outDir,
+      blobsDir: blobsDir.path,
+      stubId: options.stub.stubId,
+      fingerprint: options.fingerprint,
+      expectedSizeBytes: options.expectedSizeBytes,
+      feedItemId: feedId.value.value,
+    });
+  }
+  const mailMessageId = MailMessageId.parse(options.stub.mailMessageId);
+  if (!mailMessageId.ok) {
     return {
       ok: false,
-      reason:
-        snapshotState.kind === "error"
-          ? snapshotState.reason
-          : `Archive snapshot ${snapshotPath} is missing for resolved Portal stub "${options.stubId}".`,
+      reason: `Resolved Portal stub "${options.stub.stubId}" has invalid mailMessageId: ${mailMessageId.reason}`,
     };
   }
-  return { ok: true, value: { blobPath: blobCheck.value, snapshotPath } };
+  return checkResolvedDownloadStub({
+    outDir: options.outDir,
+    blobsDir: blobsDir.path,
+    stubId: options.stub.stubId,
+    fingerprint: options.fingerprint,
+    expectedSizeBytes: options.expectedSizeBytes,
+    mailMessageId: mailMessageId.value,
+    downloadUuid: options.stub.downloadUuid.toLowerCase(),
+  });
 }
 
 async function checkResolvedNewsStub(options: {
@@ -318,7 +323,9 @@ async function checkResolvedNewsStub(options: {
   readonly fingerprint: ContentFingerprint;
   readonly expectedSizeBytes: number | undefined;
   readonly feedItemId: number;
-}): Promise<RuleCheck<true>> {
+}): Promise<
+  RuleCheck<{ readonly blobPath: string; readonly snapshotPath: string }>
+> {
   const feedDir = await checkArchiveFolderPath(options.outDir, [
     "snapshots",
     "feed",
@@ -361,12 +368,14 @@ async function checkResolvedNewsStub(options: {
       reason: `Archive snapshot ${snapshotPath} for resolved Portal stub "${options.stubId}" is corrupt or mismatched.`,
     };
   }
-  return checkBlobUnderDir(
+  const blobCheck = await checkBlobUnderDir(
     options.blobsDir,
     options.fingerprint,
     sizeBytes,
     `resolved Portal stub "${options.stubId}"`,
   );
+  if (!blobCheck.ok) return blobCheck;
+  return { ok: true, value: { blobPath: blobCheck.value, snapshotPath } };
 }
 
 async function checkResolvedDownloadStub(options: {
@@ -377,7 +386,9 @@ async function checkResolvedDownloadStub(options: {
   readonly expectedSizeBytes: number | undefined;
   readonly mailMessageId: MailMessageId;
   readonly downloadUuid: string;
-}): Promise<RuleCheck<true>> {
+}): Promise<
+  RuleCheck<{ readonly blobPath: string; readonly snapshotPath: string }>
+> {
   const attDir = await checkArchiveFolderPath(options.outDir, [
     "snapshots",
     "mail-attachment",
@@ -427,12 +438,14 @@ async function checkResolvedDownloadStub(options: {
       reason: `Archive snapshot ${snapshotPath} for resolved Portal stub "${options.stubId}" does not match portal-stubs.json fingerprint or size.`,
     };
   }
-  return checkBlobUnderDir(
+  const blobCheck = await checkBlobUnderDir(
     options.blobsDir,
     options.fingerprint,
     parsed.value.sizeBytes,
     `resolved Portal stub "${options.stubId}"`,
   );
+  if (!blobCheck.ok) return blobCheck;
+  return { ok: true, value: { blobPath: blobCheck.value, snapshotPath } };
 }
 
 export async function checkResolvedStubArchive(options: {
@@ -450,23 +463,24 @@ export async function checkResolvedStubArchive(options: {
       reason: `Resolved Portal stub "${options.stubId}" has invalid ContentFingerprint: ${fingerprint.reason}`,
     };
   }
-  if (options.item.kind === "news-stub") {
-    return checkResolvedNewsStub({
-      outDir: options.outDir,
-      blobsDir: options.blobsDir,
-      stubId: options.stubId,
-      fingerprint: fingerprint.value,
-      expectedSizeBytes: options.expectedSizeBytes,
-      feedItemId: options.item.feedItemId.value,
-    });
-  }
-  return checkResolvedDownloadStub({
-    outDir: options.outDir,
-    blobsDir: options.blobsDir,
-    stubId: options.stubId,
-    fingerprint: fingerprint.value,
-    expectedSizeBytes: options.expectedSizeBytes,
-    mailMessageId: options.item.mailMessageId,
-    downloadUuid: options.item.downloadUuid,
-  });
+  const verified =
+    options.item.kind === "news-stub"
+      ? await checkResolvedNewsStub({
+          outDir: options.outDir,
+          blobsDir: options.blobsDir,
+          stubId: options.stubId,
+          fingerprint: fingerprint.value,
+          expectedSizeBytes: options.expectedSizeBytes,
+          feedItemId: options.item.feedItemId.value,
+        })
+      : await checkResolvedDownloadStub({
+          outDir: options.outDir,
+          blobsDir: options.blobsDir,
+          stubId: options.stubId,
+          fingerprint: fingerprint.value,
+          expectedSizeBytes: options.expectedSizeBytes,
+          mailMessageId: options.item.mailMessageId,
+          downloadUuid: options.item.downloadUuid,
+        });
+  return verified.ok ? { ok: true, value: true } : verified;
 }

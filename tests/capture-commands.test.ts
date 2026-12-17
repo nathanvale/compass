@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { runInProcess } from "agent-cli-kernel";
 import { checkBatch, opaqueCode } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
 import { feedIngestionDeclarations } from "../src/feed-export.ts";
@@ -193,7 +194,10 @@ describe("Capture standalone staging and Capture export (AC-09)", () => {
       "already-present",
     );
 
-    const titleConflict = await runMailEnvelope(cli, [
+    const titleConflictRan = await runInProcess(
+      cli.contract,
+      cli.setup,
+    )([
       "capture",
       "add",
       "--file",
@@ -205,11 +209,22 @@ describe("Capture standalone staging and Capture export (AC-09)", () => {
       "--occurred",
       "2025-12-15T10:00:00.000Z",
     ]);
-    expect(titleConflict.exitCode, JSON.stringify(titleConflict.result)).toBe(
-      3,
-    );
-    expect(titleConflict.result.causeCode).toBe(
+    expect(titleConflictRan.kind).toBe("envelope");
+    if (titleConflictRan.kind !== "envelope") return;
+    expect(
+      titleConflictRan.exitCode,
+      JSON.stringify(titleConflictRan.envelope),
+    ).toBe(3);
+    expect(titleConflictRan.envelope.result.causeCode).toBe(
       "DOMAIN_COMPASS_CAPTURE_CONFLICT",
+    );
+    expect(titleConflictRan.envelope.message).toContain(
+      "snapshots/capture/<fingerprint>.json",
+    );
+    expect(titleConflictRan.envelope.message).toContain("--title");
+    expect(titleConflictRan.envelope.message).toContain("--occurred");
+    expect(titleConflictRan.envelope.message).not.toContain(
+      "compass capture stubs",
     );
 
     const occurredConflict = await runMailEnvelope(cli, [

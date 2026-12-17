@@ -324,4 +324,37 @@ describe("readCapturePayload (AC-08)", () => {
     expect(readsObserved).toBeGreaterThanOrEqual(3);
     if (!midAborted.ok) expect(midAborted.reason).toContain("cancelled");
   });
+
+  test("includes cause-specific Repair guidance for NUL-byte and invalid UTF-8 refusals", async () => {
+    const root = createTempFolder("compass-33-utf8-repair-");
+    const nulPath = join(root, "nul.txt");
+    writeFileSync(nulPath, Buffer.from([0x68, 0x69, 0x00, 0x21]));
+    const nulResult = await readCapturePayload({ path: nulPath });
+    expect(nulResult.ok).toBe(false);
+    if (!nulResult.ok) {
+      expect(nulResult.reason).toContain("Repair:");
+      expect(nulResult.reason).toContain("UTF-8");
+      expect(nulResult.reason).toContain("NUL");
+    }
+
+    const badUtf8Path = join(root, "bad-utf8.txt");
+    writeFileSync(badUtf8Path, Buffer.from([0x68, 0x69, 0xff, 0xfe]));
+    const badUtf8Result = await readCapturePayload({ path: badUtf8Path });
+    expect(badUtf8Result.ok).toBe(false);
+    if (!badUtf8Result.ok) {
+      expect(badUtf8Result.reason).toContain("Repair:");
+      expect(badUtf8Result.reason).toContain("UTF-8");
+    }
+
+    const truncatedUtf8Path = join(root, "truncated-utf8.txt");
+    writeFileSync(truncatedUtf8Path, Buffer.from([0x68, 0x69, 0xe2, 0x82]));
+    const truncatedResult = await readCapturePayload({
+      path: truncatedUtf8Path,
+    });
+    expect(truncatedResult.ok).toBe(false);
+    if (!truncatedResult.ok) {
+      expect(truncatedResult.reason).toContain("Repair:");
+      expect(truncatedResult.reason).toContain("UTF-8");
+    }
+  });
 });
