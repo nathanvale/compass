@@ -389,7 +389,7 @@ describe("Capture pre-write refusal, replay integrity, and windowed integrity (P
     const stubsFile = join(outDir2, "portal-stubs.json");
     const rawStubs = readFileSync(stubsFile, "utf8").replace(
       "News: Term 4 Concert",
-      "News: https://example.compass.education/AccessNewsItem.aspx?newsItemId=4242&accessToken=SECRET_TOKEN_99",
+      "News: https://example-vic.compass.education/AccessNewsItem.aspx?newsItemId=4242&accessToken=SECRET_TOKEN_99",
     );
     writeFileSync(stubsFile, rawStubs, { mode: 0o600 });
 
