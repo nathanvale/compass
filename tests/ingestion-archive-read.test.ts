@@ -217,6 +217,30 @@ describe("IngestionArchive.readOriginal and offline edge cases", () => {
       "sizeBytes: 0",
     );
 
+    const mailLocator = buildMailLocator(mailId);
+    const mailSnapPath = join(
+      outDir,
+      "snapshots",
+      "mail",
+      `${buildMailSnapshotId(mailId)}.json`,
+    );
+    const expectedMailText =
+      "Subject: Zero Byte Notice\nFrom: School Office <compass@compass.email>\nOccurred: 2026-12-10T09:00:00.000Z\n\nSee empty file.";
+    const renderedMailBytes = Buffer.byteLength(expectedMailText, "utf8");
+    expect(renderedMailBytes).toBeLessThan(statSync(mailSnapPath).size);
+    expect(
+      await sourceLocatorAdapter({
+        outputFolder: outDir,
+        maxArchivedBytes: renderedMailBytes,
+      })(mailLocator),
+    ).toEqual({ status: "found", text: expectedMailText });
+    expect(
+      await sourceLocatorAdapter({
+        outputFolder: outDir,
+        maxArchivedBytes: renderedMailBytes - 1,
+      })(mailLocator),
+    ).toEqual({ status: "unavailable" });
+
     const occurred = mustParseMailValue(
       IsoTimestamp.parse("2026-12-10T10:00:00.000Z"),
     );

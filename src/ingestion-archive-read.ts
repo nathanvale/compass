@@ -61,7 +61,7 @@ function resolveReadLimits(
   return {
     rootDir,
     metadataJsonMaxBytes: maxArchiveJsonBytes,
-    mailJsonMaxBytes: effectivePayloadCap,
+    mailJsonMaxBytes: Math.max(maxArchiveJsonBytes, effectivePayloadCap),
     blobMaxBytes: effectivePayloadCap,
     signal: options?.signal,
   };
