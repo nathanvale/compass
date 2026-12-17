@@ -18,19 +18,19 @@ import {
 import { stateAddon } from "agent-cli-kernel/addons/state";
 import { checkBatch } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
-import { feedIngestionDeclarations } from "../src/feed-export.ts";
-import type { MailSource } from "../src/mail-attachment.ts";
+import { feedIngestionDeclarations } from "../src/feed/rules.ts";
+import type { MailSource } from "../src/mail/attachment.ts";
 import {
   ContentFingerprint,
   MailMessageId,
   SourceMessageId,
-} from "../src/mail-config.ts";
+} from "../src/mail/rules.ts";
 import {
   noActionRecord,
   noActionRequest,
   portalRefusalMap,
   portalRuleWords,
-} from "../src/portal-refusal.ts";
+} from "../src/portal/refusal/rules.ts";
 import {
   defaultMailExportConfig,
   makeHealthyMailMessage,

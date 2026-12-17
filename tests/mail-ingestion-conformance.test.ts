@@ -6,20 +6,20 @@ import type {
   ReadIdentityOutcome,
 } from "agent-wiki-core/connector-kit";
 import { connectorConformance } from "agent-wiki-core/connector-kit";
-import { buildFeedLocator, parseSourceLocator } from "../src/feed-export.ts";
-import type { MailAttachmentKey } from "../src/mail-config.ts";
-import { MailMessageId } from "../src/mail-config.ts";
+import { buildFeedLocator, parseSourceLocator } from "../src/feed/rules.ts";
+import type { MailAttachmentKey } from "../src/mail/rules.ts";
+import { MailMessageId } from "../src/mail/rules.ts";
 import {
   buildCaptureLocator,
   buildMailAttachmentLocator,
   buildMailLocator,
   parseMailCaptureLocator,
-} from "../src/mail-locator.ts";
-import { FeedItemId } from "../src/rules.ts";
+} from "../src/mail/locator/rules.ts";
+import { FeedItemId } from "../src/portal/rules.ts";
 import {
   feedIngestionDeclarations,
   sourceLocatorAdapter,
-} from "../src/source-locator-adapter.ts";
+} from "../src/commands/source-locator-adapter.ts";
 import {
   snapshotArchiveTree,
   withReadOnlyArchive,
@@ -171,7 +171,7 @@ describe("extended ./ingestion declarations and connectorConformance", () => {
     );
     expect(pkgRaw).toMatchObject({
       exports: {
-        "./ingestion": "./src/source-locator-adapter.ts",
+        "./ingestion": "./src/commands/source-locator-adapter.ts",
       },
     });
     expect(feedIngestionDeclarations.sources.compass).toEqual({

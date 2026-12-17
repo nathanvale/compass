@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   formatPortalRefusalText,
   portalRefusalRecord,
-} from "../src/portal-refusal.ts";
+} from "../src/portal/refusal/rules.ts";
 import {
   AlertId,
   AttachmentId,
@@ -13,7 +13,7 @@ import {
   readCredentialMap,
   readPortalConfig,
   redactedSessionText,
-} from "../src/rules.ts";
+} from "../src/portal/rules.ts";
 
 describe("opaque boundary types", () => {
   test("PortalOrigin accepts HTTPS origins and rejects HTTP, paths, credentials, and control characters", () => {

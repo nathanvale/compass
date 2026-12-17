@@ -2,9 +2,9 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCli } from "../src/commands.ts";
-import { portalAdapter } from "../src/portal-adapter.ts";
-import { RedactedSession } from "../src/rules.ts";
-import { portalSessionProbe } from "../src/session-adapter.ts";
+import { portalAdapter } from "../src/portal/adapter.ts";
+import { RedactedSession } from "../src/portal/rules.ts";
+import { portalSessionProbe } from "../src/session/adapter.ts";
 import {
   exampleOrigin,
   runEnvelope,
@@ -280,9 +280,9 @@ describe("compass alert list and bounded portal client", () => {
       [
         `import { runProcess } from ${JSON.stringify(import.meta.resolve("agent-cli-kernel"))};`,
         `import { buildCli } from ${JSON.stringify(join(repoRoot, "src/commands.ts"))};`,
-        `import { portalAdapter } from ${JSON.stringify(join(repoRoot, "src/portal-adapter.ts"))};`,
-        `import { RedactedSession } from ${JSON.stringify(join(repoRoot, "src/rules.ts"))};`,
-        `import { portalSessionProbe } from ${JSON.stringify(join(repoRoot, "src/session-adapter.ts"))};`,
+        `import { portalAdapter } from ${JSON.stringify(join(repoRoot, "src/portal/adapter.ts"))};`,
+        `import { RedactedSession } from ${JSON.stringify(join(repoRoot, "src/portal/rules.ts"))};`,
+        `import { portalSessionProbe } from ${JSON.stringify(join(repoRoot, "src/session/adapter.ts"))};`,
         `const loopbackOrigin = ${JSON.stringify(`http://127.0.0.1:${String(stalledServer.port)}`)};`,
         `const exampleOrigin = ${JSON.stringify(exampleOrigin)};`,
         `const parsed = RedactedSession.parse(${JSON.stringify(syntheticCookie)});`,
@@ -432,7 +432,7 @@ describe("compass alert list and bounded portal client", () => {
   });
 
   test("preserves malformed numeric entities and paginates past pinned old priority items", async () => {
-    const { readFeedText } = await import("../src/portal-window.ts");
+    const { readFeedText } = await import("../src/portal/window/rules.ts");
     expect(readFeedText("&#39abc; &#x27zz; &#0; &#55296; &#39;")).toBe(
       "&#39abc; &#x27zz; &#0; &#55296; '",
     );

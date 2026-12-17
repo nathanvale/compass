@@ -11,9 +11,9 @@ import {
 import { join } from "node:path";
 import { checkBatch } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
-import { feedIngestionDeclarations } from "../src/feed-export.ts";
-import type { MailSource } from "../src/mail-attachment.ts";
-import { MailMessageId, SourceMessageId } from "../src/mail-config.ts";
+import { feedIngestionDeclarations } from "../src/feed/rules.ts";
+import type { MailSource } from "../src/mail/attachment.ts";
+import { MailMessageId, SourceMessageId } from "../src/mail/rules.ts";
 import {
   defaultMailExportConfig,
   makeHealthyMailMessage,

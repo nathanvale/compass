@@ -10,21 +10,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { buildIngestionArchive } from "../src/ingestion-archive.ts";
+import { buildIngestionArchive } from "../src/archive/ingestion-archive.ts";
 import {
   ByteLimit,
   MailMessageId,
   PortalStubId,
   SchoolId,
   SourceMessageId,
-} from "../src/mail-config.ts";
+} from "../src/mail/rules.ts";
 import {
   buildMailAttachmentLocator,
   buildMailAttachmentSnapshotId,
   buildMailLocator,
-} from "../src/mail-locator.ts";
-import { FeedItemId } from "../src/rules.ts";
-import { buildFeedLocator } from "../src/feed-export.ts";
+} from "../src/mail/locator/rules.ts";
+import { FeedItemId } from "../src/portal/rules.ts";
+import { buildFeedLocator } from "../src/feed/rules.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];

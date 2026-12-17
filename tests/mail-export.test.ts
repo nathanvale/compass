@@ -10,14 +10,14 @@ import {
 import { join } from "node:path";
 import { checkBatch } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
-import { feedIngestionDeclarations } from "../src/feed-export.ts";
-import type { MailSource } from "../src/mail-attachment.ts";
+import { feedIngestionDeclarations } from "../src/feed/rules.ts";
+import type { MailSource } from "../src/mail/attachment.ts";
 import {
   ContentFingerprint,
   MailMessageId,
   SourceMessageId,
-} from "../src/mail-config.ts";
-import { readRuleRecord } from "../src/rules.ts";
+} from "../src/mail/rules.ts";
+import { readRuleRecord } from "../src/portal/rules.ts";
 import {
   collectAllArchiveText,
   defaultMailExportConfig,

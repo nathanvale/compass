@@ -2,12 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildCli } from "../src/commands.ts";
-import { configFolderPath } from "../src/portal-config.ts";
+import { configFolderPath } from "../src/commands/portal-config.ts";
 import {
   platformSessionAdapter,
   portalSessionProbe,
-} from "../src/session-adapter.ts";
-import { PortalOrigin, RedactedSession } from "../src/rules.ts";
+} from "../src/session/adapter.ts";
+import { PortalOrigin, RedactedSession } from "../src/portal/rules.ts";
 import {
   createMemorySessionAdapter,
   exampleOrigin,

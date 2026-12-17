@@ -1,31 +1,31 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CapturePayload } from "../../src/capture-payload.ts";
+import type { CapturePayload } from "../../src/capture/rules.ts";
 import {
   buildFeedLocator,
   ExportWindow,
   IsoTimestamp,
   parseExportSubject,
-} from "../../src/feed-export.ts";
-import { buildIngestionArchive } from "../../src/ingestion-archive.ts";
-import type { MailAttachmentKey } from "../../src/mail-config.ts";
+} from "../../src/feed/rules.ts";
+import { buildIngestionArchive } from "../../src/archive/ingestion-archive.ts";
+import type { MailAttachmentKey } from "../../src/mail/rules.ts";
 import {
   ByteLimit,
   ContentFingerprint,
   MailMessageId,
   PortalStubId,
   SchoolId,
-} from "../../src/mail-config.ts";
+} from "../../src/mail/rules.ts";
 import {
   buildCaptureExportBatch,
   buildCaptureLocator,
   buildMailAttachmentLocator,
   buildMailExportBatch,
   buildMailLocator,
-} from "../../src/mail-locator.ts";
-import { FeedItemId } from "../../src/rules.ts";
-import { feedIngestionDeclarations } from "../../src/source-locator-adapter.ts";
+} from "../../src/mail/locator/rules.ts";
+import { FeedItemId } from "../../src/portal/rules.ts";
+import { feedIngestionDeclarations } from "../../src/commands/source-locator-adapter.ts";
 import { rawBinaryPdfBytes } from "./feed-ingestion-fixture.ts";
 import { mustParseMailValue } from "./mail-export-fixture.ts";
 

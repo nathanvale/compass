@@ -10,16 +10,16 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
-import { readCapturePayload } from "../src/capture-payload.ts";
+import { readCapturePayload } from "../src/capture/payload.ts";
 import { buildCli } from "../src/commands.ts";
-import { IsoTimestamp } from "../src/feed-export.ts";
-import { buildIngestionArchive } from "../src/ingestion-archive.ts";
-import { MailMessageId, PortalStubId, SchoolId } from "../src/mail-config.ts";
+import { IsoTimestamp } from "../src/feed/rules.ts";
+import { buildIngestionArchive } from "../src/archive/ingestion-archive.ts";
+import { MailMessageId, PortalStubId, SchoolId } from "../src/mail/rules.ts";
 import {
   buildMailAttachmentSnapshotId,
   buildMailLocator,
-} from "../src/mail-locator.ts";
-import { FeedItemId } from "../src/rules.ts";
+} from "../src/mail/locator/rules.ts";
+import { FeedItemId } from "../src/portal/rules.ts";
 import {
   mustParseMailValue,
   runMailEnvelope,

@@ -9,24 +9,24 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { buildFeedLocator, IsoTimestamp } from "../src/feed-export.ts";
-import type { PortalStubArchiveInput } from "../src/ingestion-archive.ts";
-import { buildIngestionArchive } from "../src/ingestion-archive.ts";
-import type { MailAttachmentKey } from "../src/mail-config.ts";
+import { buildFeedLocator, IsoTimestamp } from "../src/feed/rules.ts";
+import type { PortalStubArchiveInput } from "../src/archive/ingestion-archive.ts";
+import { buildIngestionArchive } from "../src/archive/ingestion-archive.ts";
+import type { MailAttachmentKey } from "../src/mail/rules.ts";
 import {
   ByteLimit,
   MailMessageId,
   PortalStubId,
   SchoolId,
-} from "../src/mail-config.ts";
+} from "../src/mail/rules.ts";
 import {
   buildCaptureLocator,
   buildMailAttachmentLocator,
   buildMailLocator,
   buildMailSnapshotId,
-} from "../src/mail-locator.ts";
-import { FeedItemId } from "../src/rules.ts";
-import { sourceLocatorAdapter } from "../src/source-locator-adapter.ts";
+} from "../src/mail/locator/rules.ts";
+import { FeedItemId } from "../src/portal/rules.ts";
+import { sourceLocatorAdapter } from "../src/commands/source-locator-adapter.ts";
 import { expectedAttachment501Text } from "./support/feed-conformance-fixture.ts";
 import { rawBinaryPdfBytes } from "./support/feed-ingestion-fixture.ts";
 import {

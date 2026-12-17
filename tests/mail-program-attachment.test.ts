@@ -16,15 +16,15 @@ import type {
   ProgramsCapability,
 } from "agent-cli-kernel";
 import { contractFor } from "agent-cli-kernel";
-import type { MailAttachmentTarget } from "../src/mail-attachment.ts";
+import type { MailAttachmentTarget } from "../src/mail/attachment.ts";
 import { commands } from "../src/commands.ts";
 import {
   ByteLimit,
   EpochMs,
   MailAddress,
   SourceMessageId,
-} from "../src/mail-config.ts";
-import { buildProgramMailSource } from "../src/mail-program-source.ts";
+} from "../src/mail/rules.ts";
+import { buildProgramMailSource } from "../src/mail/program-source.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];

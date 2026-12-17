@@ -12,17 +12,17 @@ import {
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
-import { buildIngestionArchive } from "../src/ingestion-archive.ts";
-import { parseCaptureSnapshot } from "../src/ingestion-archive-window.ts";
-import type { MailSource } from "../src/mail-attachment.ts";
+import { buildIngestionArchive } from "../src/archive/ingestion-archive.ts";
+import { parseCaptureSnapshot } from "../src/archive/ingestion-archive-window.ts";
+import type { MailSource } from "../src/mail/attachment.ts";
 import {
   ContentFingerprint,
   MailMessageId,
   PortalStubId,
   SchoolId,
-} from "../src/mail-config.ts";
-import { buildCaptureLocator } from "../src/mail-locator.ts";
-import { FeedItemId, readRuleRecord } from "../src/rules.ts";
+} from "../src/mail/rules.ts";
+import { buildCaptureLocator } from "../src/mail/locator/rules.ts";
+import { FeedItemId, readRuleRecord } from "../src/portal/rules.ts";
 import {
   defaultMailExportConfig,
   mustParseMailValue,

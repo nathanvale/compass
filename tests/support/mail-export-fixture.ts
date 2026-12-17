@@ -11,12 +11,12 @@ import type { buildCli } from "../../src/commands.ts";
 import type {
   MailAttachmentTarget,
   MailMessage,
-} from "../../src/mail-attachment.ts";
+} from "../../src/mail/attachment.ts";
 import {
   EpochMs,
   MailMessageId,
   SourceMessageId,
-} from "../../src/mail-config.ts";
+} from "../../src/mail/rules.ts";
 
 export function mustParseMailValue<T>(
   result:

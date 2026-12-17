@@ -1,10 +1,13 @@
 import { runProcess } from "agent-cli-kernel";
 import { runEntry } from "../scripts/refusal-entry.ts";
-import { attachmentAdapter } from "./attachment-adapter.ts";
+import { attachmentAdapter } from "./portal/attachment-adapter.ts";
 import { buildCli } from "./commands.ts";
-import { portalAdapter } from "./portal-adapter.ts";
-import { configFolderPath, portalFolderPath } from "./portal-config.ts";
-import { portalSessionProbe } from "./session-adapter.ts";
+import { portalAdapter } from "./portal/adapter.ts";
+import {
+  configFolderPath,
+  portalFolderPath,
+} from "./commands/portal-config.ts";
+import { portalSessionProbe } from "./session/adapter.ts";
 
 async function main(): Promise<number> {
   const { contract, setup } = buildCli({

@@ -13,7 +13,7 @@ import { checkBatch } from "agent-wiki-core/ingestion";
 import {
   feedIngestionDeclarations,
   sourceLocatorAdapter,
-} from "../src/source-locator-adapter.ts";
+} from "../src/commands/source-locator-adapter.ts";
 import {
   snapshotArchiveTree,
   withReadOnlyArchive,

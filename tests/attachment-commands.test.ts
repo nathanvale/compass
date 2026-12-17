@@ -9,11 +9,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { attachmentAdapter } from "../src/attachment-adapter.ts";
+import { attachmentAdapter } from "../src/portal/attachment-adapter.ts";
 import { buildCli } from "../src/commands.ts";
-import { portalAdapter } from "../src/portal-adapter.ts";
-import { RedactedSession } from "../src/rules.ts";
-import { portalSessionProbe } from "../src/session-adapter.ts";
+import { portalAdapter } from "../src/portal/adapter.ts";
+import { RedactedSession } from "../src/portal/rules.ts";
+import { portalSessionProbe } from "../src/session/adapter.ts";
 import {
   exampleOrigin,
   runFullEnvelope,

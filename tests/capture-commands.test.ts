@@ -14,8 +14,8 @@ import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { checkBatch, opaqueCode } from "agent-wiki-core/ingestion";
 import { buildCli } from "../src/commands.ts";
-import { feedIngestionDeclarations } from "../src/feed-export.ts";
-import { readRuleRecord } from "../src/rules.ts";
+import { feedIngestionDeclarations } from "../src/feed/rules.ts";
+import { readRuleRecord } from "../src/portal/rules.ts";
 import {
   runMailEnvelope,
   unusedMailPortalProbe,

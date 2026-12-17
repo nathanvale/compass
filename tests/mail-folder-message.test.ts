@@ -8,12 +8,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { ByteLimit, EpochMs, SourceMessageId } from "../src/mail-config.ts";
+import { ByteLimit, EpochMs, SourceMessageId } from "../src/mail/rules.ts";
 import {
   readFolderMailMessage,
   readMailSubject,
-} from "../src/mail-folder-message.ts";
-import { buildFolderMailSource } from "../src/mail-folder-source.ts";
+} from "../src/mail/folder-message.ts";
+import { buildFolderMailSource } from "../src/mail/folder-source.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];

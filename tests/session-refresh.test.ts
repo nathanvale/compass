@@ -3,12 +3,12 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
-import { RedactedSession } from "../src/rules.ts";
-import type { CredentialRefreshAdapter } from "../src/session-adapter.ts";
+import { RedactedSession } from "../src/portal/rules.ts";
+import type { CredentialRefreshAdapter } from "../src/session/adapter.ts";
 import {
   credentialRefreshAdapter,
   portalSessionProbe,
-} from "../src/session-adapter.ts";
+} from "../src/session/adapter.ts";
 import {
   createMemorySessionAdapter,
   exampleOrigin,

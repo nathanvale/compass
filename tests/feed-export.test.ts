@@ -8,12 +8,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { checkBatch } from "agent-wiki-core/ingestion";
-import { attachmentAdapter } from "../src/attachment-adapter.ts";
+import { attachmentAdapter } from "../src/portal/attachment-adapter.ts";
 import { buildCli } from "../src/commands.ts";
-import { feedIngestionDeclarations } from "../src/feed-export.ts";
-import { portalAdapter } from "../src/portal-adapter.ts";
-import { RedactedSession } from "../src/rules.ts";
-import { portalSessionProbe } from "../src/session-adapter.ts";
+import { feedIngestionDeclarations } from "../src/feed/rules.ts";
+import { portalAdapter } from "../src/portal/adapter.ts";
+import { RedactedSession } from "../src/portal/rules.ts";
+import { portalSessionProbe } from "../src/session/adapter.ts";
 import {
   exampleOrigin,
   runEnvelope,

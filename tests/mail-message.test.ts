@@ -9,9 +9,9 @@ import {
   EpochMs,
   MailAddress,
   SourceMessageId,
-} from "../src/mail-config.ts";
-import { readProgramMailMessage } from "../src/mail-message.ts";
-import { buildProgramMailSource } from "../src/mail-program-source.ts";
+} from "../src/mail/rules.ts";
+import { readProgramMailMessage } from "../src/mail/message.ts";
+import { buildProgramMailSource } from "../src/mail/program-source.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];

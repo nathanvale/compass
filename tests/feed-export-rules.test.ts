@@ -7,10 +7,10 @@ import {
   buildFeedExportBatch,
   parseExportSubject,
   parseSourceLocator,
-} from "../src/feed-export.ts";
+} from "../src/feed/rules.ts";
 
 const validPartyKey = `pk1_${"a".repeat(64)}`;
-const feedExportSourcePath = join(import.meta.dir, "../src/feed-export.ts");
+const feedExportSourcePath = join(import.meta.dir, "../src/feed/rules.ts");
 
 function checkFeedExportPurity(source: string): readonly string[] {
   const findings: string[] = [];

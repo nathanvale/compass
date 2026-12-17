@@ -3,8 +3,8 @@ import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connectorConformance } from "agent-wiki-core/connector-kit";
 import type { OriginalResolver } from "agent-wiki-core/ingestion";
-import { portalAdapter } from "../src/portal-adapter.ts";
-import { sourceLocatorAdapter } from "../src/source-locator-adapter.ts";
+import { portalAdapter } from "../src/portal/adapter.ts";
+import { sourceLocatorAdapter } from "../src/commands/source-locator-adapter.ts";
 import {
   buildAttachmentConformanceSubject,
   expectedAttachment501Text,

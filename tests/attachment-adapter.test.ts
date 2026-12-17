@@ -13,23 +13,23 @@ import { join } from "node:path";
 import { contractFor } from "agent-cli-kernel";
 import { programsAddon } from "agent-cli-kernel/addons/programs";
 import { stateAddon } from "agent-cli-kernel/addons/state";
-import { attachmentAdapter } from "../src/attachment-adapter.ts";
+import { attachmentAdapter } from "../src/portal/attachment-adapter.ts";
 import { buildCli } from "../src/commands.ts";
-import { buildFeedDownloadCommand } from "../src/feed-download.ts";
-import { portalAdapter } from "../src/portal-adapter.ts";
-import { portalRefusalMap } from "../src/portal-refusal.ts";
-import { buildSessionCommands } from "../src/session-commands.ts";
-import { buildSessionRefreshCommands } from "../src/session-refresh.ts";
+import { buildFeedDownloadCommand } from "../src/commands/feed-download.ts";
+import { portalAdapter } from "../src/portal/adapter.ts";
+import { portalRefusalMap } from "../src/portal/refusal/rules.ts";
+import { buildSessionCommands } from "../src/commands/session-commands.ts";
+import { buildSessionRefreshCommands } from "../src/commands/session-refresh.ts";
 import {
   AttachmentId,
   DownloadPath,
   PortalOrigin,
   RedactedSession,
-} from "../src/rules.ts";
+} from "../src/portal/rules.ts";
 import {
   credentialRefreshAdapter,
   portalSessionProbe,
-} from "../src/session-adapter.ts";
+} from "../src/session/adapter.ts";
 import {
   exampleOrigin,
   runFullEnvelope,

@@ -13,8 +13,9 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import { maxCaptureBytes, readCapturePayload } from "../src/capture-payload.ts";
-import { ByteLimit } from "../src/mail-config.ts";
+import { maxCaptureBytes } from "../src/capture/rules.ts";
+import { readCapturePayload } from "../src/capture/payload.ts";
+import { ByteLimit } from "../src/mail/rules.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];
