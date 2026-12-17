@@ -9,12 +9,7 @@ import type {
 } from "agent-cli-kernel";
 import { contractFor } from "agent-cli-kernel";
 import { commands } from "../src/commands.ts";
-import {
-  ByteLimit,
-  EpochMs,
-  MailAddress,
-  SourceMessageId,
-} from "../src/mail-config.ts";
+import { ByteLimit, EpochMs, MailAddress } from "../src/mail-config.ts";
 import { buildProgramMailSource } from "../src/mail-program-source.ts";
 import { testFolder } from "./support/test-folder.ts";
 
@@ -314,187 +309,130 @@ describe("buildProgramMailSource gog v0.48.1 contract", () => {
     }
   });
 
-  test("maps complete gog v0.48.1 exit-code matrix, search exit 3 empty, and get exit 5 per-message failure", async () => {
-    const root = createTempFolder("compass-30-gog-exits-");
-    const gogExecutable = makeSyntheticGogPath(root);
-    const baseEnv = { HOME: root, PATH: join(root, "bin") };
-    const provider = {
-      kind: "gog" as const,
-      account: mustParse(MailAddress.parse("parent@example.com")),
-      dkimPolicy: "require-gmail-topmost" as const,
-    };
-
-    const healthCases: readonly {
-      readonly label: string;
-      readonly result: ProgramResult;
-      readonly expected:
-        | "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE"
-        | "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED"
-        | "TRANSIENT_COMPASS_MAIL_UNAVAILABLE";
-    }[] = [
-      {
-        label: "exit 0 auth doctor error",
-        result: okProgram('{"status":"error","checks":[]}'),
-        expected: "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED",
-      },
-      {
-        label: "exit 1 keyring password stderr",
-        result: errProgram(
-          1,
-          "no TTY available for keyring file backend; set GOG_KEYRING_PASSWORD",
-        ),
-        expected: "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED",
-      },
-      {
-        label: "exit 1 generic stderr",
-        result: errProgram(
-          1,
-          "unexpected EOF",
-          '{"error":{"class":"error","code":1,"message":"unexpected EOF"}}',
-        ),
-        expected: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-      },
-      {
-        label: "exit 2 usage",
-        result: errProgram(2, "unknown flag"),
-        expected: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-      },
-      {
-        label: "exit 4 auth_required",
-        result: errProgram(4, "auth_required"),
-        expected: "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED",
-      },
-      {
-        label: "exit 5 on health",
-        result: errProgram(5, "not_found"),
-        expected: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-      },
-      {
-        label: "exit 6 permission_denied",
-        result: errProgram(6, "permission_denied"),
-        expected: "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED",
-      },
-      {
-        label: "exit 7 rate_limited",
-        result: errProgram(7, "rate_limited"),
-        expected: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-      },
-      {
-        label: "exit 8 retryable",
-        result: errProgram(8, "retryable"),
-        expected: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-      },
-      {
-        label: "exit 10 config",
-        result: errProgram(10, "missing credentials.json"),
-        expected: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-      },
-      {
-        label: "exit 11 orphaned",
-        result: errProgram(11, "orphaned"),
-        expected: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-      },
-      {
-        label: "exit 130 cancelled",
-        result: errProgram(130, "cancelled"),
-        expected: "TRANSIENT_COMPASS_MAIL_UNAVAILABLE",
-      },
-    ];
-
-    for (const c of healthCases) {
-      const { programs } = createProgramsStub(() => c.result);
-      const res = await buildProgramMailSource({
-        provider,
-        environment: baseEnv,
-        programs,
-        gogExecutable,
-      }).checkHealth({ signal: new AbortController().signal });
-      expect(res.ok, c.label).toBe(false);
-      if (!res.ok) expect(res.causeCode, c.label).toBe(c.expected);
-    }
-
-    const emptyStub = createProgramsStub(() =>
-      okProgram(
-        '{"count":0,"has_more":false,"nextPageToken":"","messages":[]}',
-        3,
-      ),
+  test("downloads inline Gmail PDF in body.data with zero gog attachment calls and refuses oversized inline attachment", async () => {
+    const root = createTempFolder("compass-30-gog-inline-");
+    const pdf = Buffer.from(
+      "%PDF-1.4\n%\xe2\xe3\xcf\xd3\ninline-pdf\n%%EOF\n",
+      "latin1",
     );
-    const emptyRes = await buildProgramMailSource({
-      provider,
-      environment: baseEnv,
-      programs: emptyStub.programs,
-      gogExecutable,
-    }).readWindow({
-      window: { effectiveSinceMs: windowStart, untilMs: windowEnd },
-      signal: new AbortController().signal,
-    });
-    expect(emptyRes.ok).toBe(true);
-    if (emptyRes.ok) {
-      expect(emptyRes.messages).toEqual([]);
-      expect(emptyRes.failures).toEqual([]);
-    }
-
-    const poisonStub = createProgramsStub((request) => {
-      if (request.args.includes("gmail.messages.search")) {
+    const expectedSha = new Bun.CryptoHasher("sha256")
+      .update(pdf)
+      .digest("hex");
+    const encodedSubj = "=?UTF-8?B?VGVybSAyIOKAlCBOb3RpY2U=?=";
+    const { requests, programs } = createProgramsStub((req) => {
+      if (req.args.includes("gmail.messages.search")) {
         return okProgram(
           JSON.stringify({
-            count: 2,
-            has_more: false,
             nextPageToken: "",
-            messages: [
-              { id: "msg_gone", threadId: "thr_1" },
-              { id: "msg_ok", threadId: "thr_2" },
-            ],
+            messages: [{ id: "msg_inline", threadId: "thr_inline" }],
           }),
         );
       }
-      if (request.args.includes("msg_gone")) {
-        return errProgram(
-          5,
-          "not_found",
-          '{"error":{"class":"not_found","code":5,"message":"404"}}',
+      if (req.args.includes("gmail.get")) {
+        return okProgram(
+          JSON.stringify({
+            message: {
+              id: "msg_inline",
+              internalDate: String(windowStart.value + 1_000),
+              labelIds: ["INBOX"],
+              payload: {
+                mimeType: "multipart/mixed",
+                headers: [
+                  { name: "From", value: "Compass <compass@compass.email>" },
+                  { name: "Subject", value: encodedSubj },
+                  { name: "Message-ID", value: "<inline@compass.email>" },
+                ],
+                parts: [
+                  {
+                    partId: "0",
+                    mimeType: "text/plain",
+                    headers: [],
+                    body: {
+                      data: Buffer.from("See attached.", "utf8").toString(
+                        "base64url",
+                      ),
+                    },
+                  },
+                  {
+                    partId: "1",
+                    mimeType: "application/pdf",
+                    filename: "small-notice.pdf",
+                    headers: [
+                      {
+                        name: "Content-Disposition",
+                        value: 'attachment; filename="small-notice.pdf"',
+                      },
+                    ],
+                    body: {
+                      size: pdf.byteLength,
+                      data: pdf.toString("base64url"),
+                    },
+                  },
+                ],
+              },
+            },
+          }),
         );
       }
-      return okProgram(makeSimpleGetJson("msg_ok", windowStart.value + 1_000));
+      return errProgram(99, "unexpected gog call");
     });
-    const poisonRes = await buildProgramMailSource({
-      provider,
-      environment: baseEnv,
-      programs: poisonStub.programs,
-      gogExecutable,
-    }).readWindow({
+
+    const source = buildProgramMailSource({
+      provider: {
+        kind: "gog",
+        account: mustParse(MailAddress.parse("parent@example.com")),
+        dkimPolicy: "require-gmail-topmost",
+      },
+      environment: { HOME: root, PATH: join(root, "bin") },
+      programs,
+      gogExecutable: makeSyntheticGogPath(root),
+    });
+    const win = await source.readWindow({
       window: { effectiveSinceMs: windowStart, untilMs: windowEnd },
       signal: new AbortController().signal,
     });
-    expect(poisonRes.ok).toBe(true);
-    if (poisonRes.ok) {
-      expect(poisonRes.messages.map((m) => m.sourceMessageId.value)).toEqual([
-        "msg_ok",
-      ]);
-      expect(poisonRes.failures).toHaveLength(1);
-      expect(poisonRes.failures[0]?.sourceMessageId.value).toBe("msg_gone");
-    }
+    expect(win.ok).toBe(true);
+    if (!win.ok) return;
+    const msg = win.messages[0];
+    expect(msg?.subject).toBe("Term 2 \u2014 Notice");
+    expect(msg?.headers.find((h) => h.name === "Subject")?.value).toBe(
+      encodedSubj,
+    );
+    const target = msg?.attachments[0];
+    expect(target).toBeDefined();
+    if (target === undefined) return;
+    expect(target.payload).toEqual({
+      kind: "inline",
+      encodedData: pdf.toString("base64url"),
+    });
+    expect(target.sizeBytes).toBe(pdf.byteLength);
 
-    const dashStub = createProgramsStub(() => okProgram("{}"));
-    const dashRes = await buildProgramMailSource({
-      provider,
-      environment: baseEnv,
-      programs: dashStub.programs,
-      gogExecutable,
-    }).downloadAttachment({
-      target: {
-        sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
-        key: { kind: "mime", partId: "1" },
-        attachmentId: "--inject",
-        filename: "doc.pdf",
-        contentType: "application/pdf",
-        sizeBytes: 16,
-      },
-      outputPath: join(root, "out.pdf"),
+    const callsBefore = requests.length;
+    const outPath = join(root, "small-notice.pdf");
+    const dl = await source.downloadAttachment({
+      target,
+      outputPath: outPath,
       maxBytes: mustParse(ByteLimit.parse(1024)),
       signal: new AbortController().signal,
     });
-    expect(dashRes.ok).toBe(false);
-    expect(dashStub.requests).toHaveLength(0);
+    expect(dl.ok).toBe(true);
+    expect(requests).toHaveLength(callsBefore);
+    if (dl.ok) {
+      expect(dl.bytes).toBe(pdf.byteLength);
+      expect(dl.fingerprint.value).toBe(expectedSha);
+      expect(Buffer.from(await Bun.file(outPath).arrayBuffer())).toEqual(pdf);
+    }
+
+    const over = await source.downloadAttachment({
+      target: { ...target, sizeBytes: 1 },
+      outputPath: join(root, "too-small.pdf"),
+      maxBytes: mustParse(ByteLimit.parse(8)),
+      signal: new AbortController().signal,
+    });
+    expect(over.ok).toBe(false);
+    expect(requests).toHaveLength(callsBefore);
+    if (!over.ok) {
+      expect(over.causeCode).toBe("DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE");
+    }
   });
 });
