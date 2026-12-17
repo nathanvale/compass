@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -14,6 +16,7 @@ import type {
   ProgramsCapability,
 } from "agent-cli-kernel";
 import { contractFor } from "agent-cli-kernel";
+import type { MailAttachmentTarget } from "../src/mail-attachment.ts";
 import { commands } from "../src/commands.ts";
 import {
   ByteLimit,
@@ -52,9 +55,8 @@ const boundaryContract = contractFor({ cli: "compass", commands });
 const windowStart = mustParse(EpochMs.parse(1_765_872_000_000));
 const windowEnd = mustParse(EpochMs.parse(1_765_958_400_000));
 
-function makeGogPath(root: string): ParsedPath {
-  return boundaryContract.boundary.path(join(root, "bin", "gog"));
-}
+const makeGogPath = (root: string): ParsedPath =>
+  boundaryContract.boundary.path(join(root, "bin", "gog"));
 
 function createProgramsStub(
   handler: (request: ProgramRequest) => ProgramResult | Promise<ProgramResult>,
@@ -63,6 +65,7 @@ function createProgramsStub(
   readonly programs: ProgramsCapability;
 } {
   const requests: ProgramRequest[] = [];
+  const unexpected = () => Promise.reject(new Error("unexpected call"));
   return {
     requests,
     programs: {
@@ -70,24 +73,19 @@ function createProgramsStub(
         requests.push(request);
         return await handler(request);
       },
-      supplied: () => Promise.reject(new Error("unexpected supplied call")),
-      domain: (recorded) => ({
-        effect: recorded.effect,
-        start: () => Promise.reject(new Error("unexpected domain call")),
-      }),
+      supplied: unexpected,
+      domain: (recorded) => ({ effect: recorded.effect, start: unexpected }),
     },
   };
 }
 
-function okResult(stdout: string, exitCode = 0): ProgramResult {
-  return {
-    stdout,
-    stderr: "",
-    exitCode,
-    terminationConfirmed: true,
-    outputTruncated: false,
-  };
-}
+const okResult = (stdout: string, exitCode = 0): ProgramResult => ({
+  stdout,
+  stderr: "",
+  exitCode,
+  terminationConfirmed: true,
+  outputTruncated: false,
+});
 
 const baseProvider = {
   kind: "gog" as const,
@@ -102,6 +100,19 @@ const makeSource = (root: string, programs: ProgramsCapability) =>
     programs,
     gogExecutable: makeGogPath(root),
   });
+
+const makeRemoteTarget = (
+  attachmentId: string,
+  sizeBytes = 18,
+  filename = "doc.pdf",
+): MailAttachmentTarget => ({
+  sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
+  key: { kind: "mime", partId: "1" },
+  payload: { kind: "remote", attachmentId },
+  filename,
+  contentType: "application/pdf",
+  sizeBytes,
+});
 
 const defaultWindow = { effectiveSinceMs: windowStart, untilMs: windowEnd };
 
@@ -121,20 +132,8 @@ describe("buildProgramMailSource attachment and input guards", () => {
       );
     });
 
-    const result = await buildProgramMailSource({
-      provider: baseProvider,
-      environment: { HOME: root, PATH: join(root, "bin") },
-      programs: stub.programs,
-      gogExecutable: makeGogPath(root),
-    }).downloadAttachment({
-      target: {
-        sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
-        key: { kind: "mime", partId: "1" },
-        attachmentId: "att_01",
-        filename: "doc.pdf",
-        contentType: "application/pdf",
-        sizeBytes: 18,
-      },
+    const result = await makeSource(root, stub.programs).downloadAttachment({
+      target: makeRemoteTarget("att_01"),
       outputPath: outLink,
       maxBytes: mustParse(ByteLimit.parse(1024)),
       signal: new AbortController().signal,
@@ -159,20 +158,8 @@ describe("buildProgramMailSource attachment and input guards", () => {
       outputTruncated: false,
     }));
 
-    const result = await buildProgramMailSource({
-      provider: baseProvider,
-      environment: { HOME: root, PATH: join(root, "bin") },
-      programs: stub.programs,
-      gogExecutable: makeGogPath(root),
-    }).downloadAttachment({
-      target: {
-        sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
-        key: { kind: "mime", partId: "1" },
-        attachmentId: "att_missing",
-        filename: "doc.pdf",
-        contentType: "application/pdf",
-        sizeBytes: 18,
-      },
+    const result = await makeSource(root, stub.programs).downloadAttachment({
+      target: makeRemoteTarget("att_missing"),
       outputPath: join(root, "out.pdf"),
       maxBytes: mustParse(ByteLimit.parse(1024)),
       signal: new AbortController().signal,
@@ -311,14 +298,10 @@ describe("buildProgramMailSource attachment and input guards", () => {
   test("maps programs.inspect startup ENOENT rejection to DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE", async () => {
     const root = createTempFolder("compass-30-gog-enoent-");
     class CodedLaunchError extends Error {
-      readonly code: string;
-      constructor(message: string, code: string) {
-        super(message);
-        this.code = code;
-      }
+      readonly code = "ENOENT";
     }
     const enoentStub = createProgramsStub(() =>
-      Promise.reject(new CodedLaunchError("spawn ENOENT", "ENOENT")),
+      Promise.reject(new CodedLaunchError("spawn ENOENT")),
     );
     const result = await makeSource(root, enoentStub.programs).checkHealth({
       signal: new AbortController().signal,
@@ -334,25 +317,15 @@ describe("buildProgramMailSource attachment and input guards", () => {
     writeFileSync(outPath, "STALE_BYTES_1234");
     const freshBytes = Buffer.from("FRESH_BYTES_9876", "utf8");
     const seenOutArgs: string[] = [];
-    const target = {
-      sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
-      key: { kind: "mime" as const, partId: "1" },
-      attachmentId: "att_01",
-      filename: "report.pdf",
-      contentType: "application/pdf",
-      sizeBytes: freshBytes.length,
-    };
+    const target = makeRemoteTarget("att_01", freshBytes.length, "report.pdf");
 
     const okStub = createProgramsStub((request) => {
       const targetOut = request.args[request.args.indexOf("--out") + 1] ?? "";
       seenOutArgs.push(targetOut);
       writeFileSync(targetOut, freshBytes);
+      chmodSync(targetOut, 0o644);
       return okResult(
-        JSON.stringify({
-          bytes: freshBytes.length,
-          cached: false,
-          path: targetOut,
-        }),
+        JSON.stringify({ bytes: freshBytes.length, path: targetOut }),
       );
     });
     const okDownload = await makeSource(
@@ -369,6 +342,7 @@ describe("buildProgramMailSource attachment and input guards", () => {
     expect(seenOutArgs[0]).not.toBe(outPath);
     expect(dirname(seenOutArgs[0] ?? "")).toBe(dirname(outPath));
     expect(readFileSync(outPath)).toEqual(freshBytes);
+    expect(statSync(outPath).mode & 0o777).toBe(0o600);
     expect(readdirSync(root)).toEqual(["report.pdf"]);
 
     const failStub = createProgramsStub((request) => {
@@ -388,6 +362,29 @@ describe("buildProgramMailSource attachment and input guards", () => {
     expect(failDownload.ok).toBe(false);
     expect(readFileSync(outPath)).toEqual(freshBytes);
     expect(readdirSync(root)).toEqual(["report.pdf"]);
+
+    const raceOut = join(root, "race.pdf");
+    const victimPath = join(root, "race-victim.txt");
+    writeFileSync(victimPath, "VICTIM_SAFE");
+    const raceStub = createProgramsStub((request) => {
+      const targetOut = request.args[request.args.indexOf("--out") + 1] ?? "";
+      writeFileSync(targetOut, freshBytes);
+      symlinkSync(victimPath, raceOut);
+      return okResult(
+        JSON.stringify({ bytes: freshBytes.length, path: targetOut }),
+      );
+    });
+    const raceDownload = await makeSource(
+      root,
+      raceStub.programs,
+    ).downloadAttachment({
+      target,
+      outputPath: raceOut,
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(raceDownload.ok).toBe(false);
+    expect(readFileSync(victimPath, "utf8")).toBe("VICTIM_SAFE");
   });
 
   test("rechecks AbortSignal after awaited gog calls and rejects malformed auth.doctor checks", async () => {

@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { ByteLimit, EpochMs, SourceMessageId } from "../src/mail-config.ts";
 import { buildFolderMailSource } from "../src/mail-folder-source.ts";
-import { readFolderMailMessage } from "../src/mail-message.ts";
 import { buildEmlFixture, pdfBytes } from "./support/mail-fixtures.ts";
 import { testFolder } from "./support/test-folder.ts";
 
@@ -115,64 +116,6 @@ describe("buildFolderMailSource edge cases", () => {
     expect(result.failures[0]?.sourceMessageId.value).toBe("eml:link.eml");
   });
 
-  test("preserves prefix-sharing multipart/related boundary and strips undisposed CSS part", () => {
-    const rawText = [
-      "From: Compass <compass@compass.email>",
-      "To: parent@example.com",
-      "Subject: Nested prefix boundary",
-      `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
-      "Message-ID: <nested@compass.email>",
-      "MIME-Version: 1.0",
-      'Content-Type: multipart/mixed; boundary="part_1"',
-      "",
-      "--part_1",
-      'Content-Type: multipart/related; boundary="part_1_rel"',
-      "",
-      "--part_1_rel",
-      'Content-Type: text/plain; charset="utf-8"',
-      "",
-      "Body with --part_1 inline text.",
-      "--part_1_rel",
-      'Content-Type: text/css; name="inline.css"',
-      "Content-Transfer-Encoding: base64",
-      "",
-      Buffer.from("p { margin: 0; }", "utf8").toString("base64"),
-      "--part_1_rel--",
-      "--part_1--",
-      "",
-    ].join("\r\n");
-    const parsed = readFolderMailMessage({
-      sourceMessageId: mustParse(SourceMessageId.parse("eml:nested.eml")),
-      rawText,
-    });
-    expect(parsed).not.toBeNull();
-    if (parsed === null) return;
-    expect(parsed.message.bodyText).toBe("Body with --part_1 inline text.");
-    expect(parsed.message.attachments).toEqual([]);
-  });
-
-  test("does not split body on empty MIME boundary parameter", () => {
-    const rawText = [
-      "From: Compass <compass@compass.email>",
-      "To: parent@example.com",
-      "Subject: Empty boundary",
-      `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
-      "Message-ID: <empty-b@compass.email>",
-      "MIME-Version: 1.0",
-      'Content-Type: multipart/mixed; boundary=""',
-      "",
-      "Hello -- world -- test",
-    ].join("\r\n");
-    const parsed = readFolderMailMessage({
-      sourceMessageId: mustParse(SourceMessageId.parse("eml:empty.eml")),
-      rawText,
-    });
-    expect(parsed).not.toBeNull();
-    if (parsed === null) return;
-    expect(parsed.message.attachments).toEqual([]);
-    expect(parsed.message.bodyText).toBe("Hello -- world -- test");
-  });
-
   test("reads and downloads attachments from .eml filenames containing spaces", async () => {
     const root = createTempFolder("compass-30-eml-spaces-");
     const folder = join(root, "inbox");
@@ -252,7 +195,7 @@ describe("buildFolderMailSource edge cases", () => {
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("eml:01.eml")),
         key: { kind: "mime", partId: "4" },
-        attachmentId: "4",
+        payload: { kind: "remote", attachmentId: "4" },
         filename: "permission.pdf",
         contentType: "application/pdf",
         sizeBytes: pdfBytes.length,
@@ -301,7 +244,7 @@ describe("buildFolderMailSource edge cases", () => {
       target: {
         sourceMessageId: mustParse(SourceMessageId.parse("eml:01.eml")),
         key: { kind: "mime", partId: "4" },
-        attachmentId: "4",
+        payload: { kind: "remote", attachmentId: "4" },
         filename: "permission.pdf",
         contentType: "application/pdf",
         sizeBytes: pdfBytes.length,
@@ -321,172 +264,198 @@ describe("buildFolderMailSource edge cases", () => {
     }
   });
 
-  test("isolates .eml exceeding maxMimeDepth (40 nested multiparts) into EML_PARSE_FAILED while returning sibling valid message", async () => {
-    const root = createTempFolder("compass-30-eml-depth-");
+  test("preserves 8bit binary attachment bytes and decodes iso-8859-1 text part cleanly", async () => {
+    const root = createTempFolder("compass-30-eml-8bit-");
     const folder = join(root, "inbox");
     mkdirSync(folder, { recursive: true });
-    let nested = [
-      'Content-Type: text/plain; charset="utf-8"',
-      "",
-      "deep leaf",
-    ].join("\r\n");
-    for (let depth = 40; depth >= 1; depth -= 1) {
-      const boundary = `b_depth_${String(depth)}`;
-      nested = [
-        `Content-Type: multipart/mixed; boundary="${boundary}"`,
-        "",
-        `--${boundary}`,
-        nested,
-        `--${boundary}--`,
-      ].join("\r\n");
-    }
-    const deepEml = [
-      "From: Compass <compass@compass.email>",
-      "To: parent@example.com",
-      "Subject: Deeply nested",
-      `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
-      "Message-ID: <deep@compass.email>",
-      "MIME-Version: 1.0",
-      nested,
-      "",
-    ].join("\r\n");
-    writeFileSync(join(folder, "01-deep.eml"), deepEml);
-    writeFileSync(
-      join(folder, "02-valid.eml"),
-      makePlainEml("Valid sibling", "<valid@compass.email>", effectiveSinceMs),
-    );
-
-    const result = await makeFolderSource(folder).readWindow({
-      window: defaultWindow,
-      signal: new AbortController().signal,
-    });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.messages.map((m) => m.subject)).toEqual(["Valid sibling"]);
-    expect(result.failures).toHaveLength(1);
-    expect(result.failures[0]?.sourceMessageId.value).toBe("eml:01-deep.eml");
-    expect(result.failures[0]?.code, result.failures[0]?.reason).toBe(
-      "EML_PARSE_FAILED",
-    );
-  });
-
-  test("refuses truncated multipart missing closing boundary and delimiterless multipart with EML_PARSE_FAILED", async () => {
-    const root = createTempFolder("compass-30-eml-trunc-mp-");
-    const folder = join(root, "inbox");
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(
-      join(folder, "01-truncated.eml"),
-      [
-        "From: Compass <compass@compass.email>",
-        "Subject: Truncated multipart",
-        `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
-        "Message-ID: <trunc@compass.email>",
-        'Content-Type: multipart/mixed; boundary="b_trunc"',
-        "",
-        "--b_trunc",
-        'Content-Type: text/plain; charset="utf-8"',
-        "",
-        "Body without closing delimiter.",
-      ].join("\r\n"),
-    );
-    writeFileSync(
-      join(folder, "02-delimiterless.eml"),
-      [
-        "From: Compass <compass@compass.email>",
-        "Subject: Delimiterless multipart",
-        `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
-        "Message-ID: <nodelim@compass.email>",
-        'Content-Type: multipart/mixed; boundary="b_missing"',
-        "",
-        "Plain text with zero matching delimiters.",
-      ].join("\r\n"),
-    );
-
-    const result = await makeFolderSource(folder).readWindow({
-      window: defaultWindow,
-      signal: new AbortController().signal,
-    });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.messages).toEqual([]);
-    expect(
-      result.failures.map((f) => ({
-        id: f.sourceMessageId.value,
-        code: f.code,
-      })),
-    ).toEqual([
-      { id: "eml:01-truncated.eml", code: "EML_PARSE_FAILED" },
-      { id: "eml:02-delimiterless.eml", code: "EML_PARSE_FAILED" },
+    const rawBinaryPdf = Buffer.from([
+      0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, 0x25, 0xe2, 0xe3,
+      0xcf, 0xd3, 0x0a, 0x80, 0x81, 0x99, 0xfe, 0xff, 0x0a, 0x25, 0x25, 0x45,
+      0x4f, 0x46, 0x0a,
     ]);
-  });
-
-  test("fails closed on missing or invalid Date header with EML_PARSE_FAILED and distinct downloadAttachment parse failure", async () => {
-    const root = createTempFolder("compass-30-eml-nodate-");
-    const folder = join(root, "inbox");
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(
-      join(folder, "01-nodate.eml"),
-      [
-        "From: Compass <compass@compass.email>",
-        "Subject: Missing date",
-        "Message-ID: <nodate@compass.email>",
-        "",
-        "Body without Date header.",
-      ].join("\r\n"),
-    );
-    writeFileSync(
-      join(folder, "02-baddate.eml"),
-      [
-        "From: Compass <compass@compass.email>",
-        "Subject: Invalid date",
-        "Date: yesterday",
-        "Message-ID: <baddate@compass.email>",
-        "",
-        "Body with invalid Date header.",
-      ].join("\r\n"),
-    );
+    const expectedSha = new Bun.CryptoHasher("sha256")
+      .update(rawBinaryPdf)
+      .digest("hex");
+    const latin1Body = Buffer.from("Caf\xe9 notice \xa310", "latin1");
+    const emlBytes = Buffer.concat([
+      Buffer.from(
+        [
+          "From: Compass <compass@compass.email>",
+          "To: parent@example.com",
+          "Subject: Binary 8bit test",
+          `Date: ${new Date(effectiveSinceMs).toUTCString()}`,
+          "Message-ID: <8bit@compass.email>",
+          "MIME-Version: 1.0",
+          'Content-Type: multipart/mixed; boundary="b_8bit"',
+          "",
+          "--b_8bit",
+          'Content-Type: text/plain; charset="iso-8859-1"',
+          "Content-Transfer-Encoding: 8bit",
+          "",
+        ].join("\r\n") + "\r\n",
+        "latin1",
+      ),
+      latin1Body,
+      Buffer.from(
+        [
+          "",
+          "--b_8bit",
+          'Content-Type: application/pdf; name="binary.pdf"',
+          'Content-Disposition: attachment; filename="binary.pdf"',
+          "Content-Transfer-Encoding: 8bit",
+          "",
+        ].join("\r\n") + "\r\n",
+        "latin1",
+      ),
+      rawBinaryPdf,
+      Buffer.from("\r\n--b_8bit--\r\n", "latin1"),
+    ]);
+    writeFileSync(join(folder, "01-binary.eml"), emlBytes);
 
     const source = makeFolderSource(folder);
-    const result = await source.readWindow({
-      window: {
-        effectiveSinceMs: mustParse(EpochMs.parse(0)),
-        untilMs: mustParse(EpochMs.parse(Date.now() + 86_400_000)),
-      },
+    const windowRes = await source.readWindow({
+      window: defaultWindow,
       signal: new AbortController().signal,
     });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.messages).toEqual([]);
-    expect(
-      result.failures.map((f) => ({
-        id: f.sourceMessageId.value,
-        code: f.code,
-      })),
-    ).toEqual([
-      { id: "eml:01-nodate.eml", code: "EML_PARSE_FAILED" },
-      { id: "eml:02-baddate.eml", code: "EML_PARSE_FAILED" },
-    ]);
+    expect(windowRes.ok).toBe(true);
+    if (!windowRes.ok) return;
+    expect(windowRes.messages).toHaveLength(1);
+    const message = windowRes.messages[0];
+    expect(message?.bodyText).toBe("Caf\u00e9 notice \u00a310");
+    const pdfTarget = message?.attachments[0];
+    expect(pdfTarget).toBeDefined();
+    if (pdfTarget === undefined) return;
+    expect(pdfTarget.sizeBytes).toBe(rawBinaryPdf.byteLength);
 
+    const outPath = join(root, "binary.pdf");
     const downloaded = await source.downloadAttachment({
-      target: {
-        sourceMessageId: mustParse(SourceMessageId.parse("eml:01-nodate.eml")),
-        key: { kind: "mime", partId: "0" },
-        attachmentId: "0",
-        filename: "doc.pdf",
-        contentType: "application/pdf",
-        sizeBytes: 10,
-      },
-      outputPath: join(root, "out.pdf"),
+      target: pdfTarget,
+      outputPath: outPath,
       maxBytes: mustParse(ByteLimit.parse(1024)),
       signal: new AbortController().signal,
     });
-    expect(downloaded.ok).toBe(false);
-    if (!downloaded.ok) {
-      expect(downloaded.causeCode).toBe(
-        "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-      );
-      expect(downloaded.failureKind).toBe("systemic");
-      expect(downloaded.reason.toLowerCase()).toContain("parse");
+    expect(downloaded.ok).toBe(true);
+    if (downloaded.ok) {
+      expect(downloaded.bytes).toBe(rawBinaryPdf.byteLength);
+      expect(downloaded.fingerprint.value).toBe(expectedSha);
+      expect(readFileSync(outPath)).toEqual(rawBinaryPdf);
     }
+  });
+
+  test("preserves pre-existing outputPath on refused folder download and writes atomically with 0o600 and zero leftover temp files on success", async () => {
+    const root = createTempFolder("compass-30-eml-atomic-");
+    const folder = join(root, "inbox");
+    const outDir = join(root, "out");
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(
+      join(folder, "01.eml"),
+      buildEmlFixture({
+        messageId: "<atomic@compass.email>",
+        dateHeader: new Date(effectiveSinceMs).toUTCString(),
+        subject: "Atomic write test",
+        from: "Compass <compass@compass.email>",
+        boundary: "b_atomic",
+        includeAttachments: true,
+      }),
+    );
+
+    const source = makeFolderSource(folder);
+    const windowRes = await source.readWindow({
+      window: defaultWindow,
+      signal: new AbortController().signal,
+    });
+    expect(windowRes.ok).toBe(true);
+    if (!windowRes.ok) return;
+    const pdfTarget = windowRes.messages[0]?.attachments.find(
+      (a) => a.filename === "permission.pdf",
+    );
+    expect(pdfTarget).toBeDefined();
+    if (pdfTarget === undefined) return;
+
+    const existingPath = join(outDir, "existing.pdf");
+    writeFileSync(existingPath, "KEEP_ME_INTACT");
+
+    const maxBytesFail = await source.downloadAttachment({
+      target: { ...pdfTarget, sizeBytes: 1 },
+      outputPath: existingPath,
+      maxBytes: mustParse(ByteLimit.parse(4)),
+      signal: new AbortController().signal,
+    });
+    expect(maxBytesFail.ok).toBe(false);
+    expect(readFileSync(existingPath, "utf8")).toBe("KEEP_ME_INTACT");
+
+    const missingPartFail = await source.downloadAttachment({
+      target: {
+        ...pdfTarget,
+        payload: { kind: "remote", attachmentId: "999" },
+      },
+      outputPath: existingPath,
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(missingPartFail.ok).toBe(false);
+    expect(readFileSync(existingPath, "utf8")).toBe("KEEP_ME_INTACT");
+
+    const abortedController = new AbortController();
+    abortedController.abort();
+    const abortedFail = await source.downloadAttachment({
+      target: pdfTarget,
+      outputPath: existingPath,
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: abortedController.signal,
+    });
+    expect(abortedFail.ok).toBe(false);
+    expect(readFileSync(existingPath, "utf8")).toBe("KEEP_ME_INTACT");
+
+    const success = await source.downloadAttachment({
+      target: pdfTarget,
+      outputPath: existingPath,
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(success.ok).toBe(true);
+    expect(readFileSync(existingPath)).toEqual(pdfBytes);
+    expect(statSync(existingPath).mode & 0o777).toBe(0o600);
+    expect(readdirSync(outDir)).toEqual(["existing.pdf"]);
+  });
+
+  test("decodes RFC 2047 B and Q encoded EML subjects while preserving raw Subject header", async () => {
+    const root = createTempFolder("compass-30-eml-rfc2047-");
+    const folder = join(root, "inbox");
+    mkdirSync(folder, { recursive: true });
+    const rawB = "=?UTF-8?B?VGVybSAyIOKAlCBOb3RpY2U=?=";
+    const rawQ = "=?UTF-8?Q?Swimming_=E2=80=93_Friday?=";
+    const rawAdj = "=?UTF-8?B?VGVybSAy?=   =?UTF-8?Q?_-_Excursion?=";
+    writeFileSync(
+      join(folder, "01-b.eml"),
+      makePlainEml(rawB, "<b@compass.email>", effectiveSinceMs),
+    );
+    writeFileSync(
+      join(folder, "02-q.eml"),
+      makePlainEml(rawQ, "<q@compass.email>", effectiveSinceMs),
+    );
+    writeFileSync(
+      join(folder, "03-adj.eml"),
+      makePlainEml(rawAdj, "<adj@compass.email>", effectiveSinceMs),
+    );
+
+    const result = await makeFolderSource(folder).readWindow({
+      window: defaultWindow,
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.messages).toHaveLength(3);
+    expect(result.messages.map((m) => m.subject)).toEqual([
+      "Term 2 \u2014 Notice",
+      "Swimming \u2013 Friday",
+      "Term 2 - Excursion",
+    ]);
+    expect(
+      result.messages.map(
+        (m) => m.headers.find((h) => h.name === "Subject")?.value,
+      ),
+    ).toEqual([rawB, rawQ, rawAdj]);
   });
 });

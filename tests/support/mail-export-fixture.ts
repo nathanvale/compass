@@ -85,7 +85,7 @@ export function makeMailAttachmentTarget(
   return {
     sourceMessageId: mustParseMailValue(SourceMessageId.parse(sourceMessageId)),
     key: { kind: "mime", partId },
-    attachmentId: `att-${partId}`,
+    payload: { kind: "remote", attachmentId: `att-${partId}` },
     filename: `doc-${partId}.pdf`,
     contentType: "application/pdf",
     sizeBytes,

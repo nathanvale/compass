@@ -3,14 +3,16 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type {
+  MailAttachmentPayload,
   MailMessage,
   MailRefusal,
   MailSource,
 } from "./mail-attachment.ts";
-import { readContentFingerprint, readCauseCode } from "./mail-attachment.ts";
+import { readCauseCode, writeStagedAttachment } from "./mail-attachment.ts";
 import type { MailConfig } from "./mail-config.ts";
 import { SourceMessageId } from "./mail-config.ts";
-import { readFolderMailMessage } from "./mail-message.ts";
+import { readMailDataBytes, readMailDataSize } from "./mail-text.ts";
+import { readFolderMailMessage } from "./mail-folder-message.ts";
 
 const maxEmlBytes = 50 * 1024 * 1024;
 const emlPrefix = "eml:";
@@ -58,7 +60,7 @@ async function readBoundedRegularFile(
     return {
       ok: false,
       code,
-      reason: `Could not inspect ${filePath} (${code}).`,
+      reason: `Could not inspect ${filePath} (${code}). Repair: verify that the .eml file exists and is accessible.`,
     };
   }
   if (signal.aborted) {
@@ -68,7 +70,7 @@ async function readBoundedRegularFile(
     return {
       ok: false,
       code: "ELOOP",
-      reason: `Refusing non-regular or symlink entry ${filePath}.`,
+      reason: `Refusing non-regular or symlink entry ${filePath}. Repair: replace the entry with a regular .eml file.`,
     };
   }
   const noFollow =
@@ -84,14 +86,14 @@ async function readBoundedRegularFile(
       return {
         ok: false,
         code: "EINVAL",
-        reason: `${filePath} is not a regular file.`,
+        reason: `${filePath} is not a regular file. Repair: replace the entry with a regular .eml file.`,
       };
     }
     if (fdStat.size > maxBytes) {
       return {
         ok: false,
         code: "EFBIG",
-        reason: `${filePath} exceeds ${String(maxBytes)} bytes.`,
+        reason: `${filePath} exceeds ${String(maxBytes)} bytes. Repair: archive or remove the oversized .eml file.`,
       };
     }
     if (signal.aborted) {
@@ -104,9 +106,13 @@ async function readBoundedRegularFile(
     return { ok: true, bytes };
   } catch (error) {
     const code = readCauseCode(error);
-    return { ok: false, code, reason: `Could not read ${filePath} (${code}).` };
+    return {
+      ok: false,
+      code,
+      reason: `Could not read ${filePath} (${code}). Repair: check file permissions and retry.`,
+    };
   } finally {
-    if (handle !== undefined) await handle.close();
+    if (handle !== undefined) await handle.close().catch(() => undefined);
   }
 }
 
@@ -176,7 +182,7 @@ async function readFolderEntry(options: {
   }
   const parsed = readFolderMailMessage({
     sourceMessageId: sourceId.value,
-    rawText: readResult.bytes.toString("utf8"),
+    rawBytes: readResult.bytes,
   });
   if (parsed === null) {
     return {
@@ -194,36 +200,6 @@ async function readFolderEntry(options: {
     : { kind: "skip" };
 }
 
-async function writeSafeAttachmentFile(
-  outputPath: string,
-  bytes: Buffer,
-): Promise<
-  { readonly ok: true } | { readonly ok: false; readonly reason: string }
-> {
-  const noFollow =
-    typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0;
-  let handle: Awaited<ReturnType<typeof open>> | undefined = undefined;
-  try {
-    handle = await open(
-      outputPath,
-      fsConstants.O_WRONLY |
-        fsConstants.O_CREAT |
-        fsConstants.O_TRUNC |
-        noFollow,
-      0o600,
-    );
-    await handle.writeFile(bytes);
-    return { ok: true };
-  } catch (error) {
-    return {
-      ok: false,
-      reason: `Could not write attachment to ${outputPath} (${readCauseCode(error)}).`,
-    };
-  } finally {
-    if (handle !== undefined) await handle.close();
-  }
-}
-
 async function resolveFolderAttachmentPath(
   folderPath: string,
   sourceMessageId: string,
@@ -232,7 +208,11 @@ async function resolveFolderAttachmentPath(
   | { readonly ok: false; readonly reason: string }
 > {
   if (!sourceMessageId.startsWith(emlPrefix)) {
-    return { ok: false, reason: "Invalid eml-folder sourceMessageId." };
+    return {
+      ok: false,
+      reason:
+        "Invalid eml-folder sourceMessageId. Repair: pass a sourceMessageId returned by readWindow.",
+    };
   }
   let filename: string;
   try {
@@ -240,7 +220,8 @@ async function resolveFolderAttachmentPath(
   } catch {
     return {
       ok: false,
-      reason: "Invalid encoded eml-folder sourceMessageId.",
+      reason:
+        "Invalid encoded eml-folder sourceMessageId. Repair: pass a valid percent-encoded sourceMessageId.",
     };
   }
   if (
@@ -253,7 +234,8 @@ async function resolveFolderAttachmentPath(
   ) {
     return {
       ok: false,
-      reason: "Attachment source path escapes configured EML folder.",
+      reason:
+        "Attachment source path escapes configured EML folder. Repair: use a filename within the configured EML folder.",
     };
   }
   try {
@@ -261,13 +243,13 @@ async function resolveFolderAttachmentPath(
     if (folderStat.isSymbolicLink() || !folderStat.isDirectory()) {
       return {
         ok: false,
-        reason: `EML folder ${folderPath} must be a real directory.`,
+        reason: `EML folder ${folderPath} must be a real directory. Repair: configure a real directory path for folderPath.`,
       };
     }
   } catch (error) {
     return {
       ok: false,
-      reason: `EML folder ${folderPath} is not readable (${readCauseCode(error)}).`,
+      reason: `EML folder ${folderPath} is not readable (${readCauseCode(error)}). Repair: check folder path and permissions.`,
     };
   }
   let realRoot: string;
@@ -276,17 +258,73 @@ async function resolveFolderAttachmentPath(
   } catch (error) {
     return {
       ok: false,
-      reason: `EML folder ${folderPath} could not be resolved (${readCauseCode(error)}).`,
+      reason: `EML folder ${folderPath} could not be resolved (${readCauseCode(error)}). Repair: check folder path and permissions.`,
     };
   }
   const resolvedFile = resolve(realRoot, filename);
   if (!resolvedFile.startsWith(`${realRoot}${sep}`)) {
     return {
       ok: false,
-      reason: "Attachment source path escapes configured EML folder.",
+      reason:
+        "Attachment source path escapes configured EML folder. Repair: use a filename within the configured EML folder.",
     };
   }
   return { ok: true, path: resolvedFile };
+}
+
+async function downloadRemoteFolderAttachment(options: {
+  readonly folderPath: string;
+  readonly sourceMessageId: SourceMessageId;
+  readonly attachmentId: string;
+  readonly outputPath: string;
+  readonly maxBytes: number;
+  readonly signal: AbortSignal;
+}) {
+  const abortMsg = "Mail folder attachment download was aborted.";
+  const resolvedPath = await resolveFolderAttachmentPath(
+    options.folderPath,
+    options.sourceMessageId.value,
+  );
+  if (options.signal.aborted)
+    return folderDownloadFail(folderAborted(abortMsg));
+  if (!resolvedPath.ok)
+    return folderDownloadFail(folderUnavailable(resolvedPath.reason));
+  const readResult = await readBoundedRegularFile(
+    resolvedPath.path,
+    maxEmlBytes,
+    options.signal,
+  );
+  if (!readResult.ok)
+    return folderDownloadFail(
+      readResult.code === "ABORTED"
+        ? folderAborted(readResult.reason)
+        : folderUnavailable(readResult.reason),
+      readResult.code === "ENOENT" ? "per-message-not-found" : "systemic",
+    );
+  const parsed = readFolderMailMessage({
+    sourceMessageId: options.sourceMessageId,
+    rawBytes: readResult.bytes,
+  });
+  if (parsed === null)
+    return folderDownloadFail(
+      folderUnavailable(
+        `Could not parse EML message ${options.sourceMessageId.value}. Repair: inspect the raw .eml file for malformed headers or MIME structure.`,
+      ),
+    );
+  const matchedPart = parsed.partsById.get(options.attachmentId);
+  if (matchedPart === undefined)
+    return folderDownloadFail(
+      folderUnavailable(
+        `Attachment part ${options.attachmentId} was not found. Repair: refresh the message listing and retry.`,
+      ),
+      "per-message-not-found",
+    );
+  return await writeStagedAttachment({
+    outputPath: options.outputPath,
+    bytes: matchedPart.decodedBytes,
+    maxBytes: options.maxBytes,
+    signal: options.signal,
+  });
 }
 
 export function buildFolderMailSource(options: {
@@ -365,71 +403,57 @@ export function buildFolderMailSource(options: {
     async downloadAttachment({ target, outputPath, maxBytes, signal }) {
       const abortMsg = "Mail folder attachment download was aborted.";
       if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
-      if (target.sizeBytes > maxBytes.value)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
-          ),
-        );
-      const resolvedPath = await resolveFolderAttachmentPath(
-        folderPath,
-        target.sourceMessageId.value,
-      );
-      if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
-      if (!resolvedPath.ok)
-        return folderDownloadFail(folderUnavailable(resolvedPath.reason));
-      const readResult = await readBoundedRegularFile(
-        resolvedPath.path,
-        maxEmlBytes,
-        signal,
-      );
-      if (!readResult.ok)
-        return folderDownloadFail(
-          readResult.code === "ABORTED"
-            ? folderAborted(readResult.reason)
-            : folderUnavailable(readResult.reason),
-          readResult.code === "ENOENT" ? "per-message-not-found" : "systemic",
-        );
-      const parsed = readFolderMailMessage({
-        sourceMessageId: target.sourceMessageId,
-        rawText: readResult.bytes.toString("utf8"),
-      });
-      if (parsed === null)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Could not parse EML message ${target.sourceMessageId.value}.`,
-          ),
-        );
-      const matchedPart = parsed.partsById.get(target.attachmentId);
-      if (matchedPart === undefined)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Attachment part ${target.attachmentId} was not found.`,
-          ),
-          "per-message-not-found",
-        );
-      if (matchedPart.decodedBytes.byteLength > maxBytes.value)
-        return folderDownloadFail(
-          folderUnavailable(
-            `Decoded attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
-          ),
-        );
-      if (signal.aborted) return folderDownloadFail(folderAborted(abortMsg));
-      const written = await writeSafeAttachmentFile(
-        outputPath,
-        matchedPart.decodedBytes,
-      );
-      if (!written.ok)
-        return folderDownloadFail(folderUnavailable(written.reason));
-      const fingerprint = readContentFingerprint(matchedPart.decodedBytes);
-      if (!fingerprint.ok)
-        return folderDownloadFail(folderUnavailable(fingerprint.reason));
-      return {
-        ok: true,
-        outputPath,
-        bytes: matchedPart.decodedBytes.byteLength,
-        fingerprint: fingerprint.value,
-      };
+      const payload: MailAttachmentPayload = target.payload;
+      switch (payload.kind) {
+        case "inline": {
+          const decodedLength = readMailDataSize(payload.encodedData);
+          if (decodedLength === null)
+            return folderDownloadFail(
+              folderUnavailable(
+                "Inline attachment data is empty or malformed base64url. Repair: inspect the source message attachment payload.",
+              ),
+            );
+          if (decodedLength > maxBytes.value)
+            return folderDownloadFail(
+              folderUnavailable(
+                `Attachment size (${String(decodedLength)} bytes) exceeds maxBytes (${String(maxBytes.value)}). Repair: raise maxBytes or skip this attachment.`,
+              ),
+            );
+          const bytes = readMailDataBytes(payload.encodedData);
+          if (bytes === null)
+            return folderDownloadFail(
+              folderUnavailable(
+                "Inline attachment data is empty or malformed base64url. Repair: inspect the source message attachment payload.",
+              ),
+            );
+          return await writeStagedAttachment({
+            outputPath,
+            bytes,
+            maxBytes: maxBytes.value,
+            signal,
+          });
+        }
+        case "remote": {
+          if (target.sizeBytes > maxBytes.value)
+            return folderDownloadFail(
+              folderUnavailable(
+                `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}). Repair: raise maxBytes or skip this attachment.`,
+              ),
+            );
+          return await downloadRemoteFolderAttachment({
+            folderPath,
+            sourceMessageId: target.sourceMessageId,
+            attachmentId: payload.attachmentId,
+            outputPath,
+            maxBytes: maxBytes.value,
+            signal,
+          });
+        }
+        default: {
+          const unhandled: never = payload;
+          return unhandled;
+        }
+      }
     },
   };
 }
