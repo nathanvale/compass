@@ -1,5 +1,5 @@
 import { constants as fsConstants } from "node:fs";
-import { lstat, open, readdir, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, realpath, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type { MailMessage, MailSource } from "./mail-attachment.ts";
 import { readContentFingerprint } from "./mail-attachment.ts";
@@ -149,6 +149,75 @@ async function readFolderEntry(options: {
     : { kind: "skip" };
 }
 
+async function writeSafeAttachmentFile(
+  outputPath: string,
+  bytes: Buffer,
+): Promise<
+  { readonly ok: true } | { readonly ok: false; readonly reason: string }
+> {
+  try {
+    const outStat = await lstat(outputPath);
+    if (outStat.isSymbolicLink() || !outStat.isFile()) {
+      return {
+        ok: false,
+        reason: `Refusing non-regular or symlink output path ${outputPath}.`,
+      };
+    }
+  } catch (error) {
+    if (readErrorCode(error) !== "ENOENT") {
+      return {
+        ok: false,
+        reason: `Could not inspect output path ${outputPath} (${readErrorCode(error)}).`,
+      };
+    }
+  }
+  try {
+    await writeFile(outputPath, bytes, { mode: 0o600 });
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `Could not write attachment to ${outputPath} (${readErrorCode(error)}).`,
+    };
+  }
+}
+
+async function resolveFolderAttachmentPath(
+  folderPath: string,
+  sourceMessageId: string,
+): Promise<
+  | { readonly ok: true; readonly path: string }
+  | { readonly ok: false; readonly reason: string }
+> {
+  if (!sourceMessageId.startsWith(emlPrefix)) {
+    return { ok: false, reason: "Invalid eml-folder sourceMessageId." };
+  }
+  const filename = sourceMessageId.slice(emlPrefix.length);
+  if (filename.includes("/") || filename.includes("\\")) {
+    return {
+      ok: false,
+      reason: "Attachment source path escapes configured EML folder.",
+    };
+  }
+  let realRoot: string;
+  try {
+    realRoot = await realpath(folderPath);
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `EML folder ${folderPath} could not be resolved (${readErrorCode(error)}).`,
+    };
+  }
+  const resolvedFile = resolve(realRoot, filename);
+  if (!resolvedFile.startsWith(`${realRoot}${sep}`)) {
+    return {
+      ok: false,
+      reason: "Attachment source path escapes configured EML folder.",
+    };
+  }
+  return { ok: true, path: resolvedFile };
+}
+
 export function buildFolderMailSource(options: {
   readonly provider: FolderProviderConfig;
 }): MailSource {
@@ -263,28 +332,19 @@ export function buildFolderMailSource(options: {
           reason: `Attachment size (${String(target.sizeBytes)} bytes) exceeds maxBytes (${String(maxBytes.value)}).`,
         };
       }
-      if (!target.sourceMessageId.value.startsWith(emlPrefix)) {
+      const resolvedPath = await resolveFolderAttachmentPath(
+        folderPath,
+        target.sourceMessageId.value,
+      );
+      if (!resolvedPath.ok) {
         return {
           ok: false,
           causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: "Invalid eml-folder sourceMessageId.",
-        };
-      }
-      const filename = target.sourceMessageId.value.slice(emlPrefix.length);
-      const resolvedFile = resolve(folderPath, filename);
-      if (
-        !resolvedFile.startsWith(`${folderPath}${sep}`) ||
-        filename.includes("/") ||
-        filename.includes("\\")
-      ) {
-        return {
-          ok: false,
-          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: "Attachment source path escapes configured EML folder.",
+          reason: resolvedPath.reason,
         };
       }
       const readResult = await readBoundedRegularFile(
-        resolvedFile,
+        resolvedPath.path,
         maxEmlBytes,
         signal,
       );
@@ -309,7 +369,7 @@ export function buildFolderMailSource(options: {
         return {
           ok: false,
           causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
-          reason: `Attachment part ${target.attachmentId} was not found in ${filename}.`,
+          reason: `Attachment part ${target.attachmentId} was not found.`,
           perMessageNotFound: true,
         };
       }
@@ -320,7 +380,17 @@ export function buildFolderMailSource(options: {
           reason: `Decoded attachment size exceeds maxBytes (${String(maxBytes.value)}).`,
         };
       }
-      await writeFile(outputPath, matchedPart.decodedBytes, { mode: 0o600 });
+      const written = await writeSafeAttachmentFile(
+        outputPath,
+        matchedPart.decodedBytes,
+      );
+      if (!written.ok) {
+        return {
+          ok: false,
+          causeCode: "DOMAIN_COMPASS_MAIL_PROVIDER_UNAVAILABLE",
+          reason: written.reason,
+        };
+      }
       const fingerprint = readContentFingerprint(matchedPart.decodedBytes);
       if (!fingerprint.ok) {
         return {

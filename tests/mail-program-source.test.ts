@@ -9,7 +9,12 @@ import type {
 } from "agent-cli-kernel";
 import { contractFor } from "agent-cli-kernel";
 import { commands } from "../src/commands.ts";
-import { EpochMs, MailAddress } from "../src/mail-config.ts";
+import {
+  ByteLimit,
+  EpochMs,
+  MailAddress,
+  SourceMessageId,
+} from "../src/mail-config.ts";
 import { buildProgramMailSource } from "../src/mail-program-source.ts";
 import { testFolder } from "./support/test-folder.ts";
 
@@ -469,5 +474,27 @@ describe("buildProgramMailSource gog v0.48.1 contract", () => {
       expect(poisonRes.failures).toHaveLength(1);
       expect(poisonRes.failures[0]?.sourceMessageId.value).toBe("msg_gone");
     }
+
+    const dashStub = createProgramsStub(() => okProgram("{}"));
+    const dashRes = await buildProgramMailSource({
+      provider,
+      environment: baseEnv,
+      programs: dashStub.programs,
+      gogExecutable,
+    }).downloadAttachment({
+      target: {
+        sourceMessageId: mustParse(SourceMessageId.parse("msg_01")),
+        key: { kind: "mime", partId: "1" },
+        attachmentId: "--inject",
+        filename: "doc.pdf",
+        contentType: "application/pdf",
+        sizeBytes: 16,
+      },
+      outputPath: join(root, "out.pdf"),
+      maxBytes: mustParse(ByteLimit.parse(1024)),
+      signal: new AbortController().signal,
+    });
+    expect(dashRes.ok).toBe(false);
+    expect(dashStub.requests).toHaveLength(0);
   });
 });

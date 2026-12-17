@@ -173,7 +173,7 @@ function baseGogArgs(
   client: string | undefined,
   exactCommand: string,
 ): readonly string[] {
-  const args = [
+  return [
     "--readonly",
     "--gmail-no-send",
     "--no-input",
@@ -182,9 +182,8 @@ function baseGogArgs(
     exactCommand,
     "--account",
     account.value,
+    ...(client === undefined ? [] : ["--client", client]),
   ];
-  if (client !== undefined) args.push("--client", client);
-  return args;
 }
 
 function collectPageIds(
@@ -207,21 +206,20 @@ async function fetchSearchPage(
   query: string,
   cursor: string | undefined,
 ): Promise<SearchPageResult> {
-  const args = [
-    "gmail",
-    "messages",
-    "search",
-    query,
-    "--ids-only",
-    "--max",
-    "500",
-    "--timezone",
-    "UTC",
-    ...(cursor === undefined ? [] : ["--page", cursor]),
-  ];
   const run = await invoke(
     "gmail.messages.search",
-    args,
+    [
+      "gmail",
+      "messages",
+      "search",
+      query,
+      "--ids-only",
+      "--max",
+      "500",
+      "--timezone",
+      "UTC",
+      ...(cursor === undefined ? [] : ["--page", cursor]),
+    ],
     defaultTimeoutMilliseconds,
   );
   if (!run.ok) return run;
@@ -402,10 +400,11 @@ export function buildProgramMailSource(options: {
       if (parsed === undefined) {
         return providerFail("gog auth doctor returned invalid JSON.");
       }
-      if (readRuleRecord(parsed, "status") === "error") {
+      const status = readRuleRecord(parsed, "status");
+      if (status !== "ok") {
         return failGog(
           "DOMAIN_COMPASS_MAIL_CREDENTIAL_FAILED",
-          "gog auth doctor reported status error.",
+          `gog auth doctor reported status ${String(status)}.`,
         );
       }
       return {
@@ -477,21 +476,25 @@ export function buildProgramMailSource(options: {
         };
       }
       if (run.result.exitCode !== 0) return classifyGogExit(run.result);
-      const stat = await lstat(outputPath);
-      if (!stat.isFile() || stat.size > maxBytes.value) {
-        return providerFail(
-          "Downloaded attachment failed regular-file or size verification.",
-        );
+      try {
+        const stat = await lstat(outputPath);
+        if (!stat.isFile() || stat.size > maxBytes.value) {
+          return providerFail(
+            "Downloaded attachment failed regular-file or size verification.",
+          );
+        }
+        const bytes = await readFile(outputPath);
+        const fingerprint = readContentFingerprint(bytes);
+        if (!fingerprint.ok) return providerFail(fingerprint.reason);
+        return {
+          ok: true,
+          outputPath,
+          bytes: bytes.byteLength,
+          fingerprint: fingerprint.value,
+        };
+      } catch {
+        return providerFail("Could not verify downloaded attachment on disk.");
       }
-      const bytes = await readFile(outputPath);
-      const fingerprint = readContentFingerprint(bytes);
-      if (!fingerprint.ok) return providerFail(fingerprint.reason);
-      return {
-        ok: true,
-        outputPath,
-        bytes: bytes.byteLength,
-        fingerprint: fingerprint.value,
-      };
     },
   };
 }
