@@ -30,6 +30,7 @@ The preview copies nothing. Each line it prints is one entry the copy
 would create.
 
 ```sh
+rsync -a --dry-run --itemize-changes ~/.config/compass/ ~/.config/nathanvale.com/compass/
 rsync -a --dry-run --itemize-changes ~/.local/state/compass/ ~/.local/state/nathanvale.com/compass/
 rsync -a --dry-run --itemize-changes ~/.local/share/compass/ ~/.local/share/nathanvale.com/compass/
 ```
@@ -44,8 +45,10 @@ hold the same entries with the same bytes. Modes are not compared; Compass
 refuses a state entry that is not private when it reads it.
 
 ```sh
-S=~/.local/state/compass D=~/.local/state/nathanvale.com/compass; test -d $S && test -z "$(find $S -type l)" && test ! -e $D && test ! -L $D && mkdir -p ${D%/*} && rsync -a $S/ $D/ && diff -r $S $D && echo "state copied and identical"
-S=~/.local/share/compass D=~/.local/share/nathanvale.com/compass; test -d $S && test -z "$(find $S -type l)" && test ! -e $D && test ! -L $D && mkdir -p ${D%/*} && rsync -a $S/ $D/ && diff -r $S $D && echo "data copied and identical"
+S="$HOME/.config/compass" D="$HOME/.config/nathanvale.com/compass"; test -d "$S" && test -z "$(find "$S" -type l)" && test ! -e "$D" && test ! -L "$D" && mkdir -p "${D%/*}" && rsync -a "$S/" "$D/" && diff -r "$S" "$D" && echo "config copied and identical"
+S="$HOME/.local/state/compass" D="$HOME/.local/state/nathanvale.com/compass"; test -d "$S" && test -z "$(find "$S" -type l)" && test ! -e "$D" && test ! -L "$D" && mkdir -p "${D%/*}" && rsync -a "$S/" "$D/" && diff -r "$S" "$D" && echo "state copied and identical"
+S="$HOME/.local/share/compass" D="$HOME/.local/share/nathanvale.com/compass"; test -d "$S" && test -z "$(find "$S" -type l)" && test ! -e "$D" && test ! -L "$D" && mkdir -p "${D%/*}" && rsync -a "$S/" "$D/" && diff -r "$S" "$D" && echo "data copied and identical"
 ```
 
-The old folders stay. Delete them only after Compass has run from the new ones.
+A config folder already at the new default is kept: its line refuses, and
+you skip it. The old folders stay. Delete them only after Compass has run from the new ones.
