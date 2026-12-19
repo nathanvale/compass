@@ -59,7 +59,7 @@ describe("runtime hygiene and privacy", () => {
     );
 
     const xdgConfig = join(workspace, "xdg-config");
-    const compassConfig = join(xdgConfig, "compass");
+    const compassConfig = join(xdgConfig, "nathanvale.com", "compass");
     mkdirSync(compassConfig, { recursive: true });
     chmodSync(compassConfig, 0o700);
     const portalPath = join(compassConfig, "portal.json");

@@ -18,6 +18,8 @@ import type { SessionAdapter } from "../session/rules.ts";
 
 const configDirEnv = "COMPASS_CONFIG_DIR";
 const stateDirEnv = "COMPASS_STATE_DIR";
+const ownerFolder = "nathanvale.com";
+const toolFolder = "compass";
 const requiredFolderMode = 0o700;
 const requiredEntryMode = 0o600;
 const modeMask = 0o777;
@@ -50,7 +52,7 @@ export function configFolderPath(
     return fail(
       "Could not resolve config folder from COMPASS_CONFIG_DIR, XDG_CONFIG_HOME, or HOME.",
     );
-  return { ok: true, value: join(base, "compass") };
+  return { ok: true, value: join(base, ownerFolder, toolFolder) };
 }
 
 export function portalFolderPath(
@@ -68,7 +70,7 @@ export function portalFolderPath(
     value:
       base === undefined
         ? join(tmpdir(), "compass-state")
-        : join(base, "compass"),
+        : join(base, ownerFolder, toolFolder),
   };
 }
 

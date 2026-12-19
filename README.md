@@ -26,11 +26,11 @@ bun run check
 > [!NOTE]
 > Live Portal commands and `portal.json` apply to non-challenged Compass Education Portals. If your school Portal is protected by Cloudflare anti-bot mitigation (`cf-mitigated: challenge`), `compass` refuses live requests with `DOMAIN_COMPASS_PORTAL_CHALLENGED` rather than looping on valid cookies. See [ADR 0001](docs/adr/0001-mail-ingestion.md) for the Mail-primary and offline Capture direction.
 
-Create a private configuration directory outside this repository with mode `0700` and a `portal.json` file with mode `0600`. Use `$COMPASS_CONFIG_DIR` to point to a custom absolute folder, or use `$XDG_CONFIG_HOME/compass` (default `~/.config/compass`).
+Create a private configuration directory outside this repository with mode `0700` and a `portal.json` file with mode `0600`. Use `$COMPASS_CONFIG_DIR` to point to a custom absolute folder, or use `$XDG_CONFIG_HOME/nathanvale.com/compass` (default `~/.config/nathanvale.com/compass`).
 
 ```sh
-mkdir -m 0700 -p ~/.config/compass
-chmod 0700 ~/.config/compass
+mkdir -m 0700 -p ~/.config/nathanvale.com/compass
+chmod 0700 ~/.config/nathanvale.com/compass
 ```
 
 Write `portal.json` for browser cookie import only:
@@ -64,7 +64,7 @@ When you use `one-password`, add `1password.json` (mode `0600`) in the same fold
 Lock down both files (omit `1password.json` for `browser-cookie-only`):
 
 ```sh
-chmod 0600 ~/.config/compass/portal.json ~/.config/compass/1password.json
+chmod 0600 ~/.config/nathanvale.com/compass/portal.json ~/.config/nathanvale.com/compass/1password.json
 ```
 
 ## Commands
