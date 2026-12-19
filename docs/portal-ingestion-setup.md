@@ -57,8 +57,8 @@ Confirm `bunfig.toml` sets `env = false` so a working-directory `.env` or `bunfi
   "loginPath": "/login.aspx",
   "username": "<portal-username>",
   "chromiumExecutablePath": "/usr/local/libexec/<namespace>/compass/chromium/chrome",
-  "lockFilePath": "/Users/<owner>/.local/state/compass/helper.lock",
-  "circuitBreakerPath": "/Users/<owner>/.local/state/compass/circuit.json",
+  "lockFilePath": "/Users/<owner>/.local/state/nathanvale.com/compass/helper.lock",
+  "circuitBreakerPath": "/Users/<owner>/.local/state/nathanvale.com/compass/circuit.json",
   "timeoutMilliseconds": 30000,
   "selectors": {
     "usernameInput": "#username",

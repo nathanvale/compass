@@ -15,6 +15,15 @@ Compass has no default data folder. The Ingestion archive lives wherever a
 caller's `--out-dir` points. A caller that used `~/.local/share/compass` should
 move it to `~/.local/share/nathanvale.com/compass` and pass the new path.
 
+## Before you copy
+
+- Stop every Compass run. A copy taken during a run can catch a half-written
+  state entry.
+- Copy before the first changing command on the new defaults. That command
+  creates the new state folder, and the copy below then refuses.
+- The commands assume the default bases, `~/.local/state` and
+  `~/.local/share`. With `XDG_STATE_HOME` set, use that base instead.
+
 ## Preview
 
 The preview copies nothing. Each line it prints is one entry the copy
@@ -27,13 +36,16 @@ rsync -a --dry-run --itemize-changes ~/.local/share/compass/ ~/.local/share/nath
 
 ## Copy and verify
 
-Each line refuses when its destination already exists, copies with modes
-kept, then compares every entry byte for byte. `diff -r` prints nothing and
-exits 0 only when both trees match.
+Each line refuses before its first write when the source is missing, holds a
+symbolic link (`diff -r` cannot compare one), or the destination already
+exists. It then copies with `rsync -a`, which keeps modes, and compares every
+entry byte for byte: `diff -r` prints nothing and exits 0 only when both trees
+hold the same entries with the same bytes. Modes are not compared; Compass
+refuses a state entry that is not private when it reads it.
 
 ```sh
-test ! -e ~/.local/state/nathanvale.com/compass && mkdir -p ~/.local/state/nathanvale.com && rsync -a ~/.local/state/compass/ ~/.local/state/nathanvale.com/compass/ && diff -r ~/.local/state/compass ~/.local/state/nathanvale.com/compass && echo "state copied and identical"
-test ! -e ~/.local/share/nathanvale.com/compass && mkdir -p ~/.local/share/nathanvale.com && rsync -a ~/.local/share/compass/ ~/.local/share/nathanvale.com/compass/ && diff -r ~/.local/share/compass ~/.local/share/nathanvale.com/compass && echo "data copied and identical"
+S=~/.local/state/compass D=~/.local/state/nathanvale.com/compass; test -d $S && test -z "$(find $S -type l)" && test ! -e $D && test ! -L $D && mkdir -p ${D%/*} && rsync -a $S/ $D/ && diff -r $S $D && echo "state copied and identical"
+S=~/.local/share/compass D=~/.local/share/nathanvale.com/compass; test -d $S && test -z "$(find $S -type l)" && test ! -e $D && test ! -L $D && mkdir -p ${D%/*} && rsync -a $S/ $D/ && diff -r $S $D && echo "data copied and identical"
 ```
 
 The old folders stay. Delete them only after Compass has run from the new ones.
