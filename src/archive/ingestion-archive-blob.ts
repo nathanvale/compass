@@ -25,8 +25,16 @@ const utf8Encoder = new TextEncoder();
 
 type OpenHandle = Awaited<ReturnType<typeof open>>;
 
-type VerifiedBlobOutcome =
+type StreamedBlobOutcome =
   | { readonly ok: true; readonly text: string | null }
+  | { readonly ok: false; readonly causeCode?: string };
+
+type VerifiedBlobOutcome =
+  | {
+      readonly ok: true;
+      readonly text: string | null;
+      readonly blobPath: string;
+    }
   | { readonly ok: false; readonly causeCode?: string };
 
 type SnapshotReadOutcome =
@@ -162,7 +170,7 @@ async function streamAndVerifyBlobHandle(
   maxBytes: number,
   collectUtf8: boolean,
   signal: AbortSignal | undefined,
-): Promise<VerifiedBlobOutcome> {
+): Promise<StreamedBlobOutcome> {
   const chunk = Buffer.alloc(
     Math.min(blobChunkSizeBytes, Math.max(expectedSizeBytes, 1)),
   );
@@ -222,7 +230,7 @@ export async function readArchiveBlob(
       stat.size <= limits.blobMaxBytes &&
       stat.size === expectedSizeBytes;
     if (!statOk) return { ok: false };
-    return await streamAndVerifyBlobHandle(
+    const streamed = await streamAndVerifyBlobHandle(
       handle,
       fingerprint,
       expectedSizeBytes,
@@ -230,6 +238,7 @@ export async function readArchiveBlob(
       collectUtf8,
       limits.signal,
     );
+    return streamed.ok ? { ...streamed, blobPath } : streamed;
   } catch (error) {
     return { ok: false, causeCode: readCauseCode(error) };
   } finally {

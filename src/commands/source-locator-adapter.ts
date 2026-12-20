@@ -267,3 +267,10 @@ export function sourceLocatorAdapter(
     }
   };
 }
+
+export { readMailAttachmentBlob } from "../archive/mail-attachment-blob.ts";
+export type {
+  MailAttachmentBlob,
+  MailAttachmentBlobRead,
+  MailAttachmentBlobRequest,
+} from "../archive/mail-attachment-blob.ts";

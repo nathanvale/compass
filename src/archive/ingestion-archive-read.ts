@@ -27,7 +27,7 @@ export type ArchiveReadOptions = {
   readonly maxArchivedBytes?: number;
 };
 
-type ResolvedReadLimits = {
+export type ArchiveReadLimits = {
   readonly rootDir: string;
   readonly metadataJsonMaxBytes: number;
   readonly mailJsonMaxBytes: number;
@@ -47,10 +47,10 @@ function readSafeSize(value: unknown, min: number): number | null {
     : null;
 }
 
-function resolveReadLimits(
+export function checkArchiveReadLimits(
   outDir: string,
   options?: ArchiveReadOptions,
-): ResolvedReadLimits | null {
+): ArchiveReadLimits | null {
   if (options?.signal?.aborted) return null;
   const rootDir = checkArchiveFolderInput(outDir);
   if (rootDir === null) return null;
@@ -70,7 +70,7 @@ function resolveReadLimits(
 async function readAttachmentOriginal(
   attachmentId: AttachmentId,
   locator: string,
-  limits: ResolvedReadLimits,
+  limits: ArchiveReadLimits,
 ): Promise<OriginalOutcome> {
   if (buildAttachmentLocator(attachmentId) !== locator) {
     return { status: "not-found" };
@@ -109,7 +109,7 @@ async function readAttachmentOriginal(
 
 async function readHydratedFeedOriginal(
   feedItemId: FeedItemId,
-  limits: ResolvedReadLimits,
+  limits: ArchiveReadLimits,
 ): Promise<OriginalOutcome> {
   const loaded = await readArchiveSnapshotEntry(
     limits.rootDir,
@@ -162,7 +162,7 @@ async function readHydratedFeedOriginal(
 async function readMailItemOriginal(
   snapshotId: string,
   expectedLocator: string,
-  limits: ResolvedReadLimits,
+  limits: ArchiveReadLimits,
 ): Promise<OriginalOutcome> {
   const loaded = await readArchiveSnapshotEntry(
     limits.rootDir,
@@ -206,10 +206,52 @@ async function readMailItemOriginal(
   return { status: "found", text: checked };
 }
 
+export type MailAttachmentSnapshot = {
+  readonly parentLocator: string;
+  readonly name: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  readonly fingerprint: ContentFingerprint;
+};
+
+export function parseMailAttachmentSnapshot(
+  raw: unknown,
+  expectedLocator: string,
+): MailAttachmentSnapshot | null {
+  const parentLocator = readNonEmptyString(
+    readRuleRecord(raw, "parentLocator"),
+  );
+  const name = readRuleRecord(raw, "name");
+  const contentType = readNonEmptyString(readRuleRecord(raw, "contentType"));
+  const sizeBytes = readSafeSize(readRuleRecord(raw, "sizeBytes"), 0);
+  const fingerprint = ContentFingerprint.parse(
+    readRuleRecord(raw, "fingerprint"),
+  );
+  if (
+    readRuleRecord(raw, "version") !== 1 ||
+    readRuleRecord(raw, "kind") !== "mail-attachment" ||
+    readRuleRecord(raw, "locator") !== expectedLocator ||
+    parentLocator === null ||
+    typeof name !== "string" ||
+    contentType === null ||
+    sizeBytes === null ||
+    !fingerprint.ok
+  ) {
+    return null;
+  }
+  return {
+    parentLocator,
+    name,
+    contentType,
+    sizeBytes,
+    fingerprint: fingerprint.value,
+  };
+}
+
 async function readMailAttachmentOriginal(
   snapshotId: string,
   expectedLocator: string,
-  limits: ResolvedReadLimits,
+  limits: ArchiveReadLimits,
 ): Promise<OriginalOutcome> {
   const loaded = await readArchiveSnapshotEntry(
     limits.rootDir,
@@ -219,33 +261,12 @@ async function readMailAttachmentOriginal(
     limits.signal,
   );
   if (loaded.kind !== "found") return { status: loaded.kind };
-  const parentLocator = readNonEmptyString(
-    readRuleRecord(loaded.value, "parentLocator"),
-  );
-  const name = readRuleRecord(loaded.value, "name");
-  const contentType = readNonEmptyString(
-    readRuleRecord(loaded.value, "contentType"),
-  );
-  const sizeBytes = readSafeSize(readRuleRecord(loaded.value, "sizeBytes"), 0);
-  const fingerprint = ContentFingerprint.parse(
-    readRuleRecord(loaded.value, "fingerprint"),
-  );
-  if (
-    readRuleRecord(loaded.value, "version") !== 1 ||
-    readRuleRecord(loaded.value, "kind") !== "mail-attachment" ||
-    readRuleRecord(loaded.value, "locator") !== expectedLocator ||
-    parentLocator === null ||
-    typeof name !== "string" ||
-    contentType === null ||
-    sizeBytes === null ||
-    !fingerprint.ok
-  ) {
-    return { status: "unavailable" };
-  }
+  const snapshot = parseMailAttachmentSnapshot(loaded.value, expectedLocator);
+  if (snapshot === null) return { status: "unavailable" };
   const verified = await readArchiveBlob(
     limits.rootDir,
-    fingerprint.value,
-    sizeBytes,
+    snapshot.fingerprint,
+    snapshot.sizeBytes,
     false,
     limits,
   );
@@ -253,18 +274,18 @@ async function readMailAttachmentOriginal(
   return formatSummaryOutcome([
     "Archived Compass Mail Attachment",
     `locator: ${expectedLocator}`,
-    `parentLocator: ${parentLocator}`,
-    `name: ${name}`,
-    `contentType: ${contentType}`,
-    `sizeBytes: ${String(sizeBytes)}`,
-    `fingerprint: ${fingerprint.value.value}`,
-    `blobPath: blobs/sha256/${fingerprint.value.value}`,
+    `parentLocator: ${snapshot.parentLocator}`,
+    `name: ${snapshot.name}`,
+    `contentType: ${snapshot.contentType}`,
+    `sizeBytes: ${String(snapshot.sizeBytes)}`,
+    `fingerprint: ${snapshot.fingerprint.value}`,
+    `blobPath: blobs/sha256/${snapshot.fingerprint.value}`,
   ]);
 }
 
 async function readCaptureOriginal(
   fingerprint: ContentFingerprint,
-  limits: ResolvedReadLimits,
+  limits: ArchiveReadLimits,
 ): Promise<OriginalOutcome> {
   const loaded = await readArchiveSnapshotEntry(
     limits.rootDir,
@@ -295,7 +316,7 @@ export async function readArchiveSnapshot(
   locator: string,
   options?: ArchiveReadOptions,
 ): Promise<OriginalOutcome> {
-  const limits = resolveReadLimits(outDir, options);
+  const limits = checkArchiveReadLimits(outDir, options);
   if (limits === null) return { status: "unavailable" };
   const parsedFeed = parseSourceLocator(locator);
   if (parsedFeed.kind === "version-unknown") {
