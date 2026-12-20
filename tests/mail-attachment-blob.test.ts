@@ -132,10 +132,8 @@ describe("readMailAttachmentBlob", () => {
     expect(read.ok).toBe(true);
     if (!read.ok) return;
     expect(read.value.verifiedBlobPath).toBe(seeded.blobPath);
-    expect(read.value.fingerprint.value).toBe(
-      hashFile(read.value.verifiedBlobPath),
-    );
-    expect(read.value.fingerprint.value).toBe(seeded.sha256);
+    expect(read.value.fingerprint).toBe(hashFile(read.value.verifiedBlobPath));
+    expect(read.value.fingerprint).toBe(seeded.sha256);
     expect(read.value.sizeBytes).toBe(attachmentBytes.byteLength);
     expect(read.value.name).toBe("excursion-form.pdf");
     expect(read.value.contentType).toBe("application/pdf");
@@ -275,7 +273,7 @@ describe("readMailAttachmentBlob", () => {
     expect(read).toMatchObject({ ok: false, kind: "blob-unsafe" });
   });
 
-  test("refuses a snapshot whose fingerprint would point outside the blob folder", async () => {
+  test("refuses a snapshot whose fingerprint is not a SHA-256", async () => {
     const seeded = await seedMailAttachmentArchive("snapshot-escape");
     const outsideFolder = join(seeded.root, "elsewhere");
     mkdirSync(outsideFolder);

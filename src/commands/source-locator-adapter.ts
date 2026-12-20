@@ -272,6 +272,5 @@ export { readMailAttachmentBlob } from "../archive/mail-attachment-blob.ts";
 export type {
   MailAttachmentBlob,
   MailAttachmentBlobRead,
-  MailAttachmentBlobRefusal,
   MailAttachmentBlobRequest,
 } from "../archive/mail-attachment-blob.ts";

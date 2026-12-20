@@ -22,7 +22,7 @@ import { parseMailCaptureLocator } from "../mail/locator/rules.ts";
 export type MailAttachmentBlob = {
   readonly locator: string;
   readonly verifiedBlobPath: string;
-  readonly fingerprint: ContentFingerprint;
+  readonly fingerprint: string;
   readonly sizeBytes: number;
   readonly name: string;
   readonly contentType: string;
@@ -38,7 +38,7 @@ type MailAttachmentBlobRefusalKind =
   | "blob-altered"
   | "unavailable";
 
-export type MailAttachmentBlobRefusal = {
+type MailAttachmentBlobRefusal = {
   readonly ok: false;
   readonly kind: MailAttachmentBlobRefusalKind;
   readonly reason: string;
@@ -149,7 +149,7 @@ async function verifyBlob(
     value: {
       locator,
       verifiedBlobPath: verified.blobPath,
-      fingerprint: snapshot.fingerprint,
+      fingerprint: snapshot.fingerprint.value,
       sizeBytes: snapshot.sizeBytes,
       name: snapshot.name,
       contentType: snapshot.contentType,
