@@ -1,5 +1,8 @@
+import { constants as fsConstants } from "node:fs";
+import { access } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  checkArchiveText,
   readArchiveBlob,
   readArchiveSnapshotEntry,
 } from "./ingestion-archive-blob.ts";
@@ -18,6 +21,7 @@ import {
 } from "./ingestion-archive-store.ts";
 import type { ContentFingerprint } from "../mail/rules.ts";
 import { parseMailCaptureLocator } from "../mail/locator/rules.ts";
+import { readCauseCode } from "../portal/rules.ts";
 
 export type MailAttachmentBlob = {
   readonly locator: string;
@@ -36,6 +40,7 @@ type MailAttachmentBlobRefusalKind =
   | "blob-missing"
   | "blob-unsafe"
   | "blob-altered"
+  | "unreadable"
   | "unavailable";
 
 type MailAttachmentBlobRefusal = {
@@ -69,6 +74,8 @@ const blobRepairs: Readonly<Record<MailAttachmentBlobRefusalKind, string>> = {
     "replace the symlink or non-regular entry with the real blob folder or file inside the archive root, then rerun the mail export.",
   "blob-altered":
     "remove the altered blob and rerun the mail export so it stores the original bytes again.",
+  unreadable:
+    "restore read permission on the path named in the reason, and search permission if it is a folder, then retry.",
   unavailable:
     "pass a readable archive root folder, a non-negative maxArchivedBytes and an unaborted signal, then retry.",
 };
@@ -78,6 +85,48 @@ function refuse(
   reason: string,
 ): MailAttachmentBlobRefusal {
   return { ok: false, kind, reason, repair: blobRepairs[kind] };
+}
+
+const permissionCauseCodes = new Set(["EACCES", "EPERM"]);
+
+async function findUnreadableEntry(
+  rootDir: string,
+  folderSegments: readonly string[],
+  entryName: string,
+): Promise<MailAttachmentBlobRefusal | null> {
+  const folders = [rootDir];
+  for (const segment of folderSegments) {
+    folders.push(join(folders.at(-1) ?? rootDir, segment));
+  }
+  const probes = [
+    ...folders.map((path) => ({
+      path,
+      mode: fsConstants.R_OK | fsConstants.X_OK,
+    })),
+    {
+      path: join(folders.at(-1) ?? rootDir, entryName),
+      mode: fsConstants.R_OK,
+    },
+  ];
+  for (const probe of probes) {
+    try {
+      await access(probe.path, probe.mode);
+    } catch (error) {
+      const causeCode = readCauseCode(error);
+      if (!permissionCauseCodes.has(causeCode)) return null;
+      return {
+        ok: false,
+        kind: "unreadable",
+        reason: `Compass cannot read ${probe.path} (${causeCode}).`,
+        repair: `restore read permission on ${probe.path}, and search permission if it is a folder, then retry.`,
+      };
+    }
+  }
+  return null;
+}
+
+function hasLoneSurrogateText(text: string): boolean {
+  return text.length > 0 && checkArchiveText(text) === null;
 }
 
 async function nameBlobRefusal(
@@ -132,6 +181,12 @@ async function verifyBlob(
     return refuse("unavailable", "The read was aborted.");
   }
   if (!verified.ok) {
+    const unreadable = await findUnreadableEntry(
+      limits.rootDir,
+      ["blobs", "sha256"],
+      snapshot.fingerprint.value,
+    );
+    if (unreadable !== null) return unreadable;
     const named = await nameBlobRefusal(limits.rootDir, snapshot.fingerprint);
     if (named !== null) return named;
     return verified.causeCode === undefined
@@ -196,15 +251,28 @@ export async function readMailAttachmentBlob(
     );
   }
   if (loaded.kind === "unavailable") {
-    return limits.signal?.aborted
-      ? refuse("unavailable", "The read was aborted.")
-      : refuse(
-          "snapshot-corrupt",
-          `The Archive snapshot for this locator under ${limits.rootDir} is unreadable, malformed, too large or a symlink.`,
-        );
+    if (limits.signal?.aborted) {
+      return refuse("unavailable", "The read was aborted.");
+    }
+    const unreadable = await findUnreadableEntry(
+      limits.rootDir,
+      ["snapshots", "mail-attachment"],
+      `${parsed.snapshotId}.json`,
+    );
+    return (
+      unreadable ??
+      refuse(
+        "snapshot-corrupt",
+        `The Archive snapshot for this locator under ${limits.rootDir} is malformed, too large or a symlink.`,
+      )
+    );
   }
   const snapshot = parseMailAttachmentSnapshot(loaded.value, request.locator);
-  if (snapshot === null) {
+  if (
+    snapshot === null ||
+    hasLoneSurrogateText(snapshot.name) ||
+    hasLoneSurrogateText(snapshot.contentType)
+  ) {
     return refuse(
       "snapshot-corrupt",
       `Archive snapshot ${loaded.path} is corrupt or does not match the locator.`,

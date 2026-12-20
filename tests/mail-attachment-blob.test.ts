@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -30,8 +31,14 @@ import { mustParseMailValue } from "./support/mail-export-fixture.ts";
 import { testFolder } from "./support/test-folder.ts";
 
 const tempFolders: string[] = [];
+const lockedFolders: string[] = [];
+const runsAsRoot = process.getuid?.() === 0;
 
 afterEach(() => {
+  while (lockedFolders.length > 0) {
+    const folder = lockedFolders.pop();
+    if (folder !== undefined) chmodSync(folder, 0o700);
+  }
   while (tempFolders.length > 0) {
     const folder = tempFolders.pop();
     if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
@@ -114,6 +121,24 @@ async function seedMailAttachmentArchive(
     ),
     sha256,
   };
+}
+
+function lockFolder(folder: string): void {
+  chmodSync(folder, 0o000);
+  lockedFolders.push(folder);
+}
+
+function rewriteSnapshot(
+  seeded: SeededArchive,
+  fields: Readonly<Record<string, unknown>>,
+): void {
+  const snapshot: unknown = JSON.parse(
+    readFileSync(seeded.snapshotPath, "utf8"),
+  );
+  writeFileSync(
+    seeded.snapshotPath,
+    JSON.stringify({ ...Object(snapshot), ...fields }),
+  );
 }
 
 function hashFile(path: string): string {
@@ -337,6 +362,84 @@ describe("readMailAttachmentBlob", () => {
 
     expect(read).toMatchObject({ ok: false, kind: "unavailable" });
   });
+
+  test("refuses a snapshot whose name holds a lone surrogate as corrupt", async () => {
+    const seeded = await seedMailAttachmentArchive("lone-name");
+    rewriteSnapshot(seeded, { name: "form-\ud800.pdf" });
+
+    const read = await readMailAttachmentBlob({
+      locator: seeded.locator,
+      archiveRoot: seeded.archiveRoot,
+    });
+
+    expect(read).toMatchObject({ ok: false, kind: "snapshot-corrupt" });
+  });
+
+  test("refuses a snapshot whose content type holds a lone surrogate as corrupt", async () => {
+    const seeded = await seedMailAttachmentArchive("lone-type");
+    rewriteSnapshot(seeded, { contentType: "application/\udc00pdf" });
+
+    const read = await readMailAttachmentBlob({
+      locator: seeded.locator,
+      archiveRoot: seeded.archiveRoot,
+    });
+
+    expect(read).toMatchObject({ ok: false, kind: "snapshot-corrupt" });
+  });
+
+  test.skipIf(runsAsRoot)(
+    "refuses an unreadable snapshot folder as unreadable, naming the folder [skip: root ignores folder permissions]",
+    async () => {
+      const seeded = await seedMailAttachmentArchive("locked-snapshots");
+      const snapshotFolder = join(
+        seeded.archiveRoot,
+        "snapshots",
+        "mail-attachment",
+      );
+      lockFolder(snapshotFolder);
+
+      const read = await readMailAttachmentBlob({
+        locator: seeded.locator,
+        archiveRoot: seeded.archiveRoot,
+      });
+
+      expect(read).toMatchObject({ ok: false, kind: "unreadable" });
+      expect(read.ok ? "" : read.repair).toContain(snapshotFolder);
+    },
+  );
+
+  test.skipIf(runsAsRoot)(
+    "refuses an unreadable archive root as unreadable, naming the root [skip: root ignores folder permissions]",
+    async () => {
+      const seeded = await seedMailAttachmentArchive("locked-root");
+      lockFolder(seeded.archiveRoot);
+
+      const read = await readMailAttachmentBlob({
+        locator: seeded.locator,
+        archiveRoot: seeded.archiveRoot,
+      });
+
+      expect(read).toMatchObject({ ok: false, kind: "unreadable" });
+      expect(read.ok ? "" : read.repair).toContain(seeded.archiveRoot);
+    },
+  );
+
+  test.skipIf(runsAsRoot)(
+    "refuses an unreadable blob folder as unreadable, naming the folder [skip: root ignores folder permissions]",
+    async () => {
+      const seeded = await seedMailAttachmentArchive("locked-blobs");
+      const blobFolder = join(seeded.archiveRoot, "blobs", "sha256");
+      lockFolder(blobFolder);
+
+      const read = await readMailAttachmentBlob({
+        locator: seeded.locator,
+        archiveRoot: seeded.archiveRoot,
+      });
+
+      expect(read).toMatchObject({ ok: false, kind: "unreadable" });
+      expect(read.ok ? "" : read.repair).toContain(blobFolder);
+    },
+  );
 
   test("refuses an archive root that is not a usable folder", async () => {
     const seeded = await seedMailAttachmentArchive("bad-root");
