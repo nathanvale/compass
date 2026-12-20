@@ -21,7 +21,7 @@ import { parseMailCaptureLocator } from "../mail/locator/rules.ts";
 
 export type MailAttachmentBlob = {
   readonly locator: string;
-  readonly blobPath: string;
+  readonly verifiedBlobPath: string;
   readonly fingerprint: ContentFingerprint;
   readonly sizeBytes: number;
   readonly name: string;
@@ -80,12 +80,10 @@ function refuse(
   return { ok: false, kind, reason, repair: blobRepairs[kind] };
 }
 
-async function locateBlobFile(
+async function nameBlobRefusal(
   rootDir: string,
   fingerprint: ContentFingerprint,
-): Promise<
-  { readonly ok: true; readonly blobPath: string } | MailAttachmentBlobRefusal
-> {
+): Promise<MailAttachmentBlobRefusal | null> {
   const blobFolder = await checkArchiveFolderPath(rootDir, ["blobs", "sha256"]);
   if (blobFolder.kind === "missing") {
     return refuse(
@@ -100,7 +98,7 @@ async function locateBlobFile(
   const blobState = await checkArchivePathState(blobPath);
   switch (blobState.kind) {
     case "file":
-      return { ok: true, blobPath };
+      return null;
     case "missing":
       return refuse("blob-missing", `Blob ${blobPath} does not exist.`);
     case "error":
@@ -123,8 +121,6 @@ async function verifyBlob(
       `Mail attachment is ${String(snapshot.sizeBytes)} bytes, above the ${String(limits.blobMaxBytes)} byte read limit.`,
     );
   }
-  const located = await locateBlobFile(limits.rootDir, snapshot.fingerprint);
-  if (!located.ok) return located;
   const verified = await readArchiveBlob(
     limits.rootDir,
     snapshot.fingerprint,
@@ -136,21 +132,23 @@ async function verifyBlob(
     return refuse("unavailable", "The read was aborted.");
   }
   if (!verified.ok) {
+    const named = await nameBlobRefusal(limits.rootDir, snapshot.fingerprint);
+    if (named !== null) return named;
     return verified.causeCode === undefined
       ? refuse(
           "blob-altered",
-          `Blob ${located.blobPath} does not match its recorded size ${String(snapshot.sizeBytes)} and Content fingerprint ${snapshot.fingerprint.value}.`,
+          `Blob ${snapshot.fingerprint.value} does not match its recorded size ${String(snapshot.sizeBytes)} and Content fingerprint.`,
         )
       : refuse(
           "unavailable",
-          `Could not read blob ${located.blobPath} (${verified.causeCode}).`,
+          `Could not read blob ${snapshot.fingerprint.value} (${verified.causeCode}).`,
         );
   }
   return {
     ok: true,
     value: {
       locator,
-      blobPath: located.blobPath,
+      verifiedBlobPath: verified.blobPath,
       fingerprint: snapshot.fingerprint,
       sizeBytes: snapshot.sizeBytes,
       name: snapshot.name,

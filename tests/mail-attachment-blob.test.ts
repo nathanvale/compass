@@ -12,8 +12,13 @@ import {
 import { join } from "node:path";
 import { buildFeedLocator } from "../src/feed/rules.ts";
 import { buildIngestionArchive } from "../src/archive/ingestion-archive.ts";
+import { readArchiveBlob } from "../src/archive/ingestion-archive-blob.ts";
 import type { MailAttachmentKey } from "../src/mail/rules.ts";
-import { ByteLimit, MailMessageId } from "../src/mail/rules.ts";
+import {
+  ByteLimit,
+  ContentFingerprint,
+  MailMessageId,
+} from "../src/mail/rules.ts";
 import {
   buildMailAttachmentLocator,
   buildMailAttachmentSnapshotId,
@@ -126,13 +131,33 @@ describe("readMailAttachmentBlob", () => {
 
     expect(read.ok).toBe(true);
     if (!read.ok) return;
-    expect(read.value.blobPath).toBe(seeded.blobPath);
-    expect(read.value.fingerprint.value).toBe(hashFile(read.value.blobPath));
+    expect(read.value.verifiedBlobPath).toBe(seeded.blobPath);
+    expect(read.value.fingerprint.value).toBe(
+      hashFile(read.value.verifiedBlobPath),
+    );
     expect(read.value.fingerprint.value).toBe(seeded.sha256);
     expect(read.value.sizeBytes).toBe(attachmentBytes.byteLength);
     expect(read.value.name).toBe("excursion-form.pdf");
     expect(read.value.contentType).toBe("application/pdf");
     expect(read.value.locator).toBe(seeded.locator);
+  });
+
+  test("readArchiveBlob returns the path it opened and hashed", async () => {
+    const seeded = await seedMailAttachmentArchive("opened-path");
+
+    const verified = await readArchiveBlob(
+      seeded.archiveRoot,
+      mustParseMailValue(ContentFingerprint.parse(seeded.sha256)),
+      attachmentBytes.byteLength,
+      false,
+      { blobMaxBytes: 1024 * 1024, signal: undefined },
+    );
+
+    expect(verified).toEqual({
+      ok: true,
+      text: null,
+      blobPath: seeded.blobPath,
+    });
   });
 
   test("refuses a blob whose bytes were altered, keeping the same size", async () => {
