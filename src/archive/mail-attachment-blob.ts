@@ -196,10 +196,12 @@ export async function readMailAttachmentBlob(
     );
   }
   if (loaded.kind === "unavailable") {
-    return refuse(
-      "unavailable",
-      `Could not read the Archive snapshot for this locator under ${limits.rootDir}.`,
-    );
+    return limits.signal?.aborted
+      ? refuse("unavailable", "The read was aborted.")
+      : refuse(
+          "snapshot-corrupt",
+          `The Archive snapshot for this locator under ${limits.rootDir} is unreadable, malformed, too large or a symlink.`,
+        );
   }
   const snapshot = parseMailAttachmentSnapshot(loaded.value, request.locator);
   if (snapshot === null) {

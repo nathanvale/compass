@@ -299,6 +299,47 @@ describe("readMailAttachmentBlob", () => {
     expect(read).toMatchObject({ ok: false, kind: "snapshot-corrupt" });
   });
 
+  test("refuses a snapshot that is not valid JSON as corrupt", async () => {
+    const seeded = await seedMailAttachmentArchive("snapshot-json");
+    writeFileSync(seeded.snapshotPath, "{");
+
+    const read = await readMailAttachmentBlob({
+      locator: seeded.locator,
+      archiveRoot: seeded.archiveRoot,
+    });
+
+    expect(read).toMatchObject({ ok: false, kind: "snapshot-corrupt" });
+    expect(read.ok ? "" : read.repair).toContain("remove the corrupt");
+  });
+
+  test("refuses a snapshot that is a symlink as corrupt", async () => {
+    const seeded = await seedMailAttachmentArchive("snapshot-link");
+    const outside = join(seeded.root, "outside-snapshot.json");
+    renameSync(seeded.snapshotPath, outside);
+    symlinkSync(outside, seeded.snapshotPath);
+
+    const read = await readMailAttachmentBlob({
+      locator: seeded.locator,
+      archiveRoot: seeded.archiveRoot,
+    });
+
+    expect(read).toMatchObject({ ok: false, kind: "snapshot-corrupt" });
+  });
+
+  test("refuses a snapshot read with an aborted signal as unavailable", async () => {
+    const seeded = await seedMailAttachmentArchive("snapshot-abort");
+    const controller = new AbortController();
+    controller.abort();
+
+    const read = await readMailAttachmentBlob({
+      locator: seeded.locator,
+      archiveRoot: seeded.archiveRoot,
+      signal: controller.signal,
+    });
+
+    expect(read).toMatchObject({ ok: false, kind: "unavailable" });
+  });
+
   test("refuses an archive root that is not a usable folder", async () => {
     const seeded = await seedMailAttachmentArchive("bad-root");
 
