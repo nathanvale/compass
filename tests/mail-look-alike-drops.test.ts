@@ -258,72 +258,31 @@ describe("drop reason counts and look-alike sender reporting", () => {
   });
 
   test("exercises confusable fold, hyphen strip, and short-domain length threshold without branch masking", () => {
-    const longConfig = buildConfig({
-      directSchoolDomains: ["example.test"],
-    });
+    const assertDropCode = (
+      mailConfig: MailConfig,
+      domain: string,
+      expectedCode: "LOOKALIKE_SENDER" | "OUT_OF_SCOPE_SENDER",
+    ): void => {
+      const outcome = applyMailPolicy({
+        message: buildDirectMessage({ from: `alerts@${domain}` }),
+        mailConfig,
+      });
+      expect(outcome.kind, JSON.stringify({ domain, outcome })).toBe("drop");
+      if (outcome.kind === "drop") {
+        expect(outcome.code, JSON.stringify({ domain, outcome })).toBe(
+          expectedCode,
+        );
+      }
+    };
 
-    const confusableOnly = applyMailPolicy({
-      message: buildDirectMessage({ from: "alerts@exarnp1e.test" }),
-      mailConfig: longConfig,
-    });
-    expect(confusableOnly.kind, JSON.stringify(confusableOnly)).toBe("drop");
-    if (confusableOnly.kind === "drop") {
-      expect(confusableOnly.code, JSON.stringify(confusableOnly)).toBe(
-        "LOOKALIKE_SENDER",
-      );
-    }
+    const longConfig = buildConfig({ directSchoolDomains: ["example.test"] });
+    assertDropCode(longConfig, "exarnp1e.test", "LOOKALIKE_SENDER");
+    assertDropCode(longConfig, "ex-am-pl-e.test", "LOOKALIKE_SENDER");
+    assertDropCode(longConfig, "examp.test", "LOOKALIKE_SENDER");
 
-    const hyphenStripOnly = applyMailPolicy({
-      message: buildDirectMessage({ from: "alerts@ex-am-pl-e.test" }),
-      mailConfig: longConfig,
-    });
-    expect(hyphenStripOnly.kind, JSON.stringify(hyphenStripOnly)).toBe("drop");
-    if (hyphenStripOnly.kind === "drop") {
-      expect(hyphenStripOnly.code, JSON.stringify(hyphenStripOnly)).toBe(
-        "LOOKALIKE_SENDER",
-      );
-    }
-
-    const longDistanceTwo = applyMailPolicy({
-      message: buildDirectMessage({ from: "alerts@examp.test" }),
-      mailConfig: longConfig,
-    });
-    expect(longDistanceTwo.kind, JSON.stringify(longDistanceTwo)).toBe("drop");
-    if (longDistanceTwo.kind === "drop") {
-      expect(longDistanceTwo.code, JSON.stringify(longDistanceTwo)).toBe(
-        "LOOKALIKE_SENDER",
-      );
-    }
-
-    const shortConfig = buildConfig({
-      directSchoolDomains: ["abc.io"],
-    });
-
-    const shortDistanceOne = applyMailPolicy({
-      message: buildDirectMessage({ from: "alerts@abd.io" }),
-      mailConfig: shortConfig,
-    });
-    expect(shortDistanceOne.kind, JSON.stringify(shortDistanceOne)).toBe(
-      "drop",
-    );
-    if (shortDistanceOne.kind === "drop") {
-      expect(shortDistanceOne.code, JSON.stringify(shortDistanceOne)).toBe(
-        "LOOKALIKE_SENDER",
-      );
-    }
-
-    const shortDistanceTwo = applyMailPolicy({
-      message: buildDirectMessage({ from: "alerts@ade.io" }),
-      mailConfig: shortConfig,
-    });
-    expect(shortDistanceTwo.kind, JSON.stringify(shortDistanceTwo)).toBe(
-      "drop",
-    );
-    if (shortDistanceTwo.kind === "drop") {
-      expect(shortDistanceTwo.code, JSON.stringify(shortDistanceTwo)).toBe(
-        "OUT_OF_SCOPE_SENDER",
-      );
-    }
+    const shortConfig = buildConfig({ directSchoolDomains: ["abc.io"] });
+    assertDropCode(shortConfig, "abd.io", "LOOKALIKE_SENDER");
+    assertDropCode(shortConfig, "ade.io", "OUT_OF_SCOPE_SENDER");
   });
 
   test("compass mail export reports droppedByCode, lookAlikeSenders, and Repair lines without leaking body, subject, or personal senders", async () => {
