@@ -107,31 +107,34 @@ function checkAuthHeaderPass(
     .some((segment) => segmentPassesForDomain(segment, matchesSigningDomain));
 }
 
-function verifySenderAuth(
-  message: MailMessage,
-  policy: MailConfig["provider"]["dkimPolicy"],
-  matchesSigningDomain: (signingDomain: string) => boolean,
-): boolean {
-  const topmost = readHeader(message.headers, "authentication-results");
-  if (policy === "require-gmail-topmost") {
+function verifySenderAuth(options: {
+  readonly message: MailMessage;
+  readonly policy: MailConfig["provider"]["dkimPolicy"];
+  readonly missingHeader: "allow" | "refuse";
+  readonly matchesSigningDomain: (signingDomain: string) => boolean;
+}): boolean {
+  const topmost = readHeader(options.message.headers, "authentication-results");
+  if (options.policy === "require-gmail-topmost") {
     return (
       topmost !== null &&
-      checkAuthHeaderPass(topmost, true, matchesSigningDomain)
+      checkAuthHeaderPass(topmost, true, options.matchesSigningDomain)
     );
   }
-  if (topmost === null) return true;
-  return checkAuthHeaderPass(topmost, false, matchesSigningDomain);
+  if (topmost === null) return options.missingHeader === "allow";
+  return checkAuthHeaderPass(topmost, false, options.matchesSigningDomain);
 }
 
 export function verifyCompassSender(
   message: MailMessage,
   policy: MailConfig["provider"]["dkimPolicy"],
 ): boolean {
-  return verifySenderAuth(
+  return verifySenderAuth({
     message,
     policy,
-    (signingDomain) => signingDomain === compassSigningDomain,
-  );
+    missingHeader: "allow",
+    matchesSigningDomain: (signingDomain) =>
+      signingDomain === compassSigningDomain,
+  });
 }
 
 export function matchDirectDomains(
@@ -151,15 +154,16 @@ export function verifyDirectSender(
   matchedDomains: readonly SchoolDomain[],
 ): boolean {
   const senderDomain = readSenderDomain(senderAddress);
-  return verifySenderAuth(
+  return verifySenderAuth({
     message,
     policy,
-    (signingDomain) =>
+    missingHeader: "refuse",
+    matchesSigningDomain: (signingDomain) =>
       isSameOrSubdomain(senderDomain, signingDomain) &&
       matchedDomains.some((configured) =>
         isSameOrSubdomain(signingDomain, configured.value),
       ),
-  );
+  });
 }
 
 function foldConfusables(domain: string): string {

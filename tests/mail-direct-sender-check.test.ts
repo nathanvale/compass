@@ -241,12 +241,19 @@ describe("direct sender check in applyMailPolicy", () => {
     expect(gmailHeaderIdentity.kind, JSON.stringify(gmailHeaderIdentity)).toBe(
       "mail-item",
     );
+  });
 
+  test("fails closed on direct mail with no topmost Authentication-Results under if-present policy while keeping passing headers", () => {
     const ifPresentConfig = buildConfig({
       providerKind: "eml-folder",
       dkimPolicy: "if-present",
       directSchoolDomains: ["example.test"],
     });
+    const offlineDefaultConfig = buildConfig({
+      providerKind: "eml-folder",
+      directSchoolDomains: ["example.test"],
+    });
+
     const offlineNoHeader = applyMailPolicy({
       message: buildDirectMessage({
         originKind: "eml-folder",
@@ -256,8 +263,32 @@ describe("direct sender check in applyMailPolicy", () => {
       mailConfig: ifPresentConfig,
     });
     expect(offlineNoHeader.kind, JSON.stringify(offlineNoHeader)).toBe(
-      "mail-item",
+      "dead-letter",
     );
+    if (offlineNoHeader.kind === "dead-letter") {
+      expect(offlineNoHeader.code, JSON.stringify(offlineNoHeader)).toBe(
+        "DIRECT_SENDER_UNAUTHENTICATED",
+      );
+    }
+
+    const offlineDefaultNoHeader = applyMailPolicy({
+      message: buildDirectMessage({
+        originKind: "eml-folder",
+        labels: [],
+        headers: [],
+      }),
+      mailConfig: offlineDefaultConfig,
+    });
+    expect(
+      offlineDefaultNoHeader.kind,
+      JSON.stringify(offlineDefaultNoHeader),
+    ).toBe("dead-letter");
+    if (offlineDefaultNoHeader.kind === "dead-letter") {
+      expect(
+        offlineDefaultNoHeader.code,
+        JSON.stringify(offlineDefaultNoHeader),
+      ).toBe("DIRECT_SENDER_UNAUTHENTICATED");
+    }
 
     const offlineBadHeader = applyMailPolicy({
       message: buildDirectMessage({
@@ -280,6 +311,24 @@ describe("direct sender check in applyMailPolicy", () => {
         "DIRECT_SENDER_UNAUTHENTICATED",
       );
     }
+
+    const offlinePassingHeader = applyMailPolicy({
+      message: buildDirectMessage({
+        originKind: "eml-folder",
+        labels: [],
+        headers: [
+          {
+            name: "Authentication-Results",
+            value: "mail.example.test; dkim=pass header.d=example.test",
+          },
+        ],
+      }),
+      mailConfig: ifPresentConfig,
+    });
+    expect(
+      offlinePassingHeader.kind,
+      JSON.stringify(offlinePassingHeader),
+    ).toBe("mail-item");
   });
 
   test("property-style class test: direct sender check across generated domain and signing pairs", () => {
