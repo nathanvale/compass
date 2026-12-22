@@ -206,6 +206,12 @@ describe("applyMailPolicy functional core (AC-05)", () => {
 
     const ownMessage = buildMessage({
       from: "Parent <parent@school-a.vic.edu.au>",
+      headers: [
+        {
+          name: "Authentication-Results",
+          value: "mx.google.com; dkim=pass header.d=school-a.vic.edu.au",
+        },
+      ],
       bodyText: "Direct school message from own address.",
     });
     const ownControl = applyMailPolicy({
@@ -302,7 +308,7 @@ describe("applyMailPolicy functional core (AC-05)", () => {
     expect(outcome.kind, JSON.stringify(outcome)).toBe("mail-item");
   });
 
-  test("tolerates Barracuda dkim=permerror and Mailchimp dmarc=fail on direct school domains", () => {
+  test("dead-letters Barracuda dkim=permerror and third-party Mailchimp header.d on direct school domains", () => {
     const mailConfig = buildConfig({
       directSchoolDomains: ["school-a.vic.edu.au"],
     });
@@ -320,7 +326,12 @@ describe("applyMailPolicy functional core (AC-05)", () => {
       }),
       mailConfig,
     });
-    expect(barracuda.kind, JSON.stringify(barracuda)).toBe("mail-item");
+    expect(barracuda.kind, JSON.stringify(barracuda)).toBe("dead-letter");
+    if (barracuda.kind === "dead-letter") {
+      expect(barracuda.code, JSON.stringify(barracuda)).toBe(
+        "DIRECT_SENDER_UNAUTHENTICATED",
+      );
+    }
 
     const mailchimp = applyMailPolicy({
       message: buildMessage({
@@ -336,7 +347,12 @@ describe("applyMailPolicy functional core (AC-05)", () => {
       }),
       mailConfig,
     });
-    expect(mailchimp.kind, JSON.stringify(mailchimp)).toBe("mail-item");
+    expect(mailchimp.kind, JSON.stringify(mailchimp)).toBe("dead-letter");
+    if (mailchimp.kind === "dead-letter") {
+      expect(mailchimp.code, JSON.stringify(mailchimp)).toBe(
+        "DIRECT_SENDER_UNAUTHENTICATED",
+      );
+    }
   });
 
   test("classifies hollow News: stub with valid newsItemId as portal-stub, strips accessToken/userId, and dead-letters missing newsItemId", () => {

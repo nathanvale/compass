@@ -249,9 +249,16 @@ describe("applyMailPolicy DKIM and stub classification rules", () => {
     });
     expect(multiMailbox.kind, JSON.stringify(multiMailbox)).toBe("drop");
 
+    const directDkimHeaders = [
+      {
+        name: "Authentication-Results",
+        value: "mx.google.com; dkim=pass header.d=school-a.vic.edu.au",
+      },
+    ];
     const quotedComma = applyMailPolicy({
       message: buildMessage({
         from: '"Doe, John" <office@school-a.vic.edu.au>',
+        headers: directDkimHeaders,
       }),
       mailConfig,
     });
@@ -263,6 +270,7 @@ describe("applyMailPolicy DKIM and stub classification rules", () => {
     const quotedAngles = applyMailPolicy({
       message: buildMessage({
         from: '"Office <School>" <office@school-a.vic.edu.au>',
+        headers: directDkimHeaders,
       }),
       mailConfig,
     });
@@ -274,6 +282,7 @@ describe("applyMailPolicy DKIM and stub classification rules", () => {
     const escapedQuotedAngles = applyMailPolicy({
       message: buildMessage({
         from: '"Office \\"<School>\\"" <office@school-a.vic.edu.au>',
+        headers: directDkimHeaders,
       }),
       mailConfig,
     });

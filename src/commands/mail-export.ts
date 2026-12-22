@@ -11,6 +11,7 @@ import type { MailConfig } from "../mail/rules.ts";
 import { ByteLimit, EpochMs, readMailConfig } from "../mail/rules.ts";
 import type { MailExportState } from "./mail-export-run.ts";
 import { runMailExport } from "./mail-export-run.ts";
+import type { LookAlikeSender, MailDropCode } from "../mail/policy.ts";
 import { applyMailWindowPolicy } from "../mail/window.ts";
 import {
   buildMailExportRules,
@@ -158,6 +159,34 @@ function buildPartialExportResult(
         : mailExportRepairs.partialExport,
     ),
   };
+}
+
+function formatMailExportMessage(input: {
+  readonly exportedCount: number;
+  readonly droppedCount: number;
+  readonly droppedByCode: Readonly<Partial<Record<MailDropCode, number>>>;
+  readonly lookAlikeSenders: readonly LookAlikeSender[];
+  readonly portalStubCount: number;
+  readonly deadLetterCount: number;
+  readonly batchOut: string;
+}): string {
+  const dropBreakdown = Object.entries(input.droppedByCode)
+    .map(([code, count]) => `${code}=${String(count)}`)
+    .join(", ");
+  const droppedText =
+    dropBreakdown.length > 0
+      ? `${String(input.droppedCount)} dropped [${dropBreakdown}]`
+      : `${String(input.droppedCount)} dropped`;
+  const lines = [
+    `Exported ${String(input.exportedCount)} BatchV1 items (${droppedText}, ${String(input.portalStubCount)} Portal stubs, ${String(input.deadLetterCount)} Dead letters) to ${input.batchOut}.`,
+  ];
+  for (const lookAlike of input.lookAlikeSenders) {
+    lines.push(
+      `Look-alike sender: ${lookAlike.senderDomain} resembles ${lookAlike.resembledDomain} (message ${lookAlike.messageRef}).`,
+      `Repair: ${lookAlike.repairAction}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 export function buildMailExportCommand(setup: MailExportSetup) {
@@ -343,7 +372,15 @@ export function buildMailExportCommand(setup: MailExportSetup) {
       return context.result(
         { commandIdentity: mailExportIdentity, causeCode: mailExportCompleted },
         {
-          message: `Exported ${String(stateBox.exportedCount)} BatchV1 items (${String(prepared.classified.droppedCount)} dropped, ${String(stateBox.commitSummary.portalStubCount)} Portal stubs, ${String(stateBox.commitSummary.deadLetterCount)} Dead letters) to ${parsed.batchOut}.`,
+          message: formatMailExportMessage({
+            exportedCount: stateBox.exportedCount,
+            droppedCount: prepared.classified.droppedCount,
+            droppedByCode: prepared.classified.droppedByCode,
+            lookAlikeSenders: prepared.classified.lookAlikeSenders,
+            portalStubCount: stateBox.commitSummary.portalStubCount,
+            deadLetterCount: stateBox.commitSummary.deadLetterCount,
+            batchOut: parsed.batchOut,
+          }),
           data: {
             outDir: parsed.outDir,
             batchOut: parsed.batchOut,
@@ -355,6 +392,8 @@ export function buildMailExportCommand(setup: MailExportSetup) {
             },
             exportedCount: stateBox.exportedCount,
             droppedCount: prepared.classified.droppedCount,
+            droppedByCode: prepared.classified.droppedByCode,
+            lookAlikeSenders: prepared.classified.lookAlikeSenders,
             portalStubCount: stateBox.commitSummary.portalStubCount,
             deadLetterCount: stateBox.commitSummary.deadLetterCount,
             newDeadLetterCount: stateBox.commitSummary.newDeadLetterCount,

@@ -4,7 +4,11 @@ import type {
 } from "../archive/rules.ts";
 import type { MailMessage, MailMessageRefusal } from "./attachment.ts";
 import { buildDeadLetterKey } from "./locator/rules.ts";
-import type { MailPolicyOutcome } from "./policy.ts";
+import type {
+  LookAlikeSender,
+  MailDropCode,
+  MailPolicyOutcome,
+} from "./policy.ts";
 import { applyMailPolicy } from "./policy.ts";
 import type { MailAttachmentKey, MailConfig } from "./rules.ts";
 
@@ -15,12 +19,27 @@ export type MailWindowItem = Extract<
 
 export type MailWindowPolicyResult = {
   readonly droppedCount: number;
+  readonly droppedByCode: Readonly<Partial<Record<MailDropCode, number>>>;
+  readonly lookAlikeSenders: readonly LookAlikeSender[];
   readonly candidateMailItems: readonly MailWindowItem[];
   readonly portalStubs: readonly PortalStubArchiveInput[];
   readonly deadLetters: DeadLetterArchiveInput[];
   readonly resolvedKeys: string[];
   readonly estimatedBatchCount: number;
 };
+
+function buildSortedDropCounts(
+  counts: ReadonlyMap<MailDropCode, number>,
+): Readonly<Partial<Record<MailDropCode, number>>> {
+  const entries = [...counts.entries()].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  const result: Partial<Record<MailDropCode, number>> = {};
+  for (const [code, count] of entries) {
+    result[code] = count;
+  }
+  return result;
+}
 
 function formatEstimatedAttachmentKey(key: MailAttachmentKey): string {
   switch (key.kind) {
@@ -43,6 +62,8 @@ export function applyMailWindowPolicy(input: {
   readonly maxAttachmentBytes: number;
 }): MailWindowPolicyResult {
   let droppedCount = 0;
+  const dropCounts = new Map<MailDropCode, number>();
+  const lookAlikeSenders: LookAlikeSender[] = [];
   const candidateMailItems: MailWindowItem[] = [];
   const portalStubs: PortalStubArchiveInput[] = [];
   const deadLetters: DeadLetterArchiveInput[] = [];
@@ -73,6 +94,10 @@ export function applyMailWindowPolicy(input: {
     switch (decision.kind) {
       case "drop":
         droppedCount += 1;
+        dropCounts.set(decision.code, (dropCounts.get(decision.code) ?? 0) + 1);
+        if (decision.code === "LOOKALIKE_SENDER") {
+          lookAlikeSenders.push(decision.lookAlike);
+        }
         break;
       case "dead-letter":
         deadLetters.push({
@@ -145,6 +170,8 @@ export function applyMailWindowPolicy(input: {
   const estimatedBatchCount = estimatedBatchKeys.size;
   return {
     droppedCount,
+    droppedByCode: buildSortedDropCounts(dropCounts),
+    lookAlikeSenders,
     candidateMailItems,
     portalStubs,
     deadLetters,
