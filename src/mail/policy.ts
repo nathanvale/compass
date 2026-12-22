@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { buildFeedLocator } from "../feed/rules.ts";
 import type { MailAttachmentTarget, MailMessage } from "./attachment.ts";
 import type {
@@ -163,11 +164,15 @@ function parseSender(rawFrom: string): ParsedSender | null {
   return parsed.ok ? { displayName: "", address: parsed.value } : null;
 }
 
-function buildLookalikeMessageRef(message: MailMessage): string {
+function buildLookAlikeMessageRef(message: MailMessage): string {
   if (message.mailMessageId !== null) {
     return buildMailLocator(message.mailMessageId);
   }
-  return `${message.originKind}:${message.sourceMessageId.value}`;
+  const digest = createHash("sha256")
+    .update(message.sourceMessageId.value, "utf8")
+    .digest("hex")
+    .slice(0, 16);
+  return `${message.originKind}:sha256:${digest}`;
 }
 
 function makeDeadLetter(
@@ -419,7 +424,7 @@ export function applyMailPolicy(input: {
       lookAlike: {
         senderDomain,
         resembledDomain: resembledDomain.value,
-        messageRef: buildLookalikeMessageRef(message),
+        messageRef: buildLookAlikeMessageRef(message),
         repairAction: buildLookAlikeRepairAction(senderDomain),
       },
     };

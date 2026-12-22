@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { runInProcess } from "agent-cli-kernel";
 import { buildCli } from "../src/commands.ts";
 import type { MailMessage, MailSource } from "../src/mail/attachment.ts";
-import { buildMailLocator } from "../src/mail/locator/rules.ts";
 import { applyMailPolicy } from "../src/mail/policy.ts";
 import type { MailConfig } from "../src/mail/rules.ts";
 import {
@@ -104,7 +103,12 @@ describe("drop reason counts and look-alike sender reporting", () => {
         bodyText: "PRIVATE_LOOKALIKE_BODY_999",
       }),
       buildDirectMessage({
-        sourceMessageId: mustParse(SourceMessageId.parse("src-look-alike-2")),
+        originKind: "eml-folder",
+        sourceMessageId: mustParse(
+          SourceMessageId.parse(
+            "eml:2025-12-10_PRIVATE_FILENAME_SUBJECT_777.eml",
+          ),
+        ),
         mailMessageId: null,
         from: "Office <office@example-test.test>",
         subject: "SECOND_PRIVATE_SUBJECT",
@@ -180,15 +184,20 @@ describe("drop reason counts and look-alike sender reporting", () => {
       UNLISTED_SCHOOL_ID: 1,
     });
     expect(windowResult.lookAlikeSenders).toHaveLength(2);
-    expect(windowResult.lookAlikeSenders[0]).toMatchObject({
+    expect(windowResult.lookAlikeSenders[0]).toEqual({
       senderDomain: "examp1e.test",
       resembledDomain: "example.test",
-      messageRef: buildMailLocator(lookAlikeId),
+      messageRef:
+        "compass:mail/v1.bypwtpyzskoh6ykjyuapz33j4g4dyoyluc7dj3j25bkojlvdnucdq",
+      repairAction:
+        'Add "examp1e.test" to directSchoolDomains in your private mail.json config if this is a real sender.',
     });
-    expect(windowResult.lookAlikeSenders[1]).toMatchObject({
+    expect(windowResult.lookAlikeSenders[1]).toEqual({
       senderDomain: "example-test.test",
       resembledDomain: "example.test",
-      messageRef: "gog:src-look-alike-2",
+      messageRef: "eml-folder:sha256:ce25503763367692",
+      repairAction:
+        'Add "example-test.test" to directSchoolDomains in your private mail.json config if this is a real sender.',
     });
 
     const serialized = JSON.stringify(windowResult.lookAlikeSenders);
@@ -196,6 +205,8 @@ describe("drop reason counts and look-alike sender reporting", () => {
     expect(serialized).not.toContain("PRIVATE_LOOKALIKE_BODY_999");
     expect(serialized).not.toContain("SECOND_PRIVATE_SUBJECT");
     expect(serialized).not.toContain("SECOND_PRIVATE_BODY");
+    expect(serialized).not.toContain("PRIVATE_FILENAME_SUBJECT_777");
+    expect(serialized).not.toContain(".eml");
     expect(serialized).not.toContain("unrelated-personal.test");
   });
 
@@ -298,6 +309,18 @@ describe("drop reason counts and look-alike sender reporting", () => {
               bodyText: "SECRET_LOOKALIKE_BODY",
             }),
             buildDirectMessage({
+              originKind: "eml-folder",
+              sourceMessageId: mustParse(
+                SourceMessageId.parse(
+                  "eml:2025-12-10_PRIVATE_FILENAME_SUBJECT_777.eml",
+                ),
+              ),
+              mailMessageId: null,
+              from: "Office <office@example-test.test>",
+              subject: "SECRET_NO_MSGID_SUBJECT",
+              bodyText: "SECRET_NO_MSGID_BODY",
+            }),
+            buildDirectMessage({
               sourceMessageId: mustParse(SourceMessageId.parse("src-personal")),
               mailMessageId: mustParse(
                 MailMessageId.parse("<personal@friends.test>"),
@@ -345,9 +368,9 @@ describe("drop reason counts and look-alike sender reporting", () => {
     expect(exportedRun.exitCode, JSON.stringify(exportedRun.envelope)).toBe(0);
     expect(exportedRun.envelope.result.data).toMatchObject({
       exportedCount: 1,
-      droppedCount: 2,
+      droppedCount: 3,
       droppedByCode: {
-        LOOKALIKE_SENDER: 1,
+        LOOKALIKE_SENDER: 2,
         OUT_OF_SCOPE_SENDER: 1,
       },
       deadLetterCount: 1,
@@ -359,18 +382,26 @@ describe("drop reason counts and look-alike sender reporting", () => {
       "lookAlikeSenders",
     );
     expect(Array.isArray(rawLookAlikes)).toBe(true);
-    expect(rawLookAlikes).toHaveLength(1);
+    expect(rawLookAlikes).toHaveLength(2);
     expect(rawLookAlikes).toEqual([
       {
         senderDomain: "examp1e.test",
         resembledDomain: "example.test",
-        messageRef: buildMailLocator(lookAlikeMessageId),
+        messageRef:
+          "compass:mail/v1.b3nshfolaerqf3crnbatu3jmodhlihp3nouoybs5pl24tsidkjbgq",
         repairAction:
           'Add "examp1e.test" to directSchoolDomains in your private mail.json config if this is a real sender.',
       },
+      {
+        senderDomain: "example-test.test",
+        resembledDomain: "example.test",
+        messageRef: "eml-folder:sha256:ce25503763367692",
+        repairAction:
+          'Add "example-test.test" to directSchoolDomains in your private mail.json config if this is a real sender.',
+      },
     ]);
 
-    expect(exportedRun.envelope.message).toContain("LOOKALIKE_SENDER=1");
+    expect(exportedRun.envelope.message).toContain("LOOKALIKE_SENDER=2");
     expect(exportedRun.envelope.message).toContain("OUT_OF_SCOPE_SENDER=1");
     expect(exportedRun.envelope.message).toContain("examp1e.test");
     expect(exportedRun.envelope.message).toContain("example.test");
@@ -380,6 +411,10 @@ describe("drop reason counts and look-alike sender reporting", () => {
       "SECRET_LOOKALIKE_SUBJECT",
     );
     expect(exportedRun.envelope.message).not.toContain("SECRET_LOOKALIKE_BODY");
+    expect(exportedRun.envelope.message).not.toContain(
+      "PRIVATE_FILENAME_SUBJECT_777",
+    );
+    expect(exportedRun.envelope.message).not.toContain(".eml");
     expect(exportedRun.envelope.message).not.toContain("friends.test");
 
     const dlq = await runMailEnvelope(cli, [
