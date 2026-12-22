@@ -151,6 +151,18 @@ _Avoid_: Manifest, index entry, cache record
 A cryptographic digest of an immutable payload's bytes used to deduplicate blobs and derive content-addressed **Source locators** in the **Ingestion archive**; see also **Ingestion archive**, **Archive snapshot**, **Captured item**, and **Source locator**.
 _Avoid_: Checksum, file hash, digest
 
+**Direct sender check**:
+Topmost `Authentication-Results` DKIM verification required before a direct-domain **Mail item** is accepted, producing a `DIRECT_SENDER_UNAUTHENTICATED` **Dead letter** on failure; see also **Mail item**, **Mail config**, and **Dead letter**.
+_Avoid_: From trust, sender bypass
+
+**Drop reason**:
+A structured code explaining why a mail message was excluded from **Mail item** ingestion, counted in export summaries without listing personal senders; see also **Mail item** and **Look-alike sender**.
+_Avoid_: Skip code, filter reason
+
+**Look-alike sender**:
+A dropped mail sender whose domain closely resembles a configured direct **School** domain without matching it or its subdomains; reported with the sender domain, resembled domain, and message locator or ID, never the subject or body; see also **Mail config**, **Mail item**, and **Drop reason**.
+_Avoid_: Near-match alert, spoofed warning
+
 ## Words that need a qualifier
 
 _Qualify_: Item, Pending

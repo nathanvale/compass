@@ -12,6 +12,15 @@ import {
   buildMailLocator,
   redactedMailText,
 } from "./locator/rules.ts";
+import {
+  buildLookAlikeRepairAction,
+  matchDirectDomains,
+  matchLookAlikeDomain,
+  readHeader,
+  readSenderDomain,
+  verifyCompassSender,
+  verifyDirectSender,
+} from "./policy-sender.ts";
 import type { PortalDownloadStubInput } from "./policy-text.ts";
 import {
   readFeedItemId,
@@ -32,6 +41,23 @@ const knownPlatformSubjects: readonly RegExp[] = [
   /^(?:compass )?(?:email |account )?verification$/i,
   /^(?:compass )?password reset$/i,
 ];
+
+export type MailDropCode =
+  | "EXCLUDED_LABEL"
+  | "INVALID_FROM_ADDRESS"
+  | "OWN_ADDRESS"
+  | "EXCLUDED_SENDER"
+  | "UNLISTED_SCHOOL_ID"
+  | "KNOWN_PLATFORM_SUBJECT"
+  | "LOOKALIKE_SENDER"
+  | "OUT_OF_SCOPE_SENDER";
+
+export type LookAlikeSender = {
+  readonly senderDomain: string;
+  readonly resembledDomain: string;
+  readonly messageRef: string;
+  readonly repairAction: string;
+};
 
 export type MailPolicyOutcome =
   | {
@@ -63,7 +89,14 @@ export type MailPolicyOutcome =
     }
   | {
       readonly kind: "drop";
+      readonly code: Exclude<MailDropCode, "LOOKALIKE_SENDER">;
       readonly reason: string;
+    }
+  | {
+      readonly kind: "drop";
+      readonly code: "LOOKALIKE_SENDER";
+      readonly reason: string;
+      readonly lookAlike: LookAlikeSender;
     }
   | {
       readonly kind: "dead-letter";
@@ -72,7 +105,8 @@ export type MailPolicyOutcome =
         | "MISSING_SCHOOL_ID"
         | "MISSING_NEWS_ITEM_ID"
         | "UNKNOWN_COMPASS_ALERT"
-        | "DKIM_FAILED";
+        | "DKIM_FAILED"
+        | "DIRECT_SENDER_UNAUTHENTICATED";
       readonly reason: string;
       readonly deadLetterKey: string;
       readonly mailMessageId: MailMessageId | null;
@@ -129,99 +163,11 @@ function parseSender(rawFrom: string): ParsedSender | null {
   return parsed.ok ? { displayName: "", address: parsed.value } : null;
 }
 
-function findHeader(
-  headers: readonly { readonly name: string; readonly value: string }[],
-  targetName: string,
-): string | null {
-  const lower = targetName.toLowerCase();
-  for (const header of headers) {
-    if (header.name.toLowerCase() === lower) {
-      return header.value;
-    }
+function buildLookalikeMessageRef(message: MailMessage): string {
+  if (message.mailMessageId !== null) {
+    return buildMailLocator(message.mailMessageId);
   }
-  return null;
-}
-
-function stripRfc8601Comments(input: string): string {
-  let result = "";
-  let depth = 0;
-  let escaped = false;
-  for (const character of input) {
-    if (depth > 0) {
-      if (escaped) {
-        escaped = false;
-      } else if (character === "\\") {
-        escaped = true;
-      } else if (character === "(") {
-        depth += 1;
-      } else if (character === ")") {
-        depth -= 1;
-        if (depth === 0) result += " ";
-      }
-      continue;
-    }
-    if (character === "(") {
-      depth = 1;
-      continue;
-    }
-    result += character;
-  }
-  return result;
-}
-
-function matchesCompassDkimToken(token: string): boolean {
-  if (token === "header.d=compass.email" || token === "d=compass.email") {
-    return true;
-  }
-  if (!token.startsWith("header.i=")) return false;
-  const identity = token.slice("header.i=".length);
-  const atIndex = identity.indexOf("@");
-  return (
-    atIndex >= 0 &&
-    identity.slice(atIndex) === "@compass.email" &&
-    identity.indexOf("@", atIndex + 1) === -1
-  );
-}
-
-function checkCompassDkimPass(
-  headerValue: string,
-  requireGmailAuthServer: boolean,
-): boolean {
-  const withoutComments = stripRfc8601Comments(headerValue);
-  const normalized = withoutComments.replace(/\s+/g, " ").trim().toLowerCase();
-  if (requireGmailAuthServer) {
-    if (
-      !normalized.startsWith("mx.google.com;") &&
-      !normalized.startsWith("mx.google.com ")
-    ) {
-      return false;
-    }
-  }
-  const segments = normalized.split(";");
-  for (const segment of segments) {
-    const trimmed = segment.trim();
-    if (trimmed !== "dkim=pass" && !trimmed.startsWith("dkim=pass ")) continue;
-    const tokens = trimmed.split(" ");
-    for (let index = 1; index < tokens.length; index += 1) {
-      const token = tokens[index];
-      if (token !== undefined && matchesCompassDkimToken(token)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function verifyCompassDkim(
-  message: MailMessage,
-  policy: MailConfig["provider"]["dkimPolicy"],
-): boolean {
-  const topmost = findHeader(message.headers, "authentication-results");
-  if (policy === "require-gmail-topmost") {
-    return topmost !== null && checkCompassDkimPass(topmost, true);
-  }
-  if (topmost === null) return true;
-  return checkCompassDkimPass(topmost, false);
+  return `${message.originKind}:${message.sourceMessageId.value}`;
 }
 
 function makeDeadLetter(
@@ -265,31 +211,19 @@ function isHollowNewsStub(
   return proseWithoutUrls.length <= hollowStubMaxProseChars;
 }
 
-function matchDirectSchoolDomain(
-  senderAddress: MailAddress,
-  domains: readonly { readonly value: string }[],
-): boolean {
-  const senderDomain = senderAddress.value.split("@")[1] ?? "";
-  return domains.some(
-    (domain) =>
-      senderDomain === domain.value ||
-      senderDomain.endsWith(`.${domain.value}`),
-  );
-}
-
 function applyCompassRelayPolicy(
   message: MailMessage,
   mailConfig: MailConfig,
   sender: ParsedSender,
 ): MailPolicyOutcome {
-  if (!verifyCompassDkim(message, mailConfig.provider.dkimPolicy)) {
+  if (!verifyCompassSender(message, mailConfig.provider.dkimPolicy)) {
     return makeDeadLetter(
       message,
       "DKIM_FAILED",
       "Compass relay message failed topmost Authentication-Results DKIM verification for d=compass.email.",
     );
   }
-  const rawSchoolId = findHeader(message.headers, "x-compassschoolid")?.trim();
+  const rawSchoolId = readHeader(message.headers, "x-compassschoolid")?.trim();
   if (rawSchoolId === undefined || rawSchoolId.length === 0) {
     return makeDeadLetter(
       message,
@@ -304,6 +238,7 @@ function applyCompassRelayPolicy(
   if (matchedSchool === undefined) {
     return {
       kind: "drop",
+      code: "UNLISTED_SCHOOL_ID",
       reason: `X-CompassSchoolId "${rawSchoolId}" is not in configured compassSchoolIds.`,
     };
   }
@@ -312,6 +247,7 @@ function applyCompassRelayPolicy(
     if (knownPlatformSubjects.some((pattern) => pattern.test(cleanedSubject))) {
       return {
         kind: "drop",
+        code: "KNOWN_PLATFORM_SUBJECT",
         reason: "Known Compass platform security or onboarding message.",
       };
     }
@@ -393,6 +329,7 @@ export function applyMailPolicy(input: {
     if (excludedLabels.has(label.trim().toLowerCase())) {
       return {
         kind: "drop",
+        code: "EXCLUDED_LABEL",
         reason: `Message carries excluded label "${label}".`,
       };
     }
@@ -401,6 +338,7 @@ export function applyMailPolicy(input: {
   if (sender === null) {
     return {
       kind: "drop",
+      code: "INVALID_FROM_ADDRESS",
       reason: "Message From header does not contain a valid Mail address.",
     };
   }
@@ -409,6 +347,7 @@ export function applyMailPolicy(input: {
   ) {
     return {
       kind: "drop",
+      code: "OWN_ADDRESS",
       reason: "Sender matches configured ownAddresses.",
     };
   }
@@ -419,13 +358,32 @@ export function applyMailPolicy(input: {
   ) {
     return {
       kind: "drop",
+      code: "EXCLUDED_SENDER",
       reason: "Sender matches configured excludeSenderAddresses.",
     };
   }
   if (sender.address.value === compassRelayAddress) {
     return applyCompassRelayPolicy(message, mailConfig, sender);
   }
-  if (matchDirectSchoolDomain(sender.address, mailConfig.directSchoolDomains)) {
+  const matchedDirectDomains = matchDirectDomains(
+    sender.address,
+    mailConfig.directSchoolDomains,
+  );
+  if (matchedDirectDomains.length > 0) {
+    if (
+      !verifyDirectSender(
+        message,
+        mailConfig.provider.dkimPolicy,
+        sender.address,
+        matchedDirectDomains,
+      )
+    ) {
+      return makeDeadLetter(
+        message,
+        "DIRECT_SENDER_UNAUTHENTICATED",
+        `Direct sender "${sender.address.value}" failed topmost Authentication-Results DKIM verification.`,
+      );
+    }
     if (message.mailMessageId === null) {
       return makeDeadLetter(
         message,
@@ -448,8 +406,27 @@ export function applyMailPolicy(input: {
       schoolId: null,
     };
   }
+  const resembledDomain = matchLookAlikeDomain(
+    sender.address,
+    mailConfig.directSchoolDomains,
+  );
+  if (resembledDomain !== null) {
+    const senderDomain = readSenderDomain(sender.address);
+    return {
+      kind: "drop",
+      code: "LOOKALIKE_SENDER",
+      reason: `Sender domain "${senderDomain}" resembles configured direct domain "${resembledDomain.value}".`,
+      lookAlike: {
+        senderDomain,
+        resembledDomain: resembledDomain.value,
+        messageRef: buildLookalikeMessageRef(message),
+        repairAction: buildLookAlikeRepairAction(senderDomain),
+      },
+    };
+  }
   return {
     kind: "drop",
+    code: "OUT_OF_SCOPE_SENDER",
     reason:
       "Sender is outside configured Compass relay and direct school scopes.",
   };
