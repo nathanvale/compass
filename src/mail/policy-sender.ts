@@ -251,7 +251,9 @@ function isLookAlikeDomain(
   }
   const hyphenatedConfigured = foldedConfigured.replaceAll(".", "-");
   if (
-    foldedCandidate.split(".").some((label) => label === hyphenatedConfigured)
+    foldConfusables(candidateDomain)
+      .split(".")
+      .some((label) => label === hyphenatedConfigured)
   ) {
     return true;
   }

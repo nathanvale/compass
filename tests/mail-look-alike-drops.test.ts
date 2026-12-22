@@ -279,6 +279,11 @@ describe("drop reason counts and look-alike sender reporting", () => {
     assertDropCode(longConfig, "exarnp1e.test", "LOOKALIKE_SENDER");
     assertDropCode(longConfig, "ex-am-pl-e.test", "LOOKALIKE_SENDER");
     assertDropCode(longConfig, "examp.test", "LOOKALIKE_SENDER");
+    assertDropCode(
+      longConfig,
+      "example-test.attacker.invalid",
+      "LOOKALIKE_SENDER",
+    );
 
     const shortConfig = buildConfig({ directSchoolDomains: ["abc.io"] });
     assertDropCode(shortConfig, "abd.io", "LOOKALIKE_SENDER");
